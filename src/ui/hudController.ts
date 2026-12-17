@@ -172,17 +172,24 @@ export class StudioHUDController {
     this.actions = actions;
     this.buildBaseLayout();
 
-    window.addEventListener('keydown', (e) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-      if (e.code === 'KeyH' && !e.repeat) {
-        this.toggleModal('help');
-      } else if (e.code === 'KeyM' && !e.repeat) {
-        this.toggleModal('lobby');
-      } else if (e.code === 'Escape' && this.activeModal && this.activeModal !== 'foul_decision') {
-        this.closeModal();
-      }
-    });
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.code === 'Escape' && this.activeModal && this.activeModal !== 'foul_decision') {
+          e.preventDefault();
+          this.closeModal();
+          return;
+        }
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+        if (e.code === 'KeyH' && !e.repeat) {
+          this.toggleModal('help');
+        } else if (e.code === 'KeyM' && !e.repeat) {
+          this.toggleModal('lobby');
+        }
+      },
+      true
+    );
   }
 
   private buildBaseLayout(): void {
@@ -215,51 +222,53 @@ export class StudioHUDController {
         <div class="shot-banner-detail" id="hud-banner-detail"></div>
       </div>
 
-      <div class="glass-panel spin-panel hud-interactive" id="hud-spin-panel">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-weight:700;font-size:12px;">母球打点 & 抬杆角</span>
-          <button class="hud-btn" id="btn-reset-spin" style="padding:2px 7px;font-size:11px;">中心点 (0)</button>
-        </div>
-        <div class="spin-row">
-          <div class="cueball-pad" id="hud-cueball-pad" title="拖动或右键调整高/低/左/右塞打点">
-            <div class="cueball-safe-ring" id="hud-safe-ring"></div>
-            <div class="cueball-cross-h"></div>
-            <div class="cueball-cross-v"></div>
-            <div class="cueball-tip-dot" id="hud-tip-dot" style="left:50%;top:50%;"></div>
+      <div class="bottom-dock">
+        <div class="glass-panel spin-panel hud-interactive" id="hud-spin-panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-weight:700;font-size:12px;">母球打点 & 抬杆角</span>
+            <button class="hud-btn" id="btn-reset-spin" style="padding:2px 7px;font-size:11px;">中心点 (0)</button>
           </div>
-          <div class="elev-col">
-            <span style="font-size:11px;color:var(--text-muted);">抬杆</span>
-            <input type="range" min="0" max="78" step="0.5" value="0" class="elev-slider" id="hud-elev-slider" />
-            <span id="hud-elev-val" style="font-weight:700;font-size:12px;">0.0°</span>
+          <div class="spin-row">
+            <div class="cueball-pad" id="hud-cueball-pad" title="拖动或右键调整高/低/左/右塞打点">
+              <div class="cueball-safe-ring" id="hud-safe-ring"></div>
+              <div class="cueball-cross-h"></div>
+              <div class="cueball-cross-v"></div>
+              <div class="cueball-tip-dot" id="hud-tip-dot" style="left:50%;top:50%;"></div>
+            </div>
+            <div class="elev-col">
+              <span style="font-size:11px;color:var(--text-muted);">抬杆</span>
+              <input type="range" min="0" max="78" step="0.5" value="0" class="elev-slider" id="hud-elev-slider" />
+              <span id="hud-elev-val" style="font-weight:700;font-size:12px;">0.0°</span>
+            </div>
           </div>
+          <div class="telemetry-mini" id="hud-spin-telemetry">中心纯平击 · 巧克 100%</div>
         </div>
-        <div class="telemetry-mini" id="hud-spin-telemetry">中心纯平击 · 巧克 100%</div>
-      </div>
 
-      <div class="posture-strip">
-        <div class="glass-panel posture-row hud-interactive" id="hud-practice-row" style="display:none;"></div>
-        <div class="glass-panel posture-row hud-interactive" id="hud-posture-row"></div>
-      </div>
+        <div class="posture-strip">
+          <div class="glass-panel posture-row hud-interactive" id="hud-practice-row" style="display:none;"></div>
+          <div class="glass-panel posture-row hud-interactive" id="hud-posture-row"></div>
+        </div>
 
-      <div class="glass-panel stroke-panel hud-interactive" id="hud-stroke-panel">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-weight:700;font-size:12px;">力度预设 (1-7) & 拟真出杆</span>
-          <button class="hud-btn" id="btn-save-preset" style="padding:2px 7px;font-size:11px;" title="将当前球速与打点存入当前档位">存入档位</button>
+        <div class="glass-panel stroke-panel hud-interactive" id="hud-stroke-panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-weight:700;font-size:12px;">力度预设 (1-7) & 拟真出杆</span>
+            <button class="hud-btn" id="btn-save-preset" style="padding:2px 7px;font-size:11px;" title="将当前球速与打点存入当前档位">存入档位</button>
+          </div>
+          <div class="preset-grid" id="hud-preset-grid"></div>
+          <div class="speed-slider-row">
+            <span style="font-size:11px;color:var(--text-muted);">初速</span>
+            <input type="range" min="0.35" max="11.2" step="0.05" value="2.60" id="hud-speed-slider" />
+            <span id="hud-speed-val" style="font-weight:700;min-width:54px;text-align:right;">2.60 m/s</span>
+          </div>
+          <div class="stroke-track" id="hud-stroke-track" title="按住向下拉杆蓄力，向上推杆击球 (或按住键盘 S 键移动鼠标)">
+            <div class="stroke-fill" id="hud-stroke-fill"></div>
+            <span class="stroke-track-label">按住此处(或按住 S)上下拉杆出杆</span>
+          </div>
+          <button class="hud-btn primary" id="btn-fire-preset" style="justify-content:center;padding:8px;">
+            按预设力度精准出杆 (Enter)
+          </button>
+          <div class="telemetry-mini" id="hud-stroke-telemetry">待出杆 · 按住 Shift 进入 0.14x 精密微调</div>
         </div>
-        <div class="preset-grid" id="hud-preset-grid"></div>
-        <div class="speed-slider-row">
-          <span style="font-size:11px;color:var(--text-muted);">初速</span>
-          <input type="range" min="0.35" max="11.2" step="0.05" value="2.60" id="hud-speed-slider" />
-          <span id="hud-speed-val" style="font-weight:700;min-width:54px;text-align:right;">2.60 m/s</span>
-        </div>
-        <div class="stroke-track" id="hud-stroke-track" title="按住向下拉杆蓄力，向上推杆击球 (或按住键盘 S 键移动鼠标)">
-          <div class="stroke-fill" id="hud-stroke-fill"></div>
-          <span class="stroke-track-label">按住此处(或按住 S)上下拉杆出杆</span>
-        </div>
-        <button class="hud-btn primary" id="btn-fire-preset" style="justify-content:center;padding:8px;">
-          按预设力度精准出杆 (Enter)
-        </button>
-        <div class="telemetry-mini" id="hud-stroke-telemetry">待出杆 · 按住 Shift 进入 0.14x 精密微调</div>
       </div>
 
       <div class="glass-panel replay-bar hud-interactive" id="hud-replay-bar" style="display:none;"></div>
@@ -732,6 +741,21 @@ export class StudioHUDController {
     const rec = replay.activeRecord;
     if (!rec) return;
 
+    const sig = `${rec.shotNumber}_${history.length}_${replay.cameraMode}_${replay.playbackSpeed}_${replay.isPaused}`;
+    if (this.replayBarEl.dataset.sig === sig) {
+      // Fast zero-DOM-churn scrubber & clock update at 120/160Hz!
+      const scrub = this.replayBarEl.querySelector('#replay-scrubber') as HTMLInputElement | null;
+      const clock = this.replayBarEl.querySelector('#replay-clock') as HTMLElement | null;
+      if (scrub && document.activeElement !== scrub) {
+        scrub.value = replay.currentTime.toFixed(3);
+      }
+      if (clock) {
+        clock.textContent = `${replay.currentTime.toFixed(2)}s / ${rec.duration.toFixed(2)}s`;
+      }
+      return;
+    }
+    this.replayBarEl.dataset.sig = sig;
+
     const camModes: Array<{ id: ReplayCameraMode; label: string }> = [
       { id: 'pov', label: '第一人称' },
       { id: 'broadcast', label: 'TV转播' },
@@ -745,7 +769,7 @@ export class StudioHUDController {
       <div class="replay-row">
         <div style="display:flex;align-items:center;gap:8px;">
           <span class="badge-pill">120Hz 多机位回放</span>
-          <select id="replay-shot-select" style="background:#141a24;color:#f8fafc;border:1px solid rgba(255,255,255,0.2);border-radius:6px;padding:3px 7px;font-size:12px;">
+          <select id="replay-shot-select" style="background:#141a24;color:#f8fafc;border:1px solid rgba(255,255,255,0.2);border-radius:6px;padding:4px 8px;font-size:12px;min-width:196px;">
             ${history
               .map(
                 (h, idx) =>
@@ -769,7 +793,7 @@ export class StudioHUDController {
           ${replay.isPaused ? '播放' : '暂停'}
         </button>
         <input type="range" id="replay-scrubber" min="0" max="${rec.duration.toFixed(3)}" step="0.008" value="${replay.currentTime.toFixed(3)}" style="flex:1;accent-color:var(--accent-cyan);" />
-        <span style="font-variant-numeric:tabular-nums;font-size:12px;min-width:86px;text-align:right;">
+        <span id="replay-clock" style="font-variant-numeric:tabular-nums;font-size:12px;min-width:92px;text-align:right;white-space:nowrap;">
           ${replay.currentTime.toFixed(2)}s / ${rec.duration.toFixed(2)}s
         </span>
       </div>
@@ -1037,7 +1061,7 @@ export class StudioHUDController {
 
               <div class="control-field">
                 <div class="control-field-header"><span>先角材质 & 后把木材 & 握把</span></div>
-                <div style="display:flex;gap:6px;">
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
                   <select id="inp-ferrule">
                     <option value="brass" ${cue.ferruleMaterial === 'brass' ? 'selected' : ''}>黄铜先角</option>
                     <option value="titanium" ${cue.ferruleMaterial === 'titanium' ? 'selected' : ''}>钛合金先角</option>

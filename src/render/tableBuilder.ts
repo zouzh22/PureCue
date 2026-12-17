@@ -11,9 +11,11 @@ import { ProceduralTextureFactory } from './proceduralTextures';
 
 /**
  * Constructs a high-detail 3D PBR Billiard Table mesh strictly synchronized with
- * the 2000Hz physics TableBlueprint (punched 3D circular pocket slate cutouts,
- * exact K-66/L-77 undercut cushion profile along every straight rail and rounded jaw arc,
- * polished hardwood rail frame, diamond sights, brass/chrome pocket plates, and tournament legs).
+ * the 2000Hz physics TableBlueprint:
+ * - Punched 3D circular pocket slate cutouts
+ * - Continuous, crease-free K-66/L-77 cushion bank upholstery (welded arc -> rail -> arc per bank)
+ * - Exact horizontally aligned brass/chrome pocket irons hugging every corner & middle pocket
+ * - Polished hardwood rail cap with planar grain UVs, diamond sights, apron & turned legs.
  */
 export function buildTableMeshGroup(
   table: TableBlueprint,
@@ -25,11 +27,9 @@ export function buildTableMeshGroup(
 
   const hx = table.playLength * 0.5;
   const hz = table.playWidth * 0.5;
-  const R = table.ballDiameter * 0.5;
   const noseY = table.cushionNoseHeightRatio * table.ballDiameter;
   const railTopY = noseY + 0.012;
 
-  const clothHex = CLOTH_COLORS[clothColor].mainHex;
   const railClothHex = CLOTH_COLORS[clothColor].railHex;
 
   const bumpTex = ProceduralTextureFactory.getClothMicroBumpTexture();
@@ -43,55 +43,60 @@ export function buildTableMeshGroup(
     map: slateClothTex,
     bumpMap: bumpTex,
     bumpScale: 0.0012,
-    roughness: 0.87,
+    roughness: 0.85,
     metalness: 0.0,
   });
 
   const cushionClothMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(railClothHex),
     bumpMap: bumpTex,
-    bumpScale: 0.001,
-    roughness: 0.82,
+    bumpScale: 0.0009,
+    roughness: 0.8,
     metalness: 0.0,
   });
 
-  const isModern = discipline === 'carom3' || discipline === 'carom1' || discipline === 'american9';
-  const woodStyle = discipline === 'snooker15' || discipline === 'snooker6' ? 'walnut' : isModern ? 'ebony' : 'rosewood';
+  const isModern =
+    discipline === 'carom3' || discipline === 'carom1' || discipline === 'american9';
+  const woodStyle =
+    discipline === 'snooker15' || discipline === 'snooker6'
+      ? 'walnut'
+      : isModern
+        ? 'ebony'
+        : 'rosewood';
   const woodTex = ProceduralTextureFactory.getWoodOrCarbonTexture(woodStyle);
-  woodTex.repeat.set(3, 1);
+  woodTex.repeat.set(2.5, 2.5);
 
   const woodRailMat = new THREE.MeshPhysicalMaterial({
     map: woodTex,
     roughness: 0.24,
     metalness: 0.04,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.16,
+    clearcoat: 0.68,
+    clearcoatRoughness: 0.15,
   });
 
   const brassMat = new THREE.MeshStandardMaterial({
-    color: isModern ? 0xd5dce4 : 0xd2a84e, // Brushed chrome on modern Pool/Carom, warm brass on Snooker/Heyball/Pyramid
-    roughness: 0.26,
-    metalness: 0.86,
+    color: isModern ? 0xd8dfe8 : 0xd6ac52,
+    roughness: 0.24,
+    metalness: 0.88,
   });
 
   const pocketLeatherMat = new THREE.MeshStandardMaterial({
-    color: 0x1a1715,
-    roughness: 0.68,
+    color: 0x1c1816,
+    roughness: 0.64,
     metalness: 0.08,
   });
 
   const pocketInteriorMat = new THREE.MeshStandardMaterial({
-    color: 0x090a0c,
+    color: 0x090b0e,
     roughness: 0.95,
     side: THREE.DoubleSide,
   });
 
-  // 1. PUNCHED 3D SLATE PLAYING SURFACE (with real circular holes at all 6 pocket fall cutouts!)
+  // 1. PUNCHED 3D SLATE PLAYING SURFACE
   const slateMargin = table.hasPockets ? 0.095 : 0.045;
   const sx = hx + slateMargin;
   const sz = hz + slateMargin;
 
-  // Define shape in (worldX, -worldZ) so rotation.x = -PI/2 maps directly to (worldX, 0, worldZ)
   const slateShape = new THREE.Shape();
   slateShape.moveTo(-sx, -sz);
   slateShape.lineTo(sx, -sz);
@@ -108,7 +113,6 @@ export function buildTableMeshGroup(
   }
 
   const slateGeom = new THREE.ShapeGeometry(slateShape, 40);
-  // Normalize UVs strictly onto [-hx, +hx] x [-hz, +hz] so Baulk/D-zone/Spots align to 0.1 mm!
   const posAttr = slateGeom.attributes.position;
   const uvArr = new Float32Array(posAttr.count * 2);
   for (let i = 0; i < posAttr.count; i++) {
@@ -124,7 +128,6 @@ export function buildTableMeshGroup(
   slateMesh.receiveShadow = true;
   group.add(slateMesh);
 
-  // Under-slate stone backing plate (also punched with pocket holes so drop cups aren't blocked)
   const underSlateGeom = new THREE.ExtrudeGeometry(slateShape, {
     depth: 0.045,
     bevelEnabled: false,
@@ -138,30 +141,38 @@ export function buildTableMeshGroup(
   underSlateMesh.position.y = -0.0455;
   group.add(underSlateMesh);
 
-  // 2. EXACT PHYSICS-MATCHED 3D CUSHIONS & ROUNDED/ANGLED JAWS
-  const cushionDepthBack = 0.046;
-  for (const seg of table.segments) {
-    const mesh = buildStraightCushionMesh(seg, noseY, railTopY, cushionDepthBack, cushionClothMat);
-    group.add(mesh);
-  }
-  for (const arc of table.arcs) {
-    const mesh = buildArcCushionMesh(arc, noseY, railTopY, cushionDepthBack, cushionClothMat);
-    group.add(mesh);
+  // 2. CONTINUOUS WELDED 3D CUSHION BANKS (Zero Pinching / Zero Internal End-Cap Artifacts!)
+  const cushionDepthBack = 0.044;
+  const numBanks = table.hasPockets ? 6 : 4;
+  for (let bankIdx = 0; bankIdx < numBanks; bankIdx++) {
+    const bankMesh = buildUnifiedCushionBankMesh(
+      bankIdx,
+      table,
+      noseY,
+      railTopY,
+      cushionDepthBack,
+      cushionClothMat
+    );
+    if (bankMesh) group.add(bankMesh);
   }
 
-  // 3. POLISHED HARDWOOD OUTER RAIL CAP FRAME (with circular cutouts around pocket baskets)
-  const woodInnerX = hx + cushionDepthBack - 0.003;
-  const woodInnerZ = hz + cushionDepthBack - 0.003;
-  const railWidth = 0.125;
+  // 3. POLISHED HARDWOOD OUTER RAIL CAP FRAME
+  const woodInnerX = hx + cushionDepthBack - 0.002;
+  const woodInnerZ = hz + cushionDepthBack - 0.002;
+  const railWidth = 0.126;
   const woodOuterX = hx + cushionDepthBack + railWidth;
   const woodOuterZ = hz + cushionDepthBack + railWidth;
 
   const railCapShape = new THREE.Shape();
-  // Rounded outer corners of billiard table frame
-  const outerCornerR = 0.095;
-  addRoundedRectToShape(railCapShape, -woodOuterX, -woodOuterZ, woodOuterX * 2, woodOuterZ * 2, outerCornerR);
+  addRoundedRectToShape(
+    railCapShape,
+    -woodOuterX,
+    -woodOuterZ,
+    woodOuterX * 2,
+    woodOuterZ * 2,
+    0.098
+  );
 
-  // Cut out inner playing + pocket opening contour
   if (!table.hasPockets) {
     const innerHole = new THREE.Path();
     innerHole.moveTo(-woodInnerX, -woodInnerZ);
@@ -171,24 +182,33 @@ export function buildTableMeshGroup(
     innerHole.closePath();
     railCapShape.holes.push(innerHole);
   } else {
-    const innerHole = buildPocketAwareInnerCutout(woodInnerX, woodInnerZ, table);
-    railCapShape.holes.push(innerHole);
+    railCapShape.holes.push(buildPocketAwareInnerCutout(woodInnerX, woodInnerZ, table));
   }
 
   const railExtrude = new THREE.ExtrudeGeometry(railCapShape, {
     depth: railTopY + 0.052,
     bevelEnabled: true,
-    bevelThickness: 0.006,
-    bevelSize: 0.006,
+    bevelThickness: 0.0055,
+    bevelSize: 0.0055,
     bevelSegments: 3,
-    curveSegments: 32,
+    curveSegments: 36,
   });
-  // Normalize wood UVs
+  // Triplanar-style UV projection so top & side bevels have clean un-stretched wood grain!
   const rPos = railExtrude.attributes.position;
+  const rNorm = railExtrude.attributes.normal;
   const rUv = new Float32Array(rPos.count * 2);
   for (let i = 0; i < rPos.count; i++) {
-    rUv[i * 2] = rPos.getX(i) * 1.4;
-    rUv[i * 2 + 1] = rPos.getY(i) * 1.4;
+    const px = rPos.getX(i);
+    const py = rPos.getY(i);
+    const pz = rPos.getZ(i);
+    const nz = Math.abs(rNorm.getZ(i));
+    if (nz > 0.5) {
+      rUv[i * 2] = px * 0.9;
+      rUv[i * 2 + 1] = py * 0.9;
+    } else {
+      rUv[i * 2] = (px + py) * 0.9;
+      rUv[i * 2 + 1] = pz * 1.8;
+    }
   }
   railExtrude.setAttribute('uv', new THREE.BufferAttribute(rUv, 2));
 
@@ -199,19 +219,18 @@ export function buildTableMeshGroup(
   railFrameMesh.receiveShadow = true;
   group.add(railFrameMesh);
 
-  // 4. INLAID DIAMOND SIGHTS (颗星钻石刻度系统: 8 divisions along length, 4 along width!)
-  const sightY = railTopY + 0.0068;
-  const sightOffsetX = hx + cushionDepthBack + railWidth * 0.42;
-  const sightOffsetZ = hz + cushionDepthBack + railWidth * 0.42;
+  // 4. INLAID DIAMOND SIGHTS (颗星钻石刻度)
+  const sightY = railTopY + 0.0062;
+  const sightOffsetX = hx + cushionDepthBack + railWidth * 0.43;
+  const sightOffsetZ = hz + cushionDepthBack + railWidth * 0.43;
   const diamondMat = new THREE.MeshStandardMaterial({
-    color: 0xf4efe2,
+    color: 0xf6f1e3,
     roughness: 0.2,
     metalness: 0.35,
   });
   const diamondGeom = new THREE.OctahedronGeometry(0.0065, 0);
   diamondGeom.scale(1, 0.15, 0.65);
 
-  // Long rails: k = -3, -2, -1, (0 if pocketless carom!), +1, +2, +3 at k * (playLength / 8)
   for (let k = -3; k <= 3; k++) {
     if (k === 0 && table.hasPockets) continue;
     const dx = (k * table.playLength) / 8;
@@ -221,7 +240,6 @@ export function buildTableMeshGroup(
       group.add(d);
     }
   }
-  // Short rails: k = -1, 0, +1 at k * (playWidth / 4)
   for (let k = -1; k <= 1; k++) {
     const dz = (k * table.playWidth) / 4;
     for (const sxSign of [-1, 1]) {
@@ -232,12 +250,12 @@ export function buildTableMeshGroup(
     }
   }
 
-  // 5. 3D RECESSED POCKET CUPS, BRASS/CHROME POCKET IRONS & LEATHER GULLY BASKETS
+  // 5. 3D RECESSED POCKET CUPS & EXACT HORIZONTALLY SWEPT BRASS/CHROME POCKET IRONS
   if (table.hasPockets) {
     for (const p of table.pockets) {
       const cupDepth = 0.165;
       const cupGeom = new THREE.CylinderGeometry(
-        p.basketRadius,
+        p.basketRadius + 0.004,
         p.basketRadius * 0.86,
         cupDepth,
         28,
@@ -245,65 +263,45 @@ export function buildTableMeshGroup(
         true
       );
       const cupMesh = new THREE.Mesh(cupGeom, pocketInteriorMat);
-      cupMesh.position.set(p.fallCenterX, -cupDepth * 0.5 + 0.008, p.fallCenterZ);
+      cupMesh.position.set(p.fallCenterX, -cupDepth * 0.5 + 0.01, p.fallCenterZ);
       group.add(cupMesh);
 
-      // Pocket bottom leather pad
       const padGeom = new THREE.CircleGeometry(p.basketRadius * 0.86, 24);
       const padMesh = new THREE.Mesh(padGeom, pocketLeatherMat);
       padMesh.rotation.x = -Math.PI / 2;
-      padMesh.position.set(p.fallCenterX, -cupDepth + 0.009, p.fallCenterZ);
+      padMesh.position.set(p.fallCenterX, -cupDepth + 0.011, p.fallCenterZ);
       group.add(padMesh);
 
-      // Curved Brass / Chrome Pocket Iron Collar wrapping the outer half of the pocket
+      // Exact XZ-plane U-shaped Brass/Chrome Pocket Iron Collar (zero Euler rotation skew!)
       const outwardAngle = p.isMiddle
         ? Math.atan2(p.fallCenterZ, 0)
         : Math.atan2(p.fallCenterZ, p.fallCenterX);
-      const arcSpan = p.isMiddle ? Math.PI * 1.02 : Math.PI * 1.18;
-      const collarRing = new THREE.TorusGeometry(
-        p.basketRadius + 0.011,
-        0.014,
-        12,
-        28,
-        arcSpan
-      );
-      const collarMesh = new THREE.Mesh(collarRing, brassMat);
-      collarMesh.rotation.x = Math.PI / 2;
-      collarMesh.rotation.z = outwardAngle - arcSpan * 0.5;
-      collarMesh.position.set(p.fallCenterX, railTopY + 0.004, p.fallCenterZ);
-      collarMesh.castShadow = true;
-      group.add(collarMesh);
+      const halfArc = p.isMiddle ? Math.PI * 0.52 : Math.PI * 0.62;
 
-      // Leather drop shield beneath brass collar
-      const leatherHoodGeom = new THREE.CylinderGeometry(
-        p.basketRadius + 0.014,
-        p.basketRadius + 0.006,
-        0.055,
-        24,
-        1,
-        true,
-        -outwardAngle + Math.PI * 0.5 - arcSpan * 0.5,
-        arcSpan
+      const collarMesh = buildHorizontalPocketCollarMesh(
+        p.fallCenterX,
+        p.fallCenterZ,
+        p.basketRadius + 0.012,
+        0.015,
+        railTopY + 0.0055,
+        outwardAngle - halfArc,
+        outwardAngle + halfArc,
+        brassMat
       );
-      const hoodMesh = new THREE.Mesh(leatherHoodGeom, pocketLeatherMat);
-      hoodMesh.position.set(p.fallCenterX, railTopY - 0.022, p.fallCenterZ);
-      group.add(hoodMesh);
+      group.add(collarMesh);
     }
   }
 
-  // 6. APRON CABINET SKIRT & TOURNAMENT PEDESTAL LEGS (down to y = -table.slateHeight)
+  // 6. APRON CABINET SKIRT & TOURNAMENT PEDESTAL LEGS
   const apronHeight = 0.16;
-  const apronGeom = new THREE.BoxGeometry(
-    woodOuterX * 2 - 0.08,
-    apronHeight,
-    woodOuterZ * 2 - 0.08
+  const apronMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(woodOuterX * 2 - 0.08, apronHeight, woodOuterZ * 2 - 0.08),
+    woodRailMat
   );
-  const apronMesh = new THREE.Mesh(apronGeom, woodRailMat);
   apronMesh.position.y = -0.048 - apronHeight * 0.5;
   apronMesh.castShadow = true;
   group.add(apronMesh);
 
-  // Brass brand nameplate on head & foot aprons
   const plateGeom = new THREE.BoxGeometry(0.006, 0.032, 0.22);
   for (const sxSign of [-1, 1]) {
     const plate = new THREE.Mesh(plateGeom, brassMat);
@@ -311,7 +309,6 @@ export function buildTableMeshGroup(
     group.add(plate);
   }
 
-  // Turned / Pedestal Legs (8 legs on 12ft Snooker/Pyramid tables, 6/4 sturdy pedestals on 9ft/10ft)
   const legTopY = -0.048 - apronHeight;
   const legFloorY = -table.slateHeight;
   const legLen = Math.max(0.35, legTopY - legFloorY - 0.035);
@@ -337,63 +334,245 @@ export function buildTableMeshGroup(
     }
   }
 
-  // Ensure R unused warning clean while documenting scale
-  void R;
-
   return group;
 }
 
+interface PolyNode {
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+  maxBack: number;
+}
+
 /**
- * Builds an exact 3D K-66/L-77 undercut cushion prism along a straight 2D physics segment.
+ * Welds each cushion bank (left jaw arc/facing -> straight main rail -> right jaw arc/facing)
+ * into a single continuous C1 spline strip so pocket jaws have zero creases or pinching.
  */
-function buildStraightCushionMesh(
-  seg: CushionSegment2D,
+function buildUnifiedCushionBankMesh(
+  bankIdx: number,
+  table: TableBlueprint,
   noseY: number,
   railTopY: number,
   backDepth: number,
   mat: THREE.Material
-): THREE.Mesh {
-  // Cross-section points in (backOffset >= 0 along -normal, heightY):
-  // 0: Slate base under nose (back 0.022m, y = 0.0005)
-  // 1: Nose tip (back 0.0m, y = noseY) -> exact physics collision line!
-  // 2: Upper nose shoulder (back 0.008m, y = noseY + 0.006)
-  // 3: Rail cap junction (back backDepth, y = railTopY)
-  // 4: Back base on slate (back backDepth, y = 0.0005)
-  const profile: Array<[number, number]> = [
-    [0.022, 0.0005],
-    [0.0, noseY],
-    [0.007, noseY + 0.006],
-    [backDepth, railTopY],
-    [backDepth, 0.0005],
-  ];
+): THREE.Mesh | null {
+  const mainSeg = table.segments.find(
+    (s) => s.cushionBankIndex === bankIdx && !s.isJawFacing
+  );
+  if (!mainSeg) return null;
 
+  const bankArcs = table.arcs.filter((a) => a.cushionBankIndex === bankIdx);
+  const jawSegs = table.segments.filter(
+    (s) => s.cushionBankIndex === bankIdx && s.isJawFacing
+  );
+
+  // Unit tangent along mainSeg from A -> B
+  const sdx = mainSeg.bx - mainSeg.ax;
+  const sdz = mainSeg.bz - mainSeg.az;
+  const sLen = Math.hypot(sdx, sdz) || 1;
+  const tx = sdx / sLen;
+  const tz = sdz / sLen;
+
+  const sampleArcOrdered = (arc: CushionArc2D, nearStart: boolean): PolyNode[] => {
+    let span = (arc.endAngle - arc.startAngle) % (Math.PI * 2);
+    if (span > Math.PI) span -= Math.PI * 2;
+    if (span < -Math.PI) span += Math.PI * 2;
+
+    const steps = 14;
+    const pts: PolyNode[] = [];
+    const safeBack = Math.min(backDepth, Math.max(0.016, arc.radius * 0.88));
+
+    // Determine whether t=0 or t=1 touches mainSeg endpoint
+    const p0x = arc.cx + Math.cos(arc.startAngle) * arc.radius;
+    const p0z = arc.cz + Math.sin(arc.startAngle) * arc.radius;
+    const targetX = nearStart ? mainSeg.ax : mainSeg.bx;
+    const targetZ = nearStart ? mainSeg.az : mainSeg.bz;
+    const t0IsMain = Math.hypot(p0x - targetX, p0z - targetZ) < 0.015;
+
+    for (let i = 0; i <= steps; i++) {
+      // If nearStart (before mainSeg.A), sweep from outer throat -> mainSeg.A;
+      // If nearEnd (after mainSeg.B), sweep from mainSeg.B -> outer throat!
+      let frac = i / steps;
+      if (nearStart && t0IsMain) frac = 1 - frac;
+      if (!nearStart && !t0IsMain) frac = 1 - frac;
+
+      const ang = arc.startAngle + span * frac;
+      const nx = Math.cos(ang);
+      const nz = Math.sin(ang);
+      pts.push({
+        x: arc.cx + nx * arc.radius,
+        z: arc.cz + nz * arc.radius,
+        nx,
+        nz,
+        maxBack: safeBack + (backDepth - safeBack) * (nearStart ? i / steps : 1 - i / steps),
+      });
+    }
+    return pts;
+  };
+
+  const nodes: PolyNode[] = [];
+
+  // Find arc & throat facing attached near mainSeg.A vs mainSeg.B
+  const proj = (x: number, z: number) => (x - mainSeg.ax) * tx + (z - mainSeg.az) * tz;
+
+  const startJawSeg = jawSegs.find((j) => proj(j.ax, j.az) < sLen * 0.35);
+  const endJawSeg = jawSegs.find((j) => proj(j.ax, j.az) > sLen * 0.65);
+  const startArc = bankArcs.find((a) => proj(a.cx, a.cz) < sLen * 0.35);
+  const endArc = bankArcs.find((a) => proj(a.cx, a.cz) > sLen * 0.65);
+
+  if (table.jawStyle === 'rounded_snooker') {
+    if (startArc) {
+      nodes.push(...sampleArcOrdered(startArc, true));
+    } else {
+      nodes.push({
+        x: mainSeg.ax,
+        z: mainSeg.az,
+        nx: mainSeg.nx,
+        nz: mainSeg.nz,
+        maxBack: backDepth,
+      });
+    }
+
+    // Midpoints along main straight rail
+    nodes.push({
+      x: (mainSeg.ax + mainSeg.bx) * 0.5,
+      z: (mainSeg.az + mainSeg.bz) * 0.5,
+      nx: mainSeg.nx,
+      nz: mainSeg.nz,
+      maxBack: backDepth,
+    });
+
+    if (endArc) {
+      nodes.push(...sampleArcOrdered(endArc, false));
+    } else {
+      nodes.push({
+        x: mainSeg.bx,
+        z: mainSeg.bz,
+        nx: mainSeg.nx,
+        nz: mainSeg.nz,
+        maxBack: backDepth,
+      });
+    }
+  } else if (table.hasPockets) {
+    // Angled straight-cut jaws (American Pool / Russian Pyramid): clean mitered 4-point contour!
+    if (startJawSeg) {
+      nodes.push({
+        x: startJawSeg.bx,
+        z: startJawSeg.bz,
+        nx: startJawSeg.nx,
+        nz: startJawSeg.nz,
+        maxBack: backDepth * 0.68,
+      });
+      const mn = normalize2(startJawSeg.nx + mainSeg.nx, startJawSeg.nz + mainSeg.nz);
+      nodes.push({
+        x: mainSeg.ax,
+        z: mainSeg.az,
+        nx: mn.x,
+        nz: mn.z,
+        maxBack: backDepth * 0.85,
+      });
+    } else {
+      nodes.push({ x: mainSeg.ax, z: mainSeg.az, nx: mainSeg.nx, nz: mainSeg.nz, maxBack: backDepth });
+    }
+
+    nodes.push({
+      x: mainSeg.ax + sdx * 0.04,
+      z: mainSeg.az + sdz * 0.04,
+      nx: mainSeg.nx,
+      nz: mainSeg.nz,
+      maxBack: backDepth,
+    });
+    nodes.push({
+      x: mainSeg.bx - sdx * 0.04,
+      z: mainSeg.bz - sdz * 0.04,
+      nx: mainSeg.nx,
+      nz: mainSeg.nz,
+      maxBack: backDepth,
+    });
+
+    if (endJawSeg) {
+      const mn = normalize2(endJawSeg.nx + mainSeg.nx, endJawSeg.nz + mainSeg.nz);
+      nodes.push({
+        x: mainSeg.bx,
+        z: mainSeg.bz,
+        nx: mn.x,
+        nz: mn.z,
+        maxBack: backDepth * 0.85,
+      });
+      nodes.push({
+        x: endJawSeg.bx,
+        z: endJawSeg.bz,
+        nx: endJawSeg.nx,
+        nz: endJawSeg.nz,
+        maxBack: backDepth * 0.68,
+      });
+    } else {
+      nodes.push({ x: mainSeg.bx, z: mainSeg.bz, nx: mainSeg.nx, nz: mainSeg.nz, maxBack: backDepth });
+    }
+  } else {
+    // Pocketless Carom: mitered 45 deg corners so all 4 rails meet seamlessly!
+    const mStart = normalize2(mainSeg.nx - tx, mainSeg.nz - tz);
+    const mEnd = normalize2(mainSeg.nx + tx, mainSeg.nz + tz);
+    nodes.push({
+      x: mainSeg.ax,
+      z: mainSeg.az,
+      nx: mStart.x,
+      nz: mStart.z,
+      maxBack: backDepth * Math.SQRT2,
+    });
+    nodes.push({
+      x: mainSeg.bx,
+      z: mainSeg.bz,
+      nx: mEnd.x,
+      nz: mEnd.z,
+      maxBack: backDepth * Math.SQRT2,
+    });
+  }
+
+  if (nodes.length < 2) return null;
+
+  // Sweep 5-point K-66 profile along unified nodes
+  const m = 5;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  const segLen = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az);
 
-  for (let end = 0; end < 2; end++) {
-    const px = end === 0 ? seg.ax : seg.bx;
-    const pz = end === 0 ? seg.az : seg.bz;
-    for (let k = 0; k < profile.length; k++) {
+  let arcLen = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const nd = nodes[i];
+    if (i > 0) {
+      arcLen += Math.hypot(nd.x - nodes[i - 1].x, nd.z - nodes[i - 1].z);
+    }
+    const bd = nd.maxBack;
+    const profile: Array<[number, number]> = [
+      [Math.min(0.02, bd * 0.52), 0.0005],
+      [0.0, noseY],
+      [Math.min(0.007, bd * 0.2), noseY + 0.006],
+      [bd, railTopY],
+      [bd, 0.0005],
+    ];
+    for (let k = 0; k < m; k++) {
       const [back, py] = profile[k];
-      positions.push(px - seg.nx * back, py, pz - seg.nz * back);
-      uvs.push(end * segLen * 2, k * 0.25);
+      positions.push(nd.x - nd.nx * back, py, nd.z - nd.nz * back);
+      uvs.push(arcLen * 2.0, k * 0.25);
     }
   }
 
-  const m = profile.length;
-  for (let k = 0; k < m; k++) {
-    const kNext = (k + 1) % m;
-    const a0 = k;
-    const a1 = kNext;
-    const b0 = m + k;
-    const b1 = m + kNext;
-    indices.push(a0, b0, a1, a1, b0, b1);
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const bA = i * m;
+    const bB = (i + 1) * m;
+    for (let k = 0; k < m; k++) {
+      const kNext = (k + 1) % m;
+      indices.push(bA + k, bB + k, bA + kNext);
+      indices.push(bA + kNext, bB + k, bB + kNext);
+    }
   }
-  // End caps
+
+  // Outer throat end caps only
+  const lastBase = (nodes.length - 1) * m;
   indices.push(0, 1, 2, 0, 2, 3, 0, 3, 4);
-  indices.push(m, m + 2, m + 1, m, m + 3, m + 2, m, m + 4, m + 3);
+  indices.push(lastBase, lastBase + 2, lastBase + 1, lastBase, lastBase + 3, lastBase + 2, lastBase, lastBase + 4, lastBase + 3);
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -401,11 +580,11 @@ function buildStraightCushionMesh(
   geom.setIndex(indices);
   geom.computeVertexNormals();
 
-  // Fix winding if segment direction inverted triangle outward normal
-  const posAttr = geom.attributes.position;
+  // Verify outward nose normal points into table (+mainSeg.nx, +mainSeg.nz)
+  const midNodeIdx = Math.floor(nodes.length / 2);
   const normAttr = geom.attributes.normal;
-  // Vertex 1 is the nose tip; its normal should point roughly along (+seg.nx, 0, +seg.nz)
-  if (normAttr.getX(1) * seg.nx + normAttr.getZ(1) * seg.nz < 0) {
+  const checkV = midNodeIdx * m + 1;
+  if (normAttr.getX(checkV) * mainSeg.nx + normAttr.getZ(checkV) * mainSeg.nz < 0) {
     for (let i = 0; i < indices.length; i += 3) {
       const tmp = indices[i + 1];
       indices[i + 1] = indices[i + 2];
@@ -414,7 +593,6 @@ function buildStraightCushionMesh(
     geom.setIndex(indices);
     geom.computeVertexNormals();
   }
-  void posAttr;
 
   const mesh = new THREE.Mesh(geom, mat);
   mesh.castShadow = true;
@@ -423,83 +601,62 @@ function buildStraightCushionMesh(
 }
 
 /**
- * Sweeps the exact K-66/L-77 cushion profile around a rounded jaw knuckle arc (`CushionArc2D`).
+ * Generates a curved brass/chrome pocket iron tube directly in horizontal world XZ coordinates
+ * from startAngle to endAngle around (cx, cz), guaranteeing 100% exact pocket symmetry!
  */
-function buildArcCushionMesh(
-  arc: CushionArc2D,
-  noseY: number,
-  railTopY: number,
-  backDepth: number,
+function buildHorizontalPocketCollarMesh(
+  cx: number,
+  cz: number,
+  majorRadius: number,
+  tubeRadius: number,
+  centerY: number,
+  startAngle: number,
+  endAngle: number,
   mat: THREE.Material
 ): THREE.Mesh {
-  const clampDepth = Math.min(backDepth, arc.radius * 0.92);
-  const profile: Array<[number, number]> = [
-    [Math.min(0.018, arc.radius * 0.6), 0.0005],
-    [0.0, noseY],
-    [Math.min(0.006, arc.radius * 0.25), noseY + 0.006],
-    [clampDepth, railTopY],
-    [clampDepth, 0.0005],
-  ];
-
-  // Shortest directed angular sweep from startAngle to endAngle
-  let span = (arc.endAngle - arc.startAngle) % (Math.PI * 2);
-  if (span > Math.PI) span -= Math.PI * 2;
-  if (span < -Math.PI) span += Math.PI * 2;
-
-  const steps = 14;
-  const m = profile.length;
+  const arcSteps = 26;
+  const ringSteps = 12;
   const positions: number[] = [];
-  const uvs: number[] = [];
   const indices: number[] = [];
 
-  for (let s = 0; s <= steps; s++) {
-    const t = s / steps;
-    const theta = arc.startAngle + span * t;
-    const nx = Math.cos(theta);
-    const nz = Math.sin(theta);
+  for (let i = 0; i <= arcSteps; i++) {
+    const u = i / arcSteps;
+    const theta = startAngle + (endAngle - startAngle) * u;
+    const rx = Math.cos(theta);
+    const rz = Math.sin(theta);
 
-    for (let k = 0; k < m; k++) {
-      const [back, py] = profile[k];
-      const r = arc.radius - back;
-      positions.push(arc.cx + nx * r, py, arc.cz + nz * r);
-      uvs.push(t, k * 0.25);
+    for (let j = 0; j <= ringSteps; j++) {
+      const phi = (j / ringSteps) * Math.PI * 2;
+      const rHoriz = majorRadius + Math.cos(phi) * tubeRadius;
+      const py = centerY + Math.sin(phi) * tubeRadius * 0.72;
+      positions.push(cx + rx * rHoriz, py, cz + rz * rHoriz);
     }
   }
 
-  for (let s = 0; s < steps; s++) {
-    const baseA = s * m;
-    const baseB = (s + 1) * m;
-    for (let k = 0; k < m; k++) {
-      const kNext = (k + 1) % m;
-      indices.push(baseA + k, baseB + k, baseA + kNext);
-      indices.push(baseA + kNext, baseB + k, baseB + kNext);
+  const stride = ringSteps + 1;
+  for (let i = 0; i < arcSteps; i++) {
+    for (let j = 0; j < ringSteps; j++) {
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = a + 1;
+      const d = b + 1;
+      indices.push(a, c, b, c, d, b);
     }
   }
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geom.setIndex(indices);
   geom.computeVertexNormals();
 
-  const normAttr = geom.attributes.normal;
-  const testNx = Math.cos(arc.startAngle + span * 0.5);
-  const testNz = Math.sin(arc.startAngle + span * 0.5);
-  const midIdx = Math.floor(steps / 2) * m + 1;
-  if (normAttr.getX(midIdx) * testNx + normAttr.getZ(midIdx) * testNz < 0) {
-    for (let i = 0; i < indices.length; i += 3) {
-      const tmp = indices[i + 1];
-      indices[i + 1] = indices[i + 2];
-      indices[i + 2] = tmp;
-    }
-    geom.setIndex(indices);
-    geom.computeVertexNormals();
-  }
-
   const mesh = new THREE.Mesh(geom, mat);
   mesh.castShadow = true;
-  mesh.receiveShadow = true;
   return mesh;
+}
+
+function normalize2(x: number, z: number): { x: number; z: number } {
+  const len = Math.hypot(x, z) || 1;
+  return { x: x / len, z: z / len };
 }
 
 function addRoundedRectToShape(
@@ -521,19 +678,12 @@ function addRoundedRectToShape(
   shape.quadraticCurveTo(x, y, x + r, y);
 }
 
-/**
- * Traces the inner wood rail cutout path in (worldX, -worldZ) including scalloped pocket bays
- * so the wooden rail never covers any of the 6 circular pocket baskets.
- */
 function buildPocketAwareInnerCutout(
   wx: number,
   wz: number,
   table: TableBlueprint
 ): THREE.Path {
   const path = new THREE.Path();
-  // Recall Shape coords: X = worldX, Y = -worldZ!
-  // Pocket indices: 0=TL(-x,-z -> Y=+wz), 1=TM(0,-z -> Y=+wz), 2=TR(+x,-z -> Y=+wz),
-  //                 5=BR(+x,+z -> Y=-wz), 4=BM(0,+z -> Y=-wz), 3=BL(-x,+z -> Y=-wz)
   const pTL = table.pockets[0];
   const pTM = table.pockets[1];
   const pTR = table.pockets[2];
@@ -541,29 +691,50 @@ function buildPocketAwareInnerCutout(
   const pBM = table.pockets[4];
   const pBR = table.pockets[5];
 
-  const cCut = pTL.basketRadius + 0.045;
-  const mCut = pTM.basketRadius + 0.015;
+  const cCut = pTL.basketRadius + 0.042;
+  const mCut = pTM.basketRadius + 0.012;
 
-  // Trace clockwise in (X, Y=-Z) so hole winding is opposite to CCW outer rect:
-  // Start on left edge below TL corner: (-wx, +wz - cCut) -> TL bay -> top edge (+Y) -> TM bay -> TR bay -> right edge -> BR -> BM -> BL -> close
   path.moveTo(-wx, wz - cCut);
-  path.quadraticCurveTo(pTL.fallCenterX - cCut * 0.45, -pTL.fallCenterZ + cCut * 0.45, -wx + cCut, wz);
+  path.quadraticCurveTo(
+    pTL.fallCenterX - cCut * 0.42,
+    -pTL.fallCenterZ + cCut * 0.42,
+    -wx + cCut,
+    wz
+  );
 
   path.lineTo(-mCut, wz);
   path.absarc(pTM.fallCenterX, -pTM.fallCenterZ, pTM.basketRadius + 0.008, Math.PI, 0, true);
   path.lineTo(wx - cCut, wz);
 
-  path.quadraticCurveTo(pTR.fallCenterX + cCut * 0.45, -pTR.fallCenterZ + cCut * 0.45, wx, wz - cCut);
+  path.quadraticCurveTo(
+    pTR.fallCenterX + cCut * 0.42,
+    -pTR.fallCenterZ + cCut * 0.42,
+    wx,
+    wz - cCut
+  );
   path.lineTo(wx, -wz + cCut);
 
-  path.quadraticCurveTo(pBR.fallCenterX + cCut * 0.45, -pBR.fallCenterZ - cCut * 0.45, wx - cCut, -wz);
+  path.quadraticCurveTo(
+    pBR.fallCenterX + cCut * 0.42,
+    -pBR.fallCenterZ - cCut * 0.42,
+    wx - cCut,
+    -wz
+  );
 
   path.lineTo(mCut, -wz);
   path.absarc(pBM.fallCenterX, -pBM.fallCenterZ, pBM.basketRadius + 0.008, 0, Math.PI, true);
   path.lineTo(-wx + cCut, -wz);
 
-  path.quadraticCurveTo(pBL.fallCenterX - cCut * 0.45, -pBL.fallCenterZ - cCut * 0.45, -wx, -wz + cCut);
+  path.quadraticCurveTo(
+    pBL.fallCenterX - cCut * 0.42,
+    -pBL.fallCenterZ - cCut * 0.42,
+    -wx,
+    -wz + cCut
+  );
   path.closePath();
 
   return path;
 }
+
+// Keep unused type import documented cleanly
+export type { CushionSegment2D };

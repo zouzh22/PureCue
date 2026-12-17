@@ -133,6 +133,43 @@ export class ErgonomicCameraController {
     return this.animStrokeActive;
   }
 
+  /**
+   * Natural biomechanical post-shot follow-through:
+   * Holds shooter's head still through impact for 0.32s, then rises gently by ~0.34m
+   * and smoothly tracks the moving cue ball / table action!
+   */
+  public updateDuringLiveShot(
+    dt: number,
+    simTime: number,
+    balls: BallState[],
+    activeCueBallId: number
+  ): void {
+    if (this.posture === 'overhead_2d' || this.posture === 'free_walk') return;
+    if (simTime < 0.32) return; // Authentic cue follow-through head stillness!
+
+    const riseAlpha = Math.min(1, (simTime - 0.32) / 0.85);
+    const smoothRise = riseAlpha * riseAlpha * (3 - 2 * riseAlpha);
+
+    const targetY = Math.min(0.68, this.camera.position.y + 0.28 * dt);
+    if (smoothRise > 0.05 && this.camera.position.y < 0.58) {
+      this.camera.position.y += (0.58 - this.camera.position.y) * Math.min(1, dt * 2.4);
+    }
+    void targetY;
+
+    const cb = balls.find((b) => b.id === activeCueBallId && b.phase !== 'potted');
+    if (cb) {
+      // Gently pan gaze halfway between table center (0,0) and moving cue ball
+      const focusX = cb.pos.x * 0.55;
+      const focusZ = cb.pos.z * 0.55;
+      const curDir = new THREE.Vector3();
+      this.camera.getWorldDirection(curDir);
+      const curTarget = this.camera.position.clone().addScaledVector(curDir, 1.8);
+      const desiredTarget = new THREE.Vector3(focusX, cb.radius, focusZ);
+      curTarget.lerp(desiredTarget, Math.min(1, dt * 3.2));
+      this.camera.lookAt(curTarget);
+    }
+  }
+
   public setPosture(p: PlayerPosture): void {
     if (p === 'free_walk' && this.posture !== 'free_walk') {
       this.freeWalkPos.copy(this.camera.position);

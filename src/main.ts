@@ -63,6 +63,7 @@ export class PureCueApplication {
 
   public shotHistory: ShotRecord[] = [];
   private preShotBallsBackup: BallState[] = [];
+  private preShotAimAzimuthBackup = 0;
   private bookmarkedBalls: BallState[] | null = null;
   private activeStrikeRecordMeta: {
     strike: StrikeInput;
@@ -441,16 +442,33 @@ export class PureCueApplication {
   }
 
   public startTrainingDrill(drill: TrainingDrill): void {
+    const savedTheme = this.conditions.hallTheme;
+    const savedCustomCue = this.cue.id === 'custom' ? { ...this.cue } : null;
     this.startNewMatch(drill.discipline, 'drill', this.aiDifficulty);
+    if (savedTheme !== this.conditions.hallTheme) {
+      this.conditions.hallTheme = savedTheme;
+      this.sceneMgr.rebuildTableAndHall(
+        this.table,
+        this.conditions.clothColor,
+        this.discipline,
+        this.conditions.hallTheme
+      );
+      this.audio.setHallAcoustics(this.conditions.hallTheme);
+    }
+    if (savedCustomCue) {
+      this.cue = savedCustomCue;
+      this.sceneMgr.cueRenderer.rebuildCueMesh(this.cue);
+    }
     const balls = drill.buildBalls();
     this.rules.isBreakShot = false;
     this.rules.ballInHand = false;
     this.physics.setBalls(balls);
     this.preShotBallsBackup = cloneBalls(balls);
     this.sceneMgr.ballRenderer.rebuildForBalls(this.physics.balls, this.discipline);
-    this.camCtrl.aimAzimuthRad = drill.recommendedAimRad;
     this.autoAimAtNearestLegalTarget();
+    this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
     this.selectPowerPreset(2);
+    this.syncHudSnapshot();
     this.hud.showBanner(`专项特训：${drill.titleZh}`, drill.coachingTipZh, 5500);
   }
 
@@ -483,9 +501,10 @@ export class PureCueApplication {
     }
     this.replay.stopReplay();
     this.physics.setBalls(this.preShotBallsBackup);
+    this.camCtrl.aimAzimuthRad = this.preShotAimAzimuthBackup;
     this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
     this.aimPredictionDirty = true;
-    this.hud.showBanner('已复原至上一杆击球前球型', '可微调打点、塞偏补偿或力度再次尝试');
+    this.hud.showBanner('已复原至上一杆击球前球型与瞄准线', '可微调打点、塞偏补偿或力度再次尝试');
   }
 
   private toggleSandboxDrag(): void {
@@ -522,6 +541,7 @@ export class PureCueApplication {
   private fireLiveShot(cueSpeedMs: number, strokeAngleErrorRad = 0): void {
     this.audio.unlock();
     this.preShotBallsBackup = cloneBalls(this.physics.balls);
+    this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
     this.rules.ballInHand = false;
     this.camCtrl.sandboxDragEnabled = false;
     this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
@@ -719,8 +739,12 @@ export class PureCueApplication {
     const instFps = 1 / dt;
     this.smoothedFps = this.smoothedFps * 0.92 + instFps * 0.08;
 
+    // Hide overhead lamp fixture whenever top-down 2D blueprint view is active!
+    this.sceneMgr.setOverheadLampVisible(!this.replay.isReplaying && this.camCtrl.posture === 'overhead_2d' ? false : true);
+
     // 1. Replay Mode Update
     if (this.replay.isReplaying) {
+      this.sceneMgr.ballRenderer.setGuidesVisible(false);
       const frameBalls = this.replay.update(dt, this.sceneMgr.camera, this.table);
       if (frameBalls) {
         this.sceneMgr.ballRenderer.syncFromReplayFrame(frameBalls, this.table);
@@ -734,10 +758,17 @@ export class PureCueApplication {
     // 2. Live 2000Hz Physics Simulation Update
     const wasRunning = this.physics.isRunning();
     if (wasRunning) {
+      this.sceneMgr.ballRenderer.setGuidesVisible(false);
       const newEvents = this.physics.stepRealtime(dt);
       if (newEvents.length > 0) {
         this.playAudioForEvents(newEvents);
       }
+      this.camCtrl.updateDuringLiveShot(
+        dt,
+        this.physics.simTime,
+        this.physics.balls,
+        this.rules.activeCueBallId
+      );
       this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
       this.sceneMgr.cueRenderer.root.visible = false;
 
@@ -746,6 +777,7 @@ export class PureCueApplication {
       }
     } else {
       // 3. Aiming / Survey / AI Preparation State
+      this.sceneMgr.ballRenderer.setGuidesVisible(true);
       const canAim = this.canHumanShootNow();
       this.camCtrl.update(
         dt,
@@ -795,7 +827,8 @@ export class PureCueApplication {
             cb.pos,
             this.camCtrl.aimAzimuthRad,
             pred,
-            this.trainingAids
+            this.trainingAids,
+            this.table
           );
         } else if (!anyAidActive) {
           this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);

@@ -83,7 +83,7 @@ export class SceneManager {
     this.scene.add(this.canopyFillLight2);
 
     // 3. Soft hall hemisphere bounce
-    this.ambientHemi = new THREE.HemisphereLight(0xdbeafe, 0x1d2b22, 0.58);
+    this.ambientHemi = new THREE.HemisphereLight(0xe2edff, 0x2c3b30, 0.92);
     this.scene.add(this.ambientHemi);
 
     this.ballRenderer = new BallRenderer();
@@ -168,6 +168,12 @@ export class SceneManager {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+  }
+
+  public setOverheadLampVisible(visible: boolean): void {
+    if (!this.hallGroup) return;
+    const lamp = this.hallGroup.getObjectByName('OverheadLuminaireGroup');
+    if (lamp) lamp.visible = visible;
   }
 
   public render(): void {

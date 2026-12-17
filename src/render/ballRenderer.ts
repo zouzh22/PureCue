@@ -207,12 +207,16 @@ export class BallRenderer {
     this.ribbonGroup.add(new THREE.Line(geom, mat));
   }
 
+  public setGuidesVisible(visible: boolean): void {
+    this.guideGroup.visible = visible;
+  }
+
   /**
    * Renders toggleable Training Mode guides:
-   * 1. Straight geometric cue centerline (dashed white)
-   * 2. Real deflected + swerved cue ball physics path (cyan)
+   * 1. Straight geometric cue centerline (dashed white, clipped at ghost ball or cushion nose)
+   * 2. Real deflected + swerved cue ball physics path (cyan, clipped inside playable slate)
    * 3. Ghost ball wireframe sphere at exact contact point
-   * 4. Object ball post-throw path (amber)
+   * 4. Object ball post-throw path (amber, clipped inside playable slate)
    */
   public updateTrainingGuides(
     cueBallPos: { x: number; y: number; z: number } | null,
@@ -223,19 +227,41 @@ export class BallRenderer {
       realDeflectedPath: boolean;
       ghostBall: boolean;
       objectBallPath: boolean;
-    }
+    },
+    table?: TableBlueprint
   ): void {
     this.disposeChildren(this.guideGroup);
     if (!cueBallPos) return;
 
+    const fx = Math.cos(aimAzimuthRad);
+    const fz = Math.sin(aimAzimuthRad);
+    const hx = table ? table.playLength * 0.5 - this.currentRadius : 1.8;
+    const hz = table ? table.playWidth * 0.5 - this.currentRadius : 0.9;
+
     if (opts.geometricAimLine) {
-      const len = 2.8;
+      let maxRay = 4.0;
+      if (Math.abs(fx) > 1e-5) {
+        const tx = ((fx > 0 ? hx : -hx) - cueBallPos.x) / fx;
+        if (tx > 0) maxRay = Math.min(maxRay, tx);
+      }
+      if (Math.abs(fz) > 1e-5) {
+        const tz = ((fz > 0 ? hz : -hz) - cueBallPos.z) / fz;
+        if (tz > 0) maxRay = Math.min(maxRay, tz);
+      }
+      if (prediction?.ghostBallCenter) {
+        const dGhost = Math.hypot(
+          prediction.ghostBallCenter.x - cueBallPos.x,
+          prediction.ghostBallCenter.z - cueBallPos.z
+        );
+        maxRay = Math.min(maxRay, dGhost);
+      }
+
       const pts = [
         new THREE.Vector3(cueBallPos.x, cueBallPos.y, cueBallPos.z),
         new THREE.Vector3(
-          cueBallPos.x + Math.cos(aimAzimuthRad) * len,
+          cueBallPos.x + fx * maxRay,
           cueBallPos.y,
-          cueBallPos.z + Math.sin(aimAzimuthRad) * len
+          cueBallPos.z + fz * maxRay
         ),
       ];
       const geom = new THREE.BufferGeometry().setFromPoints(pts);
@@ -246,7 +272,7 @@ export class BallRenderer {
           dashSize: 0.04,
           gapSize: 0.025,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0.45,
         })
       );
       line.computeLineDistances();
@@ -255,15 +281,35 @@ export class BallRenderer {
 
     if (!prediction) return;
 
+    const clipBoundX = table ? table.playLength * 0.5 + 0.04 : 2.0;
+    const clipBoundZ = table ? table.playWidth * 0.5 + 0.04 : 1.1;
+    const filterInTable = (samples: TrajectorySample[]) => {
+      const out: THREE.Vector3[] = [];
+      for (const p of samples) {
+        if (
+          p.phase === 'falling_pocket' ||
+          p.phase === 'potted' ||
+          Math.abs(p.x) > clipBoundX ||
+          Math.abs(p.z) > clipBoundZ
+        ) {
+          break;
+        }
+        out.push(new THREE.Vector3(p.x, Math.max(this.currentRadius, p.y), p.z));
+      }
+      return out;
+    };
+
     if (opts.realDeflectedPath && prediction.cueBallPath.length >= 2) {
-      const pts = prediction.cueBallPath.map((p) => new THREE.Vector3(p.x, p.y, p.z));
-      const geom = new THREE.BufferGeometry().setFromPoints(pts);
-      this.guideGroup.add(
-        new THREE.Line(
-          geom,
-          new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.88 })
-        )
-      );
+      const pts = filterInTable(prediction.cueBallPath);
+      if (pts.length >= 2) {
+        const geom = new THREE.BufferGeometry().setFromPoints(pts);
+        this.guideGroup.add(
+          new THREE.Line(
+            geom,
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.88 })
+          )
+        );
+      }
     }
 
     if (opts.ghostBall && prediction.ghostBallCenter) {
@@ -273,7 +319,7 @@ export class BallRenderer {
           color: 0x7dd3fc,
           wireframe: true,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0.44,
         })
       );
       g.position.set(
@@ -285,14 +331,16 @@ export class BallRenderer {
     }
 
     if (opts.objectBallPath && prediction.targetBallPath.length >= 2) {
-      const pts = prediction.targetBallPath.map((p) => new THREE.Vector3(p.x, p.y, p.z));
-      const geom = new THREE.BufferGeometry().setFromPoints(pts);
-      this.guideGroup.add(
-        new THREE.Line(
-          geom,
-          new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.9 })
-        )
-      );
+      const pts = filterInTable(prediction.targetBallPath);
+      if (pts.length >= 2) {
+        const geom = new THREE.BufferGeometry().setFromPoints(pts);
+        this.guideGroup.add(
+          new THREE.Line(
+            geom,
+            new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.9 })
+          )
+        );
+      }
     }
   }
 
