@@ -1,0 +1,26 @@
+{
+  "name": "purecue",
+  "version": "1.0.0",
+  "description": "Open-source first-person rigid-body cue sports simulator (Chinese 8-Ball, Snooker, American 8/9-Ball, Russian Pyramid, 3-Cushion Carom)",
+  "type": "module",
+  "license": "MIT",
+  "author": "Alan Zou (邹卓恒)",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build:macos": "npm run build && bash platforms/macos/build-macos.sh"
+  },
+  "dependencies": {
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  }
+}

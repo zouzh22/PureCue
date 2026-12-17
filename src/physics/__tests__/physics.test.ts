@@ -1,0 +1,271 @@
+import { describe, expect, it } from 'vitest';
+import { CUE_PRESETS, getDefaultCueForDiscipline, getDefaultTableConditions } from '../../core/equipment';
+import { buildTableBlueprint, createBallSpecsForDiscipline } from '../../core/tables';
+import { BallState } from '../../core/types';
+import { BilliardPhysicsEngine } from '../engine';
+import { quatIdentity } from '../vec3';
+
+function makeBall(id: number, x: number, z: number, diameter: number, mass: number): BallState {
+  const specs = createBallSpecsForDiscipline('heyball');
+  return {
+    id,
+    radius: diameter / 2,
+    mass,
+    pos: { x, y: diameter / 2, z },
+    vel: { x: 0, y: 0, z: 0 },
+    angVel: { x: 0, y: 0, z: 0 },
+    orientation: quatIdentity(),
+    phase: 'stationary',
+    pottedPocketId: null,
+    spec: specs[id] ?? specs[0],
+  };
+}
+
+describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
+  it('1. Center-ball strike transitions smoothly from sliding to pure rolling (5/7 v0)', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const cue = getDefaultCueForDiscipline('heyball');
+
+    engine.setBalls([makeBall(0, -0.9, 0, table.ballDiameter, table.ballMass)]);
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 0.72,
+      },
+      cue,
+      true
+    );
+
+    // Exact closed-form theoretical stopping distance: d = v0^2 * (12/(49*mu_s*g) + 25/(98*mu_r*g))
+    const v0 = res.strikeResult.initialSpeedMs;
+    const expectedDist =
+      v0 * v0 * (12 / (49 * 0.185 * 9.81) + 25 / (98 * 0.016 * 9.81));
+
+    expect(res.strikeResult.isMiscue).toBe(false);
+    expect(res.strikeResult.squirtAngleRad).toBeCloseTo(0, 6);
+    expect(res.events.some((e) => e.type === 'ball_cushion')).toBe(false);
+    expect(res.postBalls[0].pos.x - -0.9).toBeCloseTo(expectedDist, 2);
+    expect(Math.abs(res.postBalls[0].pos.z)).toBeLessThan(1e-5);
+    expect(res.postBalls[0].phase).toBe('stationary');
+  });
+
+  it('2. Power draw (backspin) reverses cue ball backward after head-on impact with object ball', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const cue = getDefaultCueForDiscipline('heyball');
+
+    // Cue ball at x = -0.5, Object ball 1 at x = -0.15 (35 cm distance, strong backspin retained)
+    engine.setBalls([
+      makeBall(0, -0.5, 0, table.ballDiameter, table.ballMass),
+      makeBall(1, -0.15, 0, table.ballDiameter, table.ballMass),
+    ]);
+
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 2,
+        tipOffsetX: 0,
+        tipOffsetY: -0.78, // Deep draw!
+        cueSpeedMs: 3.6,
+      },
+      cue
+    );
+
+    const finalCue = res.postBalls.find((b) => b.id === 0)!;
+    // Cue ball struck object ball at x ≈ -0.207 and must draw back significantly (< -0.45)!
+    expect(finalCue.pos.x).toBeLessThan(-0.45);
+  });
+
+  it('3. Top-spin follow drives cue ball forward past the collision point', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const cue = getDefaultCueForDiscipline('heyball');
+
+    engine.setBalls([
+      makeBall(0, -0.6, 0, table.ballDiameter, table.ballMass),
+      makeBall(1, -0.1, 0, table.ballDiameter, table.ballMass),
+    ]);
+
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0.75, // Strong topspin follow
+        cueSpeedMs: 1.55,
+      },
+      cue
+    );
+
+    const finalCue = res.postBalls.find((b) => b.id === 0)!;
+    expect(finalCue.pos.x).toBeGreaterThan(0.25);
+  });
+
+  it('4. Alciatore Squirt: Traditional Ash shaft deflects significantly more than Carbon LD shaft', () => {
+    const table = buildTableBlueprint('snooker15');
+    const cond = getDefaultTableConditions('snooker15');
+    const ashCue = CUE_PRESETS.find((c) => c.id === 'snooker_ash_pro')!;
+    const carbonCue = CUE_PRESETS.find((c) => c.id === 'carbon_ld_pool')!;
+
+    const engine1 = new BilliardPhysicsEngine(table, cond);
+    engine1.setBalls([makeBall(0, -1.0, 0, table.ballDiameter, table.ballMass)]);
+    const rAsh = engine1.executeStrike(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 0,
+        tipOffsetX: 0.7, // Right English
+        tipOffsetY: 0,
+        cueSpeedMs: 2.5,
+      },
+      ashCue
+    );
+
+    const engine2 = new BilliardPhysicsEngine(table, cond);
+    engine2.setBalls([makeBall(0, -1.0, 0, table.ballDiameter, table.ballMass)]);
+    const rCarbon = engine2.executeStrike(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 0,
+        tipOffsetX: 0.7,
+        tipOffsetY: 0,
+        cueSpeedMs: 2.5,
+      },
+      carbonCue
+    );
+
+    // Right English squirts LEFT (negative angle -> negative Z when facing +X)
+    expect(rAsh.squirtAngleRad).toBeLessThan(0);
+    expect(Math.abs(rAsh.squirtAngleRad)).toBeGreaterThan(Math.abs(rCarbon.squirtAngleRad) * 2.5);
+  });
+
+  it('5. Elevated Massé / Swerve curves cue ball back toward English side', () => {
+    const table = buildTableBlueprint('carom3');
+    const cond = getDefaultTableConditions('carom3');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const cue = getDefaultCueForDiscipline('carom3');
+
+    engine.setBalls([makeBall(0, -0.5, -0.25, table.ballDiameter, table.ballMass)]);
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 52, // Steep massé elevation
+        tipOffsetX: 0.72, // Right massé spin -> curves strongly toward RIGHT (+Z)
+        tipOffsetY: -0.1,
+        cueSpeedMs: 1.05,
+      },
+      cue
+    );
+
+    const finalCue = res.postBalls[0];
+    expect(res.events.some((e) => e.type === 'ball_cushion')).toBe(false);
+    // Starting from z = -0.25, strong right massé curves ball > +0.35 m toward +Z!
+    expect(finalCue.pos.z - -0.25).toBeGreaterThan(0.3);
+  });
+
+  it('6. Jump cue elevated at 45 deg launches cue ball airborne over an obstructing height', () => {
+    const table = buildTableBlueprint('american9');
+    const cond = getDefaultTableConditions('american9');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const jumpCue = CUE_PRESETS.find((c) => c.id === 'pro_jump_cue')!;
+
+    engine.setBalls([makeBall(0, -0.7, 0, table.ballDiameter, table.ballMass)]);
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 45,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 5.2,
+      },
+      jumpCue,
+      true
+    );
+
+    const maxAirY = Math.max(...engine.currentCueBallRibbon.map((s) => s.y));
+    // Ball radius is ~0.0286m; peak height during jump must exceed full ball diameter (> 0.06m)!
+    expect(maxAirY).toBeGreaterThan(0.065);
+    expect(res.events.some((e) => e.type === 'ball_slate_bounce')).toBe(true);
+  });
+
+  it('7. Cut-Induced Throw (CIT) & Cushion Running vs Check English behave physically', () => {
+    const table = buildTableBlueprint('carom3');
+    const cond = getDefaultTableConditions('carom3');
+    const cue = getDefaultCueForDiscipline('carom3');
+
+    // Shoot toward top rail (-Z, azimuth = -PI/4) with Running Side (+Right English) vs Check Side (-Left English)
+    const engRun = new BilliardPhysicsEngine(table, cond);
+    engRun.setBalls([makeBall(0, -0.4, 0.1, table.ballDiameter, table.ballMass)]);
+    const rRun = engRun.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: -Math.PI / 2, // Straight into top rail (-Z)!
+        elevationDeg: 0,
+        tipOffsetX: 0.72, // Right English spinning CCW -> hits top rail and rebounds toward +X!
+        tipOffsetY: 0,
+        cueSpeedMs: 2.5,
+      },
+      cue
+    );
+
+    const engCheck = new BilliardPhysicsEngine(table, cond);
+    engCheck.setBalls([makeBall(0, -0.4, 0.1, table.ballDiameter, table.ballMass)]);
+    const rCheck = engCheck.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: -Math.PI / 2,
+        elevationDeg: 0,
+        tipOffsetX: -0.72, // Left English -> rebounds toward -X!
+        tipOffsetY: 0,
+        cueSpeedMs: 2.5,
+      },
+      cue
+    );
+
+    expect(rRun.postBalls[0].pos.x).toBeGreaterThan(-0.2);
+    expect(rCheck.postBalls[0].pos.x).toBeLessThan(-0.6);
+  });
+
+  it('8. Clean corner pot drops smoothly over 3D circular slate shelf into pocket', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const cue = getDefaultCueForDiscipline('heyball');
+
+    const trPocket = table.pockets.find((p) => p.id === 'pocket_TR')!;
+    const startX = 0.75;
+    const startZ = -0.32;
+    const aim = Math.atan2(trPocket.aimTargetZ - startZ, trPocket.aimTargetX - startX);
+
+    engine.setBalls([makeBall(1, startX, startZ, table.ballDiameter, table.ballMass)]);
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 1,
+        aimAzimuthRad: aim,
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 2.2,
+      },
+      cue
+    );
+
+    expect(res.postBalls[0].phase).toBe('potted');
+    expect(res.events.some((e) => e.type === 'ball_potted' && e.pocketIndex === trPocket.index)).toBe(
+      true
+    );
+  });
+});
