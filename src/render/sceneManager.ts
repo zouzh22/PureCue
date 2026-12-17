@@ -1,5 +1,17 @@
 import * as THREE from 'three';
 import {
+  BloomEffect,
+  EffectComposer,
+  EffectPass,
+  RenderPass,
+  SMAAEffect,
+  ToneMappingEffect,
+  ToneMappingMode,
+  VignetteEffect,
+} from 'postprocessing';
+// @ts-expect-error n8ao untyped ESM module
+import { N8AOPostPass } from 'n8ao';
+import {
   ClothColorPreset,
   DisciplineId,
   HallThemeId,
@@ -8,18 +20,22 @@ import {
 } from '../core/types';
 import { BallRenderer } from './ballRenderer';
 import { CueRenderer } from './cueRenderer';
+import { PbrAssetLoader } from './pbrAssetLoader';
 import { buildBilliardHallGroup, buildEnvironmentProbeScene } from './roomBuilder';
 import { buildTableMeshGroup } from './tableBuilder';
 
 /**
- * Manages the Three.js WebGL2 Renderer, ACES Filmic studio tone mapping,
- * baked PMREM overhead light-canopy reflections, tight table-fitted PCFSoftShadowMap,
- * and quality/resolution presets optimized for Apple M5 120Hz/160Hz displays.
+ * Cinema-Grade WebGL2 Post-Processing & HDRI PBR Scene Manager (V2):
+ * - Real 32-bit `.hdr` Equirectangular Image-Based Lighting (PolyHaven CC0 studios & halls)
+ * - N8AO Horizon-Based Screen-Space Ambient Occlusion (grounds balls, pockets, cushion undercuts)
+ * - Physical HDR Mipmap Bloom + SMAA Subpixel Anti-Aliasing + ACES Filmic Tone Mapping
+ * - Tight table-fitted 2048/4096 PCFSoftShadowMap.
  */
 export class SceneManager {
   public renderer: THREE.WebGLRenderer;
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
+  public composer: EffectComposer;
 
   public ballRenderer: BallRenderer;
   public cueRenderer: CueRenderer;
@@ -34,56 +50,60 @@ export class SceneManager {
   private canopyFillLight2: THREE.PointLight;
   private ambientHemi: THREE.HemisphereLight;
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private n8aoPass: any = null;
+  private usePostProcessing = true;
   public currentQuality: QualityPresetId = 'balanced_high';
 
   constructor(container: HTMLElement) {
+    const isQaCapture =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).has('qa');
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
       powerPreference: 'high-performance',
+      antialias: false, // Handled cleanly by HalfFloat EffectComposer + SMAA!
       stencil: false,
+      depth: true,
+      preserveDrawingBuffer: isQaCapture,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMapping = THREE.NoToneMapping; // Handled by ACES_FILMIC ToneMappingEffect!
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b0e14);
+    this.scene.background = new THREE.Color(0x0b0f17);
 
     this.camera = new THREE.PerspectiveCamera(
-      43,
+      42,
       window.innerWidth / Math.max(1, window.innerHeight),
-      0.015, // Tight 1.5 cm near plane so Snooker chin-on-cue (3.5 cm) renders razor-sharp!
+      0.015,
       38.0
     );
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.pmremGenerator.compileEquirectangularShader();
 
-    // Studio Lighting Rig:
-    // 1. Overhead canopy directional shadow-caster tightly fitted to table bounds
-    this.canopyKeyLight = new THREE.DirectionalLight(0xfffaf2, 2.35);
-    this.canopyKeyLight.position.set(0.08, 2.35, 0.06);
+    // Overhead Competition Canopy Key Shadow Caster
+    this.canopyKeyLight = new THREE.DirectionalLight(0xfffaf0, 2.25);
+    this.canopyKeyLight.position.set(0.08, 2.38, 0.06);
     this.canopyKeyLight.castShadow = true;
-    this.canopyKeyLight.shadow.bias = -0.00035;
+    this.canopyKeyLight.shadow.bias = -0.0003;
     this.canopyKeyLight.shadow.normalBias = 0.004;
     this.scene.add(this.canopyKeyLight);
     this.scene.add(this.canopyKeyLight.target);
 
-    // 2. Twin lateral canopy area-fill lights along table X axis (creates authentic multi-lamp baize luminance)
-    this.canopyFillLight1 = new THREE.PointLight(0xfff5e6, 2.1, 6.8, 1.4);
-    this.canopyFillLight1.position.set(-0.95, 1.42, 0);
+    this.canopyFillLight1 = new THREE.PointLight(0xfff4e2, 2.2, 7.5, 1.35);
+    this.canopyFillLight1.position.set(-0.95, 1.44, 0);
     this.scene.add(this.canopyFillLight1);
 
-    this.canopyFillLight2 = new THREE.PointLight(0xfff5e6, 2.1, 6.8, 1.4);
-    this.canopyFillLight2.position.set(0.95, 1.42, 0);
+    this.canopyFillLight2 = new THREE.PointLight(0xfff4e2, 2.2, 7.5, 1.35);
+    this.canopyFillLight2.position.set(0.95, 1.44, 0);
     this.scene.add(this.canopyFillLight2);
 
-    // 3. Soft hall hemisphere bounce
-    this.ambientHemi = new THREE.HemisphereLight(0xe2edff, 0x2c3b30, 0.92);
+    this.ambientHemi = new THREE.HemisphereLight(0xe4eeff, 0x2c3a2f, 0.72);
     this.scene.add(this.ambientHemi);
 
     this.ballRenderer = new BallRenderer();
@@ -91,9 +111,59 @@ export class SceneManager {
     this.scene.add(this.ballRenderer.group);
     this.scene.add(this.cueRenderer.root);
 
+    // Build HalfFloat HDR Post-Processing Pipeline
+    this.composer = new EffectComposer(this.renderer, {
+      frameBufferType: THREE.HalfFloatType,
+    });
+    this.setupPostProcessingPasses();
+
     this.applyQualityPreset('balanced_high');
     this.handleResize();
     window.addEventListener('resize', () => this.handleResize());
+  }
+
+  private setupPostProcessingPasses(): void {
+    this.composer.removeAllPasses();
+
+    const renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(renderPass);
+
+    try {
+      this.n8aoPass = new N8AOPostPass(
+        this.scene,
+        this.camera,
+        window.innerWidth,
+        window.innerHeight
+      );
+      this.n8aoPass.configuration.aoRadius = 0.28;
+      this.n8aoPass.configuration.distanceFalloff = 1.2;
+      this.n8aoPass.configuration.intensity = 1.85;
+      this.n8aoPass.setQualityMode('Medium');
+      this.composer.addPass(this.n8aoPass);
+    } catch {
+      this.n8aoPass = null;
+    }
+
+    const bloom = new BloomEffect({
+      intensity: 0.36,
+      luminanceThreshold: 1.04,
+      luminanceSmoothing: 0.18,
+      mipmapBlur: true,
+    });
+
+    const toneMapping = new ToneMappingEffect({
+      mode: ToneMappingMode.ACES_FILMIC,
+    });
+
+    const vignette = new VignetteEffect({
+      offset: 0.36,
+      darkness: 0.34,
+    });
+
+    const smaa = new SMAAEffect();
+
+    const effectPass = new EffectPass(this.camera, smaa, bloom, vignette, toneMapping);
+    this.composer.addPass(effectPass);
   }
 
   public rebuildTableAndHall(
@@ -116,7 +186,6 @@ export class SceneManager {
     this.scene.add(this.tableGroup);
     this.scene.add(this.hallGroup);
 
-    // Fit shadow frustum strictly to active table dimensions for maximum shadow texel density!
     const padX = table.playLength * 0.5 + 0.35;
     const padZ = table.playWidth * 0.5 + 0.35;
     const sc = this.canopyKeyLight.shadow.camera;
@@ -128,17 +197,22 @@ export class SceneManager {
     sc.far = 4.2;
     sc.updateProjectionMatrix();
 
-    // Adjust twin canopy fill spacing to match 9ft vs 12ft table
     const span = table.playLength * 0.28;
-    this.canopyFillLight1.position.set(-span, 1.42, 0);
-    this.canopyFillLight2.position.set(span, 1.42, 0);
+    this.canopyFillLight1.position.set(-span, 1.44, 0);
+    this.canopyFillLight2.position.set(span, 1.44, 0);
 
-    // Bake crisp PMREM reflection environment for this hall theme
+    // Immediate procedural canopy fallback envmap -> seamlessly upgraded once 32-bit .hdr finishes loading!
     const probeScene = buildEnvironmentProbeScene(hallTheme);
     if (this.envRT) this.envRT.dispose();
     this.envRT = this.pmremGenerator.fromScene(probeScene, 0.02);
     this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.92;
     this.disposeObject3D(probeScene);
+
+    PbrAssetLoader.loadHallHdri(hallTheme, this.pmremGenerator, (hdrEnvTex) => {
+      this.scene.environment = hdrEnvTex;
+      this.scene.environmentIntensity = hallTheme === 'classic_club' ? 0.85 : 0.78;
+    });
   }
 
   public applyQualityPreset(preset: QualityPresetId): void {
@@ -146,28 +220,30 @@ export class SceneManager {
     const dpr = window.devicePixelRatio || 1;
 
     if (preset === 'competitive_160') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
+      this.usePostProcessing = false;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.06;
+      this.renderer.setPixelRatio(Math.min(dpr, 1.35));
       this.canopyKeyLight.shadow.mapSize.set(1024, 1024);
     } else if (preset === 'balanced_high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.75));
+      this.usePostProcessing = true;
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.setPixelRatio(Math.min(dpr, 1.65));
       this.canopyKeyLight.shadow.mapSize.set(2048, 2048);
+      if (this.n8aoPass) this.n8aoPass.setQualityMode('Medium');
     } else {
-      this.renderer.setPixelRatio(Math.min(dpr, 2.25));
-      this.canopyKeyLight.shadow.mapSize.set(2048, 2048);
+      this.usePostProcessing = true;
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.setPixelRatio(Math.min(dpr, 2.0));
+      this.canopyKeyLight.shadow.mapSize.set(4096, 4096);
+      if (this.n8aoPass) this.n8aoPass.setQualityMode('High');
     }
+
     if (this.canopyKeyLight.shadow.map) {
       this.canopyKeyLight.shadow.map.dispose();
       this.canopyKeyLight.shadow.map = null;
     }
     this.handleResize();
-  }
-
-  public handleResize(): void {
-    const w = window.innerWidth;
-    const h = Math.max(1, window.innerHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
   }
 
   public setOverheadLampVisible(visible: boolean): void {
@@ -176,8 +252,24 @@ export class SceneManager {
     if (lamp) lamp.visible = visible;
   }
 
+  public handleResize(): void {
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    if (this.n8aoPass && typeof this.n8aoPass.setSize === 'function') {
+      this.n8aoPass.setSize(w, h);
+    }
+  }
+
   public render(): void {
-    this.renderer.render(this.scene, this.camera);
+    if (this.usePostProcessing) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private disposeObject3D(root: THREE.Object3D): void {

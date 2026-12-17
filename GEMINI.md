@@ -1,18 +1,18 @@
 # PureCue 台球模拟器 · 项目记忆与工程规范
 
 ## 一、项目定位与架构约定
-- **项目名称**：`PureCue`（开源第一人称刚体物理台球模拟器，MIT License）。
-- **核心架构**：TypeScript + Three.js WebGL2 PBR + 自研 `2000 Hz` (`Δt = 0.5 ms`) 刚体摩擦学物理引擎 + 程序化 WebAudio 模态声学合成器。
-- **跨平台交付形态**：
-  - **macOS 原生桌面端（主力首选）**：`platforms/macos/PureCueApp.swift`（基于 Swift 6 + AppKit + `WKWebView` + `WKURLSchemeHandler` `purecue://` 内存静态资源协议，**严禁引入任何需要后台常驻的本地 HTTP 守护进程**）。编译产物为根目录 `PureCue.app`（`arm64`，约 `1.9 MB`），配套双击即用入口 `启动 PureCue 台球.command`。
-  - **Windows 扩展端**：`platforms/windows/tauri.conf.json`（Tauri v2 / WebView2）。
-  - **Android 扩展端**：`platforms/android/capacitor.config.ts`（Capacitor 6，核心相机与运杆 UI 已原生支持 `touchstart/touchmove` 与 `PointerEvent` 触控）。
+- **项目名称**：`PureCue Simulator`（开源第一人称刚体物理台球模拟器，MIT License）。
+- **核心架构**：
+  - **2000 Hz (`Δt = 0.5 ms`) 刚体摩擦学物理核**：塞偏 (`Squirt`)、扎杆弧线 (`Swerve/Massé`)、石板弹性跳球 (`Jump`)、碰撞摩擦带球 (`CIT/SIT`)、斯诺克定向顺毛漂移、`Mathavan` 库边黏弹性反弹与紧袋口晃袋 (`Jaw Rattle`)、石板圆孔三维重力倾覆落袋。
+  - **次世代 4K PBR 与后处理渲染管线**：Three.js WebGL2 + PolyHaven CC0 4K 物理材质贴图组 (`Diffuse` / `NormalGL` / `ARM`) + 32-bit `.hdr` 球房光场 + 天鹅绒掠射角台昵 (`sheen`) + `N8AO` 屏幕空间环境光遮蔽 + 物理 HDR Mipmap 泛光 + `SMAA` + `ACES Filmic`。
+  - **48kHz 多力度分层声学引擎**：`scripts/bake_hd_audio.py` 离线合成 29 组 48kHz WAV 酚醛球体赫兹接触模态采样、三维镜像源法立体声房间脉冲响应 (`IR`) 及连续调制的石板毛昵滚动摩擦声。
+  - **ShootersPool 原生鼠标与组合键规范**：零按键原生鼠标瞄准（点击画面激活 CoreGraphics / Pointer Lock 无边界捕获），`按住 S + 推拉鼠标` 运杆出杆，`按住 E + 鼠标` 调母球打点，`按住 B + 鼠标` 调抬杆角与手架，`按住 V + 鼠标` 自由移动视角，`按住 M + 鼠标` 移自由球，`1~4` 切四槽球杆盒；平时保持极简零遮挡画面，全部 9 轴灵敏度与定制收纳于 `Esc` 菜单。
+- **跨平台与云端研发约定**：
+  - **云端主力编译与无头渲染节点**：`codex-workbench:/workspace/purecue/`（96 核，避免占用本机 M5 资源）。
+  - **macOS 原生桌面端**：`platforms/macos/PureCueApp.swift`（Swift 6 + AppKit + CoreGraphics 原生无边界鼠标桥接 + `WKURLSchemeHandler` `purecue://` 离线加载内嵌高清资产，**零常驻后台守护进程**），双击入口 `PureCue.app` / `启动 PureCue 台球.command`。
+  - **Windows / Android 扩展端**：`platforms/windows/tauri.conf.json`（Tauri v2）、`platforms/android/capacitor.config.ts`（Capacitor 6）。
 
-## 二、物理与几何铁律
-- **坐标系与国际单位制（SI）**：`X` 轴为球台长轴（`-L/2` 开球/Baulk 端 → `+L/2` 置球点/黑球端），`Y` 轴向上（`Y = 0` 为石板台昵上表面，静止球心位于 `Y = R`），`Z` 轴为短轴（站在 `-X` 朝 `+X` 观察时，`-Z` 为左侧，`+Z` 为右侧；斯诺克 D 区严格遵守左绿 `-r_D`、中棕 `0`、右黄 `+r_D`）。
-- **视觉与碰撞几何同源**：`src/render/tableBuilder.ts` 的三维库边、圆弧袋角及石板圆形掏孔必须 100% 由 `src/core/tables.ts` 生成的 `TableBlueprint` 同一组参数驱动，严禁视觉网格与物理碰撞体脱节。
-
-## 三、常用构建与验证命令
+## 二、常用命令
+- 拉取/烘焙 4K PBR、HDRI 与 48kHz WAV 高清资产：`npm run setup:assets`
 - 运行物理与规则单测：`npm test`
-- 开发调试预览：`npm run dev`
-- 编译 macOS 原生 `.app`：`npm run build:macos`
+- 编译打包 macOS 原生应用：`npm run build:macos`

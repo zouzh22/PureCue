@@ -6,6 +6,7 @@
   "license": "MIT",
   "author": "Alan Zou (邹卓恒)",
   "scripts": {
+    "setup:assets": "python3 scripts/bake_hd_audio.py && python3 scripts/fetch_cc0_pbr_assets.py",
     "dev": "vite --port 5173",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173",
@@ -14,6 +15,8 @@
     "build:macos": "npm run build && bash platforms/macos/build-macos.sh"
   },
   "dependencies": {
+    "n8ao": "^2.1.1",
+    "postprocessing": "^6.39.6",
     "three": "^0.172.0"
   },
   "devDependencies": {

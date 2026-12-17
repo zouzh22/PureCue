@@ -7,9 +7,8 @@ import {
   StrokeTelemetry,
 } from './camera/ergonomicCamera';
 import {
+  CUE_PRESETS,
   DEFAULT_CAMERA_ERGONOMICS,
-  DEFAULT_POWER_PRESETS,
-  DEFAULT_TRAINING_AIDS,
   getDefaultCueForDiscipline,
   getDefaultRulesForDiscipline,
   getDefaultTableConditions,
@@ -20,10 +19,8 @@ import {
   BallState,
   CameraErgonomicsConfig,
   CueSpec,
-  CustomRuleConfig,
   DisciplineId,
   GameMode,
-  PowerPreset,
   QualityPresetId,
   ShotRecord,
   StrikeInput,
@@ -32,13 +29,14 @@ import {
   TrainingAidsConfig,
 } from './core/types';
 import { BilliardPhysicsEngine, cloneBalls } from './physics/engine';
+import { PbrAssetLoader } from './render/pbrAssetLoader';
 import { SceneManager } from './render/sceneManager';
 import { ReplayCameraMode, ShotReplaySystem } from './replay/replaySystem';
 import { PRO_DRILLS, TrainingDrill } from './rules/drills';
 import { CueSportRuleEngine } from './rules/ruleEngine';
 import { DISCIPLINE_META, StudioHUDController } from './ui/hudController';
 
-const STORAGE_KEY = 'purecue_user_prefs_v1';
+const STORAGE_KEY = 'purecue_sim_prefs_v2';
 
 export class PureCueApplication {
   public discipline: DisciplineId = 'heyball';
@@ -47,11 +45,10 @@ export class PureCueApplication {
 
   public table: TableBlueprint;
   public conditions: TableConditionSpec;
-  public cue: CueSpec;
+  public cueCase: [CueSpec, CueSpec, CueSpec, CueSpec];
+  public activeCueSlot = 0; // [0]=Playing, [1]=Break, [2]=Jump, [3]=Extension
   public ergonomics: CameraErgonomicsConfig;
   public trainingAids: TrainingAidsConfig;
-  public presets: PowerPreset[];
-  public activePresetIdx = 3; // Default 4档 (3.05 m/s)
 
   public physics: BilliardPhysicsEngine;
   public rules: CueSportRuleEngine;
@@ -80,16 +77,30 @@ export class PureCueApplication {
 
   private lastFrameTime = performance.now();
   private smoothedFps = 120;
+  private isQaMode =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).has('qa');
+  private lastQaRenderTime = 0;
 
   constructor() {
+    if (this.isQaMode) {
+      document.body.classList.add('qa-mode');
+    }
     this.ergonomics = { ...DEFAULT_CAMERA_ERGONOMICS };
-    this.trainingAids = { ...DEFAULT_TRAINING_AIDS };
-    this.presets = DEFAULT_POWER_PRESETS.map((p) => ({ ...p }));
+    // Pure simulation default: zero arcade aiming lines on screen!
+    this.trainingAids = {
+      ghostBall: false,
+      geometricAimLine: false,
+      realDeflectedPath: false,
+      objectBallPath: false,
+      postShotRibbon: false,
+      speedSpinTelemetry: true,
+    };
+    this.cueCase = this.buildDefaultCueCase('heyball');
     this.loadPersistedPrefs();
 
     this.conditions = getDefaultTableConditions(this.discipline);
     this.table = buildTableBlueprint(this.discipline, this.conditions.pocketTightnessDeltaM);
-    this.cue = getDefaultCueForDiscipline(this.discipline);
 
     const canvasContainer = document.getElementById('canvas-container')!;
     const hudRoot = document.getElementById('hud-root')!;
@@ -105,111 +116,20 @@ export class PureCueApplication {
     );
     this.replay = new ShotReplaySystem();
 
-    this.camCtrl = new ErgonomicCameraController(
-      this.sceneMgr.camera,
-      this.sceneMgr.renderer.domElement,
-      this.ergonomics,
-      {
-        onExecuteShot: (speedMs, latErrRad, telemetry) => {
-          if (this.canHumanShootNow()) {
-            this.lastStrokeTelemetry = telemetry;
-            this.fireLiveShot(speedMs, latErrRad);
-          }
-        },
-        onChalkCue: () => this.chalkActiveCue(),
-        onRetryLastShot: () => this.retryLastShot(),
-        onCycleCueBall: () => this.cycleSelectableCueBall(),
-        onToggleReplay: () => {
-          if (this.replay.isReplaying) this.replay.stopReplay();
-          else if (this.shotHistory.length > 0) {
-            this.replay.startReplay(this.shotHistory[this.shotHistory.length - 1]);
-          }
-        },
-        onSelectPowerPresetIndex: (idx) => this.selectPowerPreset(idx),
-        onAimOrSpinChanged: () => {
-          this.aimPredictionDirty = true;
-          this.rules.autoDetectSnookerNomination(this.physics.balls, this.camCtrl.aimAzimuthRad);
-        },
-      }
-    );
-
-    // Wire 3D canvas ball-in-hand & sandbox dragging
-    const canvasEl = this.sceneMgr.renderer.domElement;
-    canvasEl.addEventListener('mousedown', (e) => {
-      this.audio.unlock();
-      if (e.button === 0 && this.canHumanShootNow()) {
-        const grabbed = this.camCtrl.tryHandleBallDragPointerDown(
-          e.clientX,
-          e.clientY,
-          this.physics.balls,
-          this.rules.activeCueBallId,
-          this.table,
-          this.rules.ballInHand
-        );
-        if (grabbed) {
-          this.sceneMgr.ballRenderer.syncFromPhysics(
-            this.physics.balls,
-            this.table,
-            this.rules.ballInHand ? this.rules.activeCueBallId : false
-          );
-          this.aimPredictionDirty = true;
-        }
-      }
-      // Replay free-orbit mouse dragging
-      if (this.replay.isReplaying && this.replay.cameraMode === 'free_orbit') {
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const baseAz = this.replay.orbitAzimuth;
-        const baseEl = this.replay.orbitElevation;
-        const onMove = (me: MouseEvent) => {
-          this.replay.orbitAzimuth = baseAz + (me.clientX - startX) * 0.006;
-          this.replay.orbitElevation = Math.max(
-            0.12,
-            Math.min(1.42, baseEl + (me.clientY - startY) * 0.005)
-          );
-        };
-        const onUp = () => {
-          window.removeEventListener('mousemove', onMove);
-          window.removeEventListener('mouseup', onUp);
-        };
-        window.addEventListener('mousemove', onMove);
-        window.addEventListener('mouseup', onUp);
-      }
-    });
-
-    window.addEventListener('mousemove', (e) => {
-      if (this.camCtrl.isDraggingBall()) {
-        this.camCtrl.handleBallDragPointerMove(
-          e.clientX,
-          e.clientY,
-          this.physics.balls,
-          this.table,
-          this.rules.ballInHand
-        );
-        this.sceneMgr.ballRenderer.syncFromPhysics(
-          this.physics.balls,
-          this.table,
-          this.rules.ballInHand ? this.rules.activeCueBallId : false
-        );
-        this.aimPredictionDirty = true;
-      }
-    });
-
-    window.addEventListener('keydown', (e) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-      if (e.code === 'KeyB' && !e.repeat && (this.mode === 'practice' || this.mode === 'drill')) {
-        this.toggleSandboxDrag();
-      }
-    });
-
     this.hud = new StudioHUDController(hudRoot, {
+      onResumePlay: () => {
+        this.camCtrl.requestTablePointerLock();
+      },
       onStartNewMatch: (d, m, ai) => this.startNewMatch(d, m, ai),
-      onStartDrill: (drill) => this.startTrainingDrill(drill),
-      onUpdateCue: (newCue) => {
-        this.cue = newCue;
-        this.sceneMgr.cueRenderer.rebuildCueMesh(this.cue);
+      onStartDrill: (dr) => this.startTrainingDrill(dr),
+      onSelectCueSlot: (slot) => this.switchCueSlot(slot),
+      onUpdateCueInSlot: (slot, newCue) => {
+        this.cueCase[slot] = newCue;
+        if (slot === this.activeCueSlot) {
+          this.sceneMgr.cueRenderer.rebuildCueMesh(this.activeCue);
+        }
         this.aimPredictionDirty = true;
+        this.persistPrefs();
         this.syncHudSnapshot();
       },
       onUpdateTableConditions: (newCond) => {
@@ -243,7 +163,7 @@ export class PureCueApplication {
         this.persistPrefs();
         this.syncHudSnapshot();
       },
-      onUpdateQuality: (q) => {
+      onUpdateQuality: (q: QualityPresetId) => {
         this.sceneMgr.applyQualityPreset(q);
         this.syncHudSnapshot();
       },
@@ -251,60 +171,25 @@ export class PureCueApplication {
         this.audio.setVolume(v);
         this.syncHudSnapshot();
       },
-      onSetSpinAndElevation: (tx, ty, elev) => {
-        this.camCtrl.tipOffsetX = tx;
-        this.camCtrl.tipOffsetY = ty;
-        this.camCtrl.userElevationDeg = elev;
-        this.aimPredictionDirty = true;
-      },
-      onSelectPowerPreset: (idx) => this.selectPowerPreset(idx),
-      onSetExactSpeed: (spd) => {
-        this.camCtrl.selectedSpeedMs = spd;
-        this.aimPredictionDirty = true;
-      },
-      onSaveCurrentToPreset: (idx) => {
-        const p = this.presets[idx];
-        if (!p) return;
-        p.cueSpeedMs = this.camCtrl.selectedSpeedMs;
-        p.savedTipOffsetX = this.camCtrl.tipOffsetX;
-        p.savedTipOffsetY = this.camCtrl.tipOffsetY;
-        p.savedElevationDeg = this.camCtrl.userElevationDeg;
-        this.persistPrefs();
+      onSetSpeedLockCap: (capMs) => {
+        this.camCtrl.lockedSpeedCapMs = capMs;
         this.syncHudSnapshot();
       },
-      onTriggerPresetStrike: () => {
-        if (this.canHumanShootNow()) {
-          this.camCtrl.triggerAnimatedPresetStrike(this.camCtrl.selectedSpeedMs);
-        }
-      },
-      onManualTrackStrokeStart: () => {
-        if (this.canHumanShootNow()) this.camCtrl.beginManualStroke();
-      },
-      onManualTrackStrokeDelta: (dy) => {
-        if (this.canHumanShootNow()) this.camCtrl.feedManualStrokeDelta(dy, 0);
-      },
-      onManualTrackStrokeEnd: () => {
-        this.camCtrl.isStrokingMode = false;
-      },
-      onSetPosture: (p) => this.camCtrl.setPosture(p),
-      onToggleZoom: () => {
-        this.camCtrl.isOpticalZoomed = !this.camCtrl.isOpticalZoomed;
-      },
-      onChalkCue: () => this.chalkActiveCue(),
-      onRetryLastShot: () => this.retryLastShot(),
-      onToggleSandboxDrag: () => this.toggleSandboxDrag(),
       onSavePositionBookmark: () => {
         this.bookmarkedBalls = cloneBalls(this.physics.balls);
-        this.hud.showBanner('已保存球型快照', '随时可点击“读取快照”恢复此残局反复演练');
+        this.syncHudSnapshot();
+        this.hud.showBanner('已保存当前球型快照', '可随时在菜单读取快照复现此残局');
       },
       onLoadPositionBookmark: () => {
         if (!this.bookmarkedBalls || this.physics.isRunning()) return;
         this.physics.setBalls(this.bookmarkedBalls);
         this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
         this.aimPredictionDirty = true;
-        this.hud.showBanner('已恢复保存的球型快照', '可尝试不同打点与球速对比走位路线');
       },
-      onCycleCueBall: () => this.cycleSelectableCueBall(),
+      onToggleSandboxMode: () => {
+        this.camCtrl.sandboxDragEnabled = !this.camCtrl.sandboxDragEnabled;
+        this.syncHudSnapshot();
+      },
       onNominateSnookerColor: (cid) => {
         this.rules.nominatedColorId = cid;
       },
@@ -338,9 +223,10 @@ export class PureCueApplication {
       },
       onOpenReplay: (shotIdx) => {
         if (this.shotHistory.length === 0) {
-          this.hud.showBanner('暂无回放记录', '完成至少一杆击球后即可随时开启 120Hz 多机位慢动作回放');
+          this.hud.showBanner('暂无回放记录', '完成击球后按 P 即可进入 120Hz 多机位回放');
           return;
         }
+        this.camCtrl.releasePointerLock();
         const rec =
           shotIdx !== undefined && this.shotHistory[shotIdx]
             ? this.shotHistory[shotIdx]
@@ -371,9 +257,85 @@ export class PureCueApplication {
       onExportReplayJson: () => this.exportActiveReplayJson(),
     });
 
+    this.camCtrl = new ErgonomicCameraController(
+      this.sceneMgr.camera,
+      this.sceneMgr.renderer.domElement,
+      this.ergonomics,
+      {
+        onExecuteShot: (speedMs, latErrRad, telemetry) => {
+          if (this.canHumanShootNow()) {
+            this.lastStrokeTelemetry = telemetry;
+            this.fireLiveShot(speedMs, latErrRad);
+          }
+        },
+        onChalkCue: () => this.chalkActiveCue(),
+        onRetryLastShot: () => this.retryLastShot(),
+        onCycleCueBall: () => this.cycleSelectableCueBall(),
+        onToggleReplay: () => {
+          if (this.replay.isReplaying) {
+            this.replay.stopReplay();
+          } else if (this.shotHistory.length > 0) {
+            this.camCtrl.releasePointerLock();
+            this.replay.startReplay(this.shotHistory[this.shotHistory.length - 1]);
+          }
+        },
+        onSwitchCueSlot: (slotIdx) => this.switchCueSlot(slotIdx),
+        onTogglePauseMenu: () => {
+          if (this.replay.isReplaying) {
+            this.replay.stopReplay();
+            return;
+          }
+          if (!this.hud.isMenuOpen()) {
+            this.camCtrl.releasePointerLock();
+          }
+          this.hud.togglePauseMenu();
+        },
+        onAimOrSpinChanged: () => {
+          this.aimPredictionDirty = true;
+          this.rules.autoDetectSnookerNomination(this.physics.balls, this.camCtrl.aimAzimuthRad);
+          this.sceneMgr.ballRenderer.syncFromPhysics(
+            this.physics.balls,
+            this.table,
+            this.camCtrl.isMovingBallKey ? this.rules.activeCueBallId : false
+          );
+        },
+        isMenuOpen: () => this.hud.isMenuOpen() || this.replay.isReplaying,
+      }
+    );
+
+    const canvasEl = this.sceneMgr.renderer.domElement;
+    canvasEl.addEventListener('mousedown', () => this.audio.unlock());
+
     this.startNewMatch('heyball', 'vs_ai', 'semipro');
     this.exposeAutomationAPI();
     this.animate();
+  }
+
+  public get activeCue(): CueSpec {
+    return this.cueCase[this.activeCueSlot];
+  }
+
+  private buildDefaultCueCase(
+    discipline: DisciplineId
+  ): [CueSpec, CueSpec, CueSpec, CueSpec] {
+    const main = getDefaultCueForDiscipline(discipline);
+    const brk = { ...(CUE_PRESETS.find((c) => c.id === 'heavy_break_cue') ?? main) };
+    const jmp = { ...(CUE_PRESETS.find((c) => c.id === 'pro_jump_cue') ?? main) };
+    const ext = { ...main, name: `${main.name.split(' ')[0]} (加长把)`, hasExtension: true };
+    return [main, brk, jmp, ext];
+  }
+
+  public switchCueSlot(slotIdx: number): void {
+    if (slotIdx < 0 || slotIdx > 3) return;
+    this.activeCueSlot = slotIdx;
+    this.sceneMgr.cueRenderer.rebuildCueMesh(this.activeCue);
+    this.aimPredictionDirty = true;
+    this.syncHudSnapshot();
+    this.hud.showBanner(
+      `已切换球杆 [${slotIdx + 1}] · ${this.activeCue.name}`,
+      `皮头 ${this.activeCue.tipDiameterMm.toFixed(1)}mm · 配重 ${this.activeCue.massOz.toFixed(1)}oz`,
+      1600
+    );
   }
 
   public startNewMatch(
@@ -395,7 +357,12 @@ export class PureCueApplication {
 
     this.conditions = getDefaultTableConditions(discipline);
     this.table = buildTableBlueprint(discipline, this.conditions.pocketTightnessDeltaM);
-    this.cue = getDefaultCueForDiscipline(discipline);
+    this.cueCase[0] = getDefaultCueForDiscipline(discipline);
+    this.cueCase[3] = { ...this.cueCase[0], hasExtension: true };
+    this.activeCueSlot =
+      discipline === 'heyball' || discipline === 'american8' || discipline === 'american9'
+        ? 1 // Auto-equip Break Cue [2] on Pool break shot, just like real tournament play!
+        : 0;
 
     this.rules = new CueSportRuleEngine(
       discipline,
@@ -405,10 +372,10 @@ export class PureCueApplication {
     );
     this.rules.playerNames =
       mode === 'vs_ai'
-        ? ['玩家 (邹卓恒)', `AI (${aiDifficulty.toUpperCase()})`]
+        ? ['邹卓恒', `AI (${aiDifficulty.toUpperCase()})`]
         : mode === 'hotseat_2p'
           ? ['选手 1', '选手 2']
-          : ['单人训练 (邹卓恒)', '训练台'];
+          : ['邹卓恒', '训练台'];
 
     const openingBalls = this.rules.startNewFrame(0);
     this.physics.setTableAndConditions(this.table, this.conditions);
@@ -424,27 +391,26 @@ export class PureCueApplication {
     );
     this.sceneMgr.ballRenderer.rebuildForBalls(this.physics.balls, discipline);
     this.sceneMgr.ballRenderer.setPostShotRibbon([], false);
-    this.sceneMgr.cueRenderer.rebuildCueMesh(this.cue);
+    this.sceneMgr.cueRenderer.rebuildCueMesh(this.activeCue);
     this.audio.setHallAcoustics(this.conditions.hallTheme);
 
     this.camCtrl.setPosture('stance');
     this.camCtrl.resetSpinAndElevation();
-    this.selectPowerPreset(discipline === 'carom3' ? 4 : rulesIsBreakDefaultPreset(discipline));
     this.autoAimAtNearestLegalTarget();
+    this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
 
     this.syncHudSnapshot();
     this.hud.showBanner(
-      `${DISCIPLINE_META[discipline].titleZh}`,
-      mode === 'practice'
-        ? '自由练球已开启：按 B 可任意摆球，按 R 可无限重打上一杆，按 H 查看全部键位'
-        : '按住鼠标左键拖动瞄准，Shift 精密微调，Space 站立/趴杆切换，按住 S 拉杆或按 Enter 击球'
+      DISCIPLINE_META[discipline].titleZh,
+      '移动鼠标直接瞄准 · 按住 S 前后推拉出杆 · 按住 E 打点 · 按住 B 抬杆 · 按住 H 查看键位'
     );
   }
 
   public startTrainingDrill(drill: TrainingDrill): void {
     const savedTheme = this.conditions.hallTheme;
-    const savedCustomCue = this.cue.id === 'custom' ? { ...this.cue } : null;
     this.startNewMatch(drill.discipline, 'drill', this.aiDifficulty);
+    this.activeCueSlot = 0;
+    this.sceneMgr.cueRenderer.rebuildCueMesh(this.activeCue);
     if (savedTheme !== this.conditions.hallTheme) {
       this.conditions.hallTheme = savedTheme;
       this.sceneMgr.rebuildTableAndHall(
@@ -455,10 +421,6 @@ export class PureCueApplication {
       );
       this.audio.setHallAcoustics(this.conditions.hallTheme);
     }
-    if (savedCustomCue) {
-      this.cue = savedCustomCue;
-      this.sceneMgr.cueRenderer.rebuildCueMesh(this.cue);
-    }
     const balls = drill.buildBalls();
     this.rules.isBreakShot = false;
     this.rules.ballInHand = false;
@@ -467,28 +429,15 @@ export class PureCueApplication {
     this.sceneMgr.ballRenderer.rebuildForBalls(this.physics.balls, this.discipline);
     this.autoAimAtNearestLegalTarget();
     this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
-    this.selectPowerPreset(2);
     this.syncHudSnapshot();
-    this.hud.showBanner(`专项特训：${drill.titleZh}`, drill.coachingTipZh, 5500);
-  }
-
-  public selectPowerPreset(index: number): void {
-    const p = this.presets[index];
-    if (!p) return;
-    this.activePresetIdx = index;
-    this.camCtrl.selectedSpeedMs = p.cueSpeedMs;
-    if (p.savedTipOffsetX !== undefined) this.camCtrl.tipOffsetX = p.savedTipOffsetX;
-    if (p.savedTipOffsetY !== undefined) this.camCtrl.tipOffsetY = p.savedTipOffsetY;
-    if (p.savedElevationDeg !== undefined) this.camCtrl.userElevationDeg = p.savedElevationDeg;
-    this.aimPredictionDirty = true;
-    this.syncHudSnapshot();
+    this.hud.showBanner(drill.titleZh, drill.coachingTipZh, 4200);
   }
 
   private chalkActiveCue(): void {
-    this.cue.chalkLevel = 1.0;
-    this.sceneMgr.cueRenderer.rebuildCueMesh(this.cue);
+    this.activeCue.chalkLevel = 1.0;
+    this.sceneMgr.cueRenderer.rebuildCueMesh(this.activeCue);
     this.audio.playChalkBrush();
-    this.hud.showBanner('已擦拭巧克粉 (Chalk 100%)', '皮头抓球摩擦力恢复至最佳极限');
+    this.hud.showBanner('已擦拭巧克粉 (100%)', '', 1200);
   }
 
   private retryLastShot(): void {
@@ -504,17 +453,7 @@ export class PureCueApplication {
     this.camCtrl.aimAzimuthRad = this.preShotAimAzimuthBackup;
     this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
     this.aimPredictionDirty = true;
-    this.hud.showBanner('已复原至上一杆击球前球型与瞄准线', '可微调打点、塞偏补偿或力度再次尝试');
-  }
-
-  private toggleSandboxDrag(): void {
-    this.camCtrl.sandboxDragEnabled = !this.camCtrl.sandboxDragEnabled;
-    if (this.camCtrl.sandboxDragEnabled) {
-      this.hud.showBanner('任意摆球沙盒已开启 (B)', '直接在球台上按住左键拖动任意台球即可布置残局；再按 B 锁定恢复瞄准');
-    } else {
-      this.preShotBallsBackup = cloneBalls(this.physics.balls);
-      this.hud.showBanner('已锁定残局位置', '可开始瞄准出杆或点击“保存球型快照”');
-    }
+    this.hud.showBanner('已复位至上一杆球型与瞄准线', '', 1400);
   }
 
   private cycleSelectableCueBall(): void {
@@ -524,15 +463,12 @@ export class PureCueApplication {
     const idx = selectable.indexOf(this.rules.activeCueBallId);
     this.rules.activeCueBallId = selectable[(idx + 1) % selectable.length];
     this.autoAimAtNearestLegalTarget();
-    this.hud.showBanner(
-      `已切换击打母球 → #${this.rules.activeCueBallId} 号球`,
-      '俄式自由金字塔规则：台面任意球均可作为本杆主球击打'
-    );
+    this.hud.showBanner(`当前击打母球 → #${this.rules.activeCueBallId}`, '', 1400);
   }
 
   private canHumanShootNow(): boolean {
     if (this.physics.isRunning() || this.replay.isReplaying || this.rules.frameOver) return false;
-    if (this.hud.activeModal !== null) return false;
+    if (this.hud.isMenuOpen()) return false;
     if (this.isAiThinkingOrAnimating) return false;
     if (this.mode === 'vs_ai' && this.rules.currentPlayer === 1) return false;
     return true;
@@ -540,13 +476,13 @@ export class PureCueApplication {
 
   private fireLiveShot(cueSpeedMs: number, strokeAngleErrorRad = 0): void {
     this.audio.unlock();
+    const wasBreak = this.rules.isBreakShot;
     this.preShotBallsBackup = cloneBalls(this.physics.balls);
     this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
     this.rules.ballInHand = false;
     this.camCtrl.sandboxDragEnabled = false;
     this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
 
-    // Auto-nominate Snooker color along aim line right before strike if needed
     this.rules.autoDetectSnookerNomination(this.physics.balls, this.camCtrl.aimAzimuthRad);
 
     const strike: StrikeInput = {
@@ -559,7 +495,7 @@ export class PureCueApplication {
       strokeAngleErrorRad,
     };
 
-    const res = this.physics.executeStrike(strike, this.cue);
+    const res = this.physics.executeStrike(strike, this.activeCue);
     this.activeStrikeRecordMeta = {
       strike,
       squirtDeg: (res.squirtAngleRad * 180) / Math.PI,
@@ -568,15 +504,19 @@ export class PureCueApplication {
       isMiscue: res.isMiscue,
     };
 
-    // Play immediate cue-tip strike / miscue audio
     this.playAudioForEvents(this.physics.currentShotEvents);
 
-    // Chalk wear mechanics
-    if (this.cue.autoChalk) {
-      this.cue.chalkLevel = 1.0;
+    if (this.activeCue.autoChalk) {
+      this.activeCue.chalkLevel = 1.0;
     } else {
-      this.cue.chalkLevel = Math.max(0.08, this.cue.chalkLevel - 0.14);
-      this.sceneMgr.cueRenderer.rebuildCueMesh(this.cue);
+      this.activeCue.chalkLevel = Math.max(0.08, this.activeCue.chalkLevel - 0.14);
+      this.sceneMgr.cueRenderer.rebuildCueMesh(this.activeCue);
+    }
+
+    // Auto-switch from Break Cue [2] back to Playing Cue [1] after break shot!
+    if (wasBreak && this.activeCueSlot === 1) {
+      this.activeCueSlot = 0;
+      this.sceneMgr.cueRenderer.rebuildCueMesh(this.activeCue);
     }
   }
 
@@ -585,7 +525,6 @@ export class PureCueApplication {
     const events = [...this.physics.currentShotEvents];
     const outcome = this.rules.evaluateCompletedShot(this.preShotBallsBackup, postBalls, events);
 
-    // Sync any rule-engine respotted balls (Snooker colors, scratched cue ball, 9-ball) back to physics
     this.physics.setBalls(postBalls);
 
     if (this.activeStrikeRecordMeta) {
@@ -594,7 +533,7 @@ export class PureCueApplication {
         playerName: this.rules.playerNames[this.rules.currentPlayer],
         discipline: this.discipline,
         strike: this.activeStrikeRecordMeta.strike,
-        cueSpec: { ...this.cue },
+        cueSpec: { ...this.activeCue },
         preShotBalls: cloneBalls(this.preShotBallsBackup),
         postShotBalls: cloneBalls(postBalls),
         events,
@@ -618,34 +557,33 @@ export class PureCueApplication {
     this.sceneMgr.ballRenderer.syncFromPhysics(
       this.physics.balls,
       this.table,
-      this.rules.ballInHand ? this.rules.activeCueBallId : false
+      false
     );
 
     this.isAiThinkingOrAnimating = false;
     this.aimPredictionDirty = true;
 
     if (outcome.frameOver) {
+      this.camCtrl.releasePointerLock();
       this.hud.showFrameOverModal(outcome.bannerTitleZh, outcome.bannerDetailZh);
       return;
     }
 
-    this.hud.showBanner(outcome.bannerTitleZh, outcome.bannerDetailZh);
+    this.hud.showBanner(outcome.bannerTitleZh, outcome.isFoul ? (outcome.foulReasonZh ?? '') : '');
 
     if (outcome.foulDecisions && outcome.foulDecisions.length > 1) {
+      this.camCtrl.releasePointerLock();
       this.hud.showSnookerFoulDecisionModal(outcome.foulDecisions);
       return;
     }
 
-    // Reset spin to neutral center for next shot unless user is repeating practice drill
     if (this.mode !== 'practice' && this.mode !== 'drill') {
       this.camCtrl.resetSpinAndElevation();
-      if (!this.rules.isBreakShot && this.activePresetIdx === 6) {
-        this.selectPowerPreset(3);
-      }
     }
 
     this.autoAimAtNearestLegalTarget();
     this.maybeScheduleAITurn();
+    void this.lastStrokeTelemetry;
   }
 
   private maybeScheduleAITurn(): void {
@@ -659,7 +597,7 @@ export class PureCueApplication {
         this.rules,
         this.table,
         this.conditions,
-        this.cue,
+        this.activeCue,
         this.aiDifficulty
       );
 
@@ -682,7 +620,6 @@ export class PureCueApplication {
       this.camCtrl.userElevationDeg = plan.strike.elevationDeg;
       this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
 
-      // Animate AI cue action visibly, then fire!
       let t = 0;
       const pullAmp = Math.min(0.26, 0.06 + plan.strike.cueSpeedMs * 0.022);
       const stepAnim = () => {
@@ -732,17 +669,25 @@ export class PureCueApplication {
 
   private animate = (): void => {
     requestAnimationFrame(this.animate);
+    if ((window as unknown as Record<string, unknown>).__QA_PAUSE_RAF__) {
+      return;
+    }
 
     const now = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) * 0.001));
     this.lastFrameTime = now;
-    const instFps = 1 / dt;
-    this.smoothedFps = this.smoothedFps * 0.92 + instFps * 0.08;
+    this.smoothedFps = this.smoothedFps * 0.92 + (1 / dt) * 0.08;
 
-    // Hide overhead lamp fixture whenever top-down 2D blueprint view is active!
-    this.sceneMgr.setOverheadLampVisible(!this.replay.isReplaying && this.camCtrl.posture === 'overhead_2d' ? false : true);
+    this.sceneMgr.setOverheadLampVisible(
+      !this.replay.isReplaying && this.camCtrl.posture === 'overhead_2d' ? false : true
+    );
 
-    // 1. Replay Mode Update
+    // Modulate continuous rolling-cloth rumble audio!
+    this.audio.updateRollingClothAudio(
+      this.physics.balls,
+      this.replay.isReplaying || this.hud.isMenuOpen() || !this.physics.isRunning()
+    );
+
     if (this.replay.isReplaying) {
       this.sceneMgr.ballRenderer.setGuidesVisible(false);
       const frameBalls = this.replay.update(dt, this.sceneMgr.camera, this.table);
@@ -750,14 +695,15 @@ export class PureCueApplication {
         this.sceneMgr.ballRenderer.syncFromReplayFrame(frameBalls, this.table);
       }
       this.sceneMgr.cueRenderer.root.visible = false;
+      if (!this.isQaMode || now - this.lastQaRenderTime > 2500) {
       this.sceneMgr.render();
-      this.updateLiveHudFrame(0);
+      this.lastQaRenderTime = now;
+    }
+      this.updateLiveHudFrame(now, 0);
       return;
     }
 
-    // 2. Live 2000Hz Physics Simulation Update
-    const wasRunning = this.physics.isRunning();
-    if (wasRunning) {
+    if (this.physics.isRunning()) {
       this.sceneMgr.ballRenderer.setGuidesVisible(false);
       const newEvents = this.physics.stepRealtime(dt);
       if (newEvents.length > 0) {
@@ -776,7 +722,6 @@ export class PureCueApplication {
         this.handleShotSettled();
       }
     } else {
-      // 3. Aiming / Survey / AI Preparation State
       this.sceneMgr.ballRenderer.setGuidesVisible(true);
       const canAim = this.canHumanShootNow();
       this.camCtrl.update(
@@ -800,10 +745,9 @@ export class PureCueApplication {
           this.camCtrl.tipOffsetX,
           this.camCtrl.tipOffsetY,
           this.camCtrl.pullBackMeters,
-          !this.camCtrl.sandboxDragEnabled && !this.camCtrl.isDraggingBall()
+          !this.camCtrl.isMovingBallKey
         );
 
-        // Live Training Trajectory Prediction (only recomputed when aim/spin/speed changed!)
         const anyAidActive =
           this.trainingAids.geometricAimLine ||
           this.trainingAids.ghostBall ||
@@ -819,9 +763,9 @@ export class PureCueApplication {
               elevationDeg: this.camCtrl.effectiveElevationDeg,
               tipOffsetX: this.camCtrl.tipOffsetX,
               tipOffsetY: this.camCtrl.tipOffsetY,
-              cueSpeedMs: this.camCtrl.selectedSpeedMs,
+              cueSpeedMs: this.camCtrl.lockedSpeedCapMs > 0 ? this.camCtrl.lockedSpeedCapMs : 2.8,
             },
-            this.cue
+            this.activeCue
           );
           this.sceneMgr.ballRenderer.updateTrainingGuides(
             cb.pos,
@@ -838,47 +782,54 @@ export class PureCueApplication {
       }
     }
 
-    this.sceneMgr.render();
+    if (!this.isQaMode || now - this.lastQaRenderTime > 2500) {
+      this.sceneMgr.render();
+      this.lastQaRenderTime = now;
+    }
 
     const squirtRad =
-      -this.cue.shaftDeflectionFactor *
+      -this.activeCue.shaftDeflectionFactor *
       0.0535 *
       (this.camCtrl.tipOffsetX * 0.8) *
       Math.cos((this.camCtrl.effectiveElevationDeg * Math.PI) / 180);
-    this.updateLiveHudFrame((squirtRad * 180) / Math.PI);
+    this.updateLiveHudFrame(now, (squirtRad * 180) / Math.PI);
   };
 
-  private updateLiveHudFrame(squirtDeg: number): void {
+  private updateLiveHudFrame(nowMs: number, squirtDeg: number): void {
+    const showSpinContext =
+      this.camCtrl.isAdjustingSpin || nowMs - this.camCtrl.lastSpinEditTime < 750;
+    const showBridgeContext =
+      this.camCtrl.isAdjustingBridge || nowMs - this.camCtrl.lastBridgeEditTime < 750;
+
     this.hud.syncLiveHUD({
       fps: this.smoothedFps,
       tipOffsetX: this.camCtrl.tipOffsetX,
       tipOffsetY: this.camCtrl.tipOffsetY,
-      userElevDeg: this.camCtrl.userElevationDeg,
       effectiveElevDeg: this.camCtrl.effectiveElevationDeg,
+      bridgeDistanceM: this.camCtrl.bridgeDistanceM,
       squirtDeg,
       pullBackMeters: this.camCtrl.pullBackMeters,
-      selectedSpeedMs: this.camCtrl.selectedSpeedMs,
-      posture: this.camCtrl.posture,
-      isZoomed: this.camCtrl.isOpticalZoomed,
-      sandboxDrag: this.camCtrl.sandboxDragEnabled,
-      hasBookmark: this.bookmarkedBalls !== null,
-      lastShotRecord:
-        this.shotHistory.length > 0 ? this.shotHistory[this.shotHistory.length - 1] : null,
-      lastStrokeTelemetry: this.lastStrokeTelemetry,
+      isStroking: this.camCtrl.isStrokingMode || this.camCtrl.isAnimatingStrike(),
+      showSpinContext,
+      showBridgeContext,
+      isHoldingHelp: this.camCtrl.isHoldingHelp,
+      isPointerLocked: this.camCtrl.isPointerLocked,
     });
   }
 
   private playAudioForEvents(events: typeof this.physics.currentShotEvents): void {
     if (events.length === 0) return;
     const camPos = this.sceneMgr.camera.position;
-    const right = { x: 1, y: 0, z: 0 };
-    right.x = this.sceneMgr.camera.matrixWorld.elements[0];
-    right.z = this.sceneMgr.camera.matrixWorld.elements[2];
+    const right = {
+      x: this.sceneMgr.camera.matrixWorld.elements[0],
+      y: 0,
+      z: this.sceneMgr.camera.matrixWorld.elements[2],
+    };
     this.audio.playEvents(
       events,
       { x: camPos.x, y: camPos.y, z: camPos.z },
       right,
-      this.cue.tipHardness
+      this.activeCue.tipHardness
     );
   }
 
@@ -888,12 +839,14 @@ export class PureCueApplication {
       mode: this.mode,
       aiDifficulty: this.aiDifficulty,
       rules: this.rules,
-      cue: this.cue,
+      cueCase: this.cueCase,
+      activeCueSlot: this.activeCueSlot,
       conditions: this.conditions,
       ergonomics: this.ergonomics,
       aids: this.trainingAids,
-      presets: this.presets,
-      activePresetIdx: this.activePresetIdx,
+      speedLockCapMs: this.camCtrl.lockedSpeedCapMs,
+      sandboxEnabled: this.camCtrl.sandboxDragEnabled,
+      hasBookmark: this.bookmarkedBalls !== null,
       quality: this.sceneMgr.currentQuality,
       volume: this.audio.masterVolume,
       shotHistory: this.shotHistory,
@@ -920,11 +873,11 @@ export class PureCueApplication {
         JSON.stringify({
           ergonomics: this.ergonomics,
           trainingAids: this.trainingAids,
-          presets: this.presets,
+          cueCase: this.cueCase,
         })
       );
     } catch {
-      // Ignore storage quota errors in private sandboxes
+      // Ignore storage quota errors
     }
   }
 
@@ -935,17 +888,14 @@ export class PureCueApplication {
       const parsed = JSON.parse(raw);
       if (parsed.ergonomics) Object.assign(this.ergonomics, parsed.ergonomics);
       if (parsed.trainingAids) Object.assign(this.trainingAids, parsed.trainingAids);
-      if (Array.isArray(parsed.presets) && parsed.presets.length === this.presets.length) {
-        this.presets = parsed.presets;
+      if (Array.isArray(parsed.cueCase) && parsed.cueCase.length === 4) {
+        this.cueCase = parsed.cueCase as [CueSpec, CueSpec, CueSpec, CueSpec];
       }
     } catch {
       // Ignore malformed storage
     }
   }
 
-  /**
-   * Clean inspection & testing API for automated visual/gameplay verification & custom scripting.
-   */
   private exposeAutomationAPI(): void {
     (window as unknown as Record<string, unknown>).__PURECUE__ = {
       app: this,
@@ -954,18 +904,28 @@ export class PureCueApplication {
         mode: this.mode,
         fps: Math.round(this.smoothedFps),
         posture: this.camCtrl.posture,
+        aimAzimuthRad: this.camCtrl.aimAzimuthRad,
+        tipOffsetX: this.camCtrl.tipOffsetX,
+        tipOffsetY: this.camCtrl.tipOffsetY,
+        elevationDeg: this.camCtrl.effectiveElevationDeg,
+        activeCueSlot: this.activeCueSlot,
+        isMenuOpen: this.hud.isMenuOpen(),
         isSimulating: this.physics.isRunning(),
         isReplaying: this.replay.isReplaying,
-        activeCueBallId: this.rules.activeCueBallId,
-        currentPlayer: this.rules.currentPlayer,
-        scores: [...this.rules.scores],
-        ballCountActive: this.physics.balls.filter((b) => b.phase !== 'potted').length,
-        shotHistoryCount: this.shotHistory.length,
         hallTheme: this.conditions.hallTheme,
-        clothColor: this.conditions.clothColor,
+        shotHistoryCount: this.shotHistory.length,
       }),
       switchDiscipline: (d: DisciplineId, mode: GameMode = 'practice') =>
         this.startNewMatch(d, mode, 'semipro'),
+      setVenue: (theme: TableConditionSpec['hallTheme']) => {
+        this.conditions.hallTheme = theme;
+        this.sceneMgr.rebuildTableAndHall(
+          this.table,
+          this.conditions.clothColor,
+          this.discipline,
+          theme
+        );
+      },
       loadDrill: (drillId: string) => {
         const dr = PRO_DRILLS.find((x) => x.id === drillId);
         if (dr) this.startTrainingDrill(dr);
@@ -984,14 +944,9 @@ export class PureCueApplication {
         this.fireLiveShot(opts.speedMs ?? 3.5, 0);
       },
       setPosture: (p: PlayerPosture) => this.camCtrl.setPosture(p),
+      whenAssetsIdle: () => PbrAssetLoader.whenIdle(),
     };
   }
-}
-
-function rulesIsBreakDefaultPreset(d: DisciplineId): number {
-  if (d === 'snooker15' || d === 'snooker6') return 3; // Controlled Snooker safety break speed
-  if (d === 'carom3' || d === 'carom1') return 4;
-  return 6; // 7档 full break power for Pool & Pyramid
 }
 
 window.addEventListener('DOMContentLoaded', () => {

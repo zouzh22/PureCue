@@ -4,4 +4,9 @@ dist/
 *.log
 platforms/macos/build/
 PureCue.app/
+public/assets/hdri/
+public/assets/pbr/
+public/assets/audio/
+qa_screenshots/
+.libs/
 coverage/

@@ -58,17 +58,21 @@ export class BallRenderer {
     this.sphereGeom = new THREE.SphereGeometry(this.currentRadius, 44, 32);
 
     const shadowTex = ProceduralTextureFactory.getBallContactShadowTexture();
+    const microRoughTex = ProceduralTextureFactory.getBallMicroRoughnessTexture();
 
     for (const b of balls) {
       const tex = ProceduralTextureFactory.getBallTexture(b.spec, discipline);
       const mat = new THREE.MeshPhysicalMaterial({
         map: tex,
-        roughness: 0.085,
+        roughnessMap: microRoughTex,
+        roughness: 0.11,
         metalness: 0.0,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.035,
-        reflectivity: 0.92,
-        envMapIntensity: 1.35,
+        clearcoatRoughnessMap: microRoughTex,
+        clearcoatRoughness: 0.045,
+        reflectivity: 0.94,
+        ior: 1.58, // Authentic cast phenolic resin refractive index!
+        envMapIntensity: 1.25,
       });
 
       const mesh = new THREE.Mesh(this.sphereGeom, mat);

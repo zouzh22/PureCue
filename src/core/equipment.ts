@@ -364,7 +364,7 @@ export function getDefaultTableConditions(discipline: DisciplineId): TableCondit
     pocketTightnessDeltaM: 0,
     cushionRestitutionScale: 1.0,
     ballFrictionCoeff: 0.055,
-    hallTheme: 'crucible_arena',
+    hallTheme: 'classic_club',
   };
 }
 
@@ -480,15 +480,24 @@ export function getDefaultRulesForDiscipline(discipline: DisciplineId): CustomRu
 }
 
 export const DEFAULT_CAMERA_ERGONOMICS: CameraErgonomicsConfig = {
-  chinHeightCm: 8.5, // Balanced natural sightline; Snooker preset can drop to 4.5cm
+  chinHeightCm: 7.8,
   dominantEyeOffsetMm: 0,
-  stanceFovDeg: 43, // Rectilinear human foveal focal length (zero fisheye angle distortion!)
-  surveyFovDeg: 54,
-  mouseAimSensitivity: 1.0,
-  fineAimMultiplier: 0.14,
-  strokeMode: 'hybrid',
-  strictStrokeDeviation: false,
+  stanceFovDeg: 42,
+  surveyFovDeg: 52,
+  aimYawSensitivity: 1.0,
+  aimPitchSensitivity: 0.55,
+  lockPitchInStance: false,
+  fineAimMultiplier: 0.16,
+  spinAdjustSensitivity: 1.0,
+  elevationAdjustSensitivity: 1.0,
+  strokeSpeedSensitivity: 1.0,
+  strokePowerCurveGamma: 1.12,
+  freeLookSensitivity: 1.0,
+  zoomSensitivity: 1.0,
+  invertAimY: false,
   invertPullDirection: false,
+  strictStrokeDeviation: false,
+  hudMinimalOpacity: 0.85,
 };
 
 export const DEFAULT_TRAINING_AIDS: TrainingAidsConfig = {

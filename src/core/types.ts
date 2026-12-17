@@ -228,13 +228,22 @@ export interface TrainingAidsConfig {
 export interface CameraErgonomicsConfig {
   chinHeightCm: number; // 3.0 .. 22.0 cm above cue shaft
   dominantEyeOffsetMm: number; // -30 .. +30 mm lateral Vision Center offset
-  stanceFovDeg: number; // 36 .. 58 deg (default 43 deg natural rectilinear)
+  stanceFovDeg: number; // 36 .. 58 deg (default 42 deg natural rectilinear)
   surveyFovDeg: number; // 48 .. 65 deg
-  mouseAimSensitivity: number; // 0.1 .. 3.0
-  fineAimMultiplier: number; // default 0.15 when holding Shift
-  strokeMode: 'manual_pull' | 'preset_click' | 'hybrid';
-  strictStrokeDeviation: boolean;
+  aimYawSensitivity: number; // 0.1 .. 3.0 (Mouse X aiming)
+  aimPitchSensitivity: number; // 0.0 .. 2.0 (Mouse Y head tilt)
+  lockPitchInStance: boolean;
+  fineAimMultiplier: number; // default 0.18 when holding Shift
+  spinAdjustSensitivity: number; // 0.2 .. 2.5 (Hold E + Mouse)
+  elevationAdjustSensitivity: number; // 0.2 .. 2.5 (Hold B + Mouse)
+  strokeSpeedSensitivity: number; // 0.3 .. 2.5 (Hold S + Mouse)
+  strokePowerCurveGamma: number; // 0.7 .. 1.8 non-linear stroke feel curve
+  freeLookSensitivity: number; // 0.2 .. 2.5 (Hold V + Mouse)
+  zoomSensitivity: number; // 0.2 .. 2.5 (Hold LMB + Mouse Y or Wheel)
+  invertAimY: boolean;
   invertPullDirection: boolean;
+  strictStrokeDeviation: boolean;
+  hudMinimalOpacity: number; // 0.15 .. 1.0
 }
 
 export interface StrikeInput {

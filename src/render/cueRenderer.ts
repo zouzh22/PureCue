@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import { CueSpec, Vec3 } from '../core/types';
+import { PbrAssetLoader } from './pbrAssetLoader';
 import { ProceduralTextureFactory } from './proceduralTextures';
 
 /**
- * Procedural 3D Custom Cue Stick Renderer.
- * Local coordinates of cueGroup:
- * - Origin (0, 0, 0) is the exact center of the domed cue tip crown!
- * - Cue shaft extends backward along -X from x = 0 to x = -cue.lengthM.
- * Thus orienting cueGroup along strike direction d_cue places the tip right at the
- * exact off-center English contact point on the cue ball surface!
+ * Museum-Grade 3D Custom Cue Stick Renderer (V2):
+ * - Multi-layered Kamui-style pigskin tip + clear acrylic backing pad + chalked domed crown
+ * - Precision chamfered brass / titanium / Juma ferrule
+ * - Hand-spliced 4-point butterfly flame-veneer forearm & butt texture + real wood micro-normal relief
+ * - Engraved dual brass joint rings, textured leather/linen wrap, and optional telescopic extension.
  */
 export class CueRenderer {
   public root = new THREE.Group();
@@ -28,163 +28,199 @@ export class CueRenderer {
     }
 
     const tipRadius = (spec.tipDiameterMm * 0.001) / 2;
-    const jointRadius = tipRadius + 0.0046;
     const buttRadius = 0.0148;
     const totalLen = spec.lengthM;
-    const shaftLen = totalLen * 0.68;
-    const buttLen = totalLen - shaftLen;
 
-    // 1. Domed Leather / Phenolic Tip + Chalk Top Coating
-    const tipHeight = 0.0055;
+    // 1. Clear Acrylic Backing Pad + Multi-Layered Pigskin / Phenolic Tip + Chalk Crown
+    const padLen = 0.0012;
+    const tipHeight = 0.0052;
     const isPhenolic = spec.tipHardness === 'phenolic';
-    const tipMat = new THREE.MeshStandardMaterial({
-      color: isPhenolic ? 0x221b18 : 0x5c3d28,
-      roughness: isPhenolic ? 0.25 : 0.78,
-    });
-    // CylinderGeometry is along Y; rotate.z = -PI/2 aligns +Y -> +X (tip crown at x = 0)
-    const tipGeom = new THREE.CylinderGeometry(tipRadius * 0.96, tipRadius, tipHeight, 20);
-    tipGeom.rotateZ(-Math.PI / 2);
-    tipGeom.translate(-tipHeight * 0.5 - 0.0012, 0, 0);
-    this.cueMeshGroup.add(new THREE.Mesh(tipGeom, tipMat));
 
-    // Chalked domed crown cap right at x = 0
     const domeColor =
       spec.chalkLevel > 0.15
         ? new THREE.Color(spec.chalkColor)
         : new THREE.Color(isPhenolic ? 0x2a201c : 0x704c34);
     const domeGeom = new THREE.SphereGeometry(
-      tipRadius * 0.97,
-      18,
-      10,
+      tipRadius * 0.98,
+      24,
+      14,
       0,
       Math.PI * 2,
       0,
       Math.PI * 0.48
     );
     domeGeom.rotateZ(-Math.PI / 2);
-    domeGeom.scale(0.38, 1, 1);
-    const domeMesh = new THREE.Mesh(
-      domeGeom,
-      new THREE.MeshStandardMaterial({
-        color: domeColor,
-        roughness: 0.9,
-      })
+    domeGeom.scale(0.42, 1, 1);
+    this.cueMeshGroup.add(
+      new THREE.Mesh(
+        domeGeom,
+        new THREE.MeshStandardMaterial({
+          color: domeColor,
+          roughness: 0.94,
+        })
+      )
     );
-    this.cueMeshGroup.add(domeMesh);
 
-    // 2. Ferrule (Brass / Titanium / Juma Ivory / Carbon)
-    const ferruleLen = spec.ferruleMaterial === 'brass' ? 0.0085 : 0.013;
+    const tipGeom = new THREE.CylinderGeometry(tipRadius * 0.97, tipRadius, tipHeight, 26);
+    tipGeom.rotateZ(-Math.PI / 2);
+    tipGeom.translate(-tipHeight * 0.5 - 0.001, 0, 0);
+    this.cueMeshGroup.add(
+      new THREE.Mesh(
+        tipGeom,
+        new THREE.MeshPhysicalMaterial({
+          color: isPhenolic ? 0x1c1614 : 0x563622,
+          roughness: isPhenolic ? 0.2 : 0.72,
+          clearcoat: isPhenolic ? 0.8 : 0.15,
+        })
+      )
+    );
+
+    // Clear Kamui acrylic pad ring between leather tip and ferrule
+    const padStart = -tipHeight - 0.001;
+    const padGeom = new THREE.CylinderGeometry(tipRadius, tipRadius, padLen, 26);
+    padGeom.rotateZ(-Math.PI / 2);
+    padGeom.translate(padStart - padLen * 0.5, 0, 0);
+    this.cueMeshGroup.add(
+      new THREE.Mesh(
+        padGeom,
+        new THREE.MeshPhysicalMaterial({
+          color: 0xdbeafe,
+          roughness: 0.1,
+          transmission: 0.55,
+          transparent: true,
+          opacity: 0.88,
+        })
+      )
+    );
+
+    // 2. Precision Machined Ferrule
+    const ferruleLen = spec.ferruleMaterial === 'brass' ? 0.0085 : 0.0135;
     const ferruleColors: Record<string, { color: number; metalness: number; roughness: number }> = {
-      brass: { color: 0xd8ad48, metalness: 0.88, roughness: 0.22 },
-      titanium: { color: 0xc8d0d8, metalness: 0.85, roughness: 0.25 },
-      juma: { color: 0xf4efe2, metalness: 0.05, roughness: 0.28 },
-      carbon: { color: 0x16181c, metalness: 0.25, roughness: 0.32 },
+      brass: { color: 0xdcae4c, metalness: 0.92, roughness: 0.18 },
+      titanium: { color: 0xd0d7e0, metalness: 0.9, roughness: 0.22 },
+      juma: { color: 0xf4efe2, metalness: 0.04, roughness: 0.24 },
+      carbon: { color: 0x16181c, metalness: 0.25, roughness: 0.28 },
     };
     const fc = ferruleColors[spec.ferruleMaterial] ?? ferruleColors.brass;
-    const ferruleStart = -tipHeight - 0.0012;
-    const ferruleGeom = new THREE.CylinderGeometry(tipRadius, tipRadius * 1.03, ferruleLen, 20);
+    const ferruleStart = padStart - padLen;
+    const ferruleGeom = new THREE.CylinderGeometry(tipRadius, tipRadius * 1.03, ferruleLen, 26);
     ferruleGeom.rotateZ(-Math.PI / 2);
     ferruleGeom.translate(ferruleStart - ferruleLen * 0.5, 0, 0);
     this.cueMeshGroup.add(
       new THREE.Mesh(
         ferruleGeom,
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshPhysicalMaterial({
           color: fc.color,
           metalness: fc.metalness,
           roughness: fc.roughness,
+          clearcoat: 0.4,
+          envMapIntensity: 1.4,
         })
       )
     );
 
-    // 3. Tapered Shaft (Ash Chevrons / Hard Maple / 3K Carbon Fiber)
-    const shaftTex = ProceduralTextureFactory.getWoodOrCarbonTexture(spec.shaftMaterial);
-    const shaftStart = ferruleStart - ferruleLen;
-    const shaftGeom = new THREE.CylinderGeometry(tipRadius * 1.03, jointRadius, shaftLen, 22);
-    shaftGeom.rotateZ(-Math.PI / 2);
-    shaftGeom.translate(shaftStart - shaftLen * 0.5, 0, 0);
-    const shaftMesh = new THREE.Mesh(
-      shaftGeom,
+    // 3. Seamless One-Piece / 3/4 Hand-Spliced Shaft + Four-Point Butterfly Butt!
+    const bodyStart = ferruleStart - ferruleLen;
+    const bodyLen = totalLen - Math.abs(bodyStart);
+    const spliceTex = ProceduralTextureFactory.getHandSplicedCueTexture(
+      spec.shaftMaterial,
+      spec.buttWood
+    );
+    const woodNormal = PbrAssetLoader.getPbrSet('rail_walnut', 2, 6).normal;
+
+    const bodyGeom = new THREE.CylinderGeometry(tipRadius * 1.03, buttRadius, bodyLen, 32, 8);
+    bodyGeom.rotateZ(-Math.PI / 2);
+    bodyGeom.translate(bodyStart - bodyLen * 0.5, 0, 0);
+    const bodyMesh = new THREE.Mesh(
+      bodyGeom,
       new THREE.MeshPhysicalMaterial({
-        map: shaftTex,
-        roughness: spec.shaftMaterial === 'carbon' ? 0.28 : 0.34,
-        clearcoat: 0.35,
+        map: spliceTex,
+        normalMap: spec.shaftMaterial === 'carbon' ? null : woodNormal,
+        normalScale: new THREE.Vector2(0.18, 0.18),
+        roughness: spec.shaftMaterial === 'carbon' ? 0.24 : 0.28,
+        metalness: 0.02,
+        clearcoat: 0.62,
+        clearcoatRoughness: 0.16,
+        envMapIntensity: 1.1,
       })
     );
-    shaftMesh.castShadow = true;
-    this.cueMeshGroup.add(shaftMesh);
+    bodyMesh.castShadow = true;
+    this.cueMeshGroup.add(bodyMesh);
 
-    // Brass / Steel Joint Collar Ring
-    const jointStart = shaftStart - shaftLen;
-    const collarLen = 0.012;
-    const collarGeom = new THREE.CylinderGeometry(jointRadius, jointRadius * 1.02, collarLen, 20);
-    collarGeom.rotateZ(-Math.PI / 2);
-    collarGeom.translate(jointStart - collarLen * 0.5, 0, 0);
+    // 3/4 Brass Quick-Release Joint Ring at 72% down the cue
+    const jointX = bodyStart - bodyLen * 0.72;
+    const jointR = tipRadius * 1.03 + (buttRadius - tipRadius * 1.03) * 0.72;
+    const ringGeom = new THREE.CylinderGeometry(jointR * 1.012, jointR * 1.016, 0.011, 28);
+    ringGeom.rotateZ(-Math.PI / 2);
+    ringGeom.translate(jointX, 0, 0);
     this.cueMeshGroup.add(
       new THREE.Mesh(
-        collarGeom,
-        new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.86, roughness: 0.22 })
+        ringGeom,
+        new THREE.MeshPhysicalMaterial({
+          color: 0xdcae4c,
+          metalness: 0.92,
+          roughness: 0.18,
+          envMapIntensity: 1.35,
+        })
       )
     );
 
-    // 4. Butt Sleeve & Grip Wrap
-    const buttTex = ProceduralTextureFactory.getWoodOrCarbonTexture(spec.buttWood);
-    const buttStart = jointStart - collarLen;
-    const buttGeom = new THREE.CylinderGeometry(jointRadius * 1.02, buttRadius, buttLen, 22);
-    buttGeom.rotateZ(-Math.PI / 2);
-    buttGeom.translate(buttStart - buttLen * 0.5, 0, 0);
-    const buttMesh = new THREE.Mesh(
-      buttGeom,
-      new THREE.MeshPhysicalMaterial({
-        map: buttTex,
-        roughness: 0.22,
-        clearcoat: 0.78,
-        clearcoatRoughness: 0.14,
-      })
-    );
-    buttMesh.castShadow = true;
-    this.cueMeshGroup.add(buttMesh);
-
+    // Optional Grip Wrap (4K Leather / Linen / Rubber)
     if (spec.wrapStyle !== 'wrapless') {
-      const wrapLen = buttLen * 0.58;
-      const wrapColors: Record<string, { color: number; rough: number }> = {
-        linen: { color: 0x262629, rough: 0.82 },
-        leather: { color: 0x161517, rough: 0.52 },
-        rubber: { color: 0x1e2229, rough: 0.9 },
-      };
-      const wc = wrapColors[spec.wrapStyle] ?? wrapColors.leather;
-      const wrapGeom = new THREE.CylinderGeometry(
-        jointRadius * 1.12,
-        buttRadius * 0.96,
-        wrapLen,
-        22
-      );
+      const wrapLen = bodyLen * 0.24;
+      const wrapCenter = bodyStart - bodyLen * 0.8;
+      const rTop = tipRadius * 1.03 + (buttRadius - tipRadius * 1.03) * 0.68;
+      const rBot = tipRadius * 1.03 + (buttRadius - tipRadius * 1.03) * 0.92;
+      const leatherSet = PbrAssetLoader.getPbrSet('pocket_leather', 3, 6);
+      const wrapGeom = new THREE.CylinderGeometry(rTop * 1.015, rBot * 1.015, wrapLen, 28);
       wrapGeom.rotateZ(-Math.PI / 2);
-      wrapGeom.translate(buttStart - buttLen * 0.52, 0, 0);
+      wrapGeom.translate(wrapCenter, 0, 0);
       this.cueMeshGroup.add(
         new THREE.Mesh(
           wrapGeom,
-          new THREE.MeshStandardMaterial({ color: wc.color, roughness: wc.rough })
+          new THREE.MeshPhysicalMaterial({
+            map: spec.wrapStyle === 'leather' ? leatherSet.diff : null,
+            normalMap: leatherSet.normal,
+            normalScale: new THREE.Vector2(0.55, 0.55),
+            color: spec.wrapStyle === 'linen' ? 0x24262b : 0x1a1716,
+            roughness: spec.wrapStyle === 'leather' ? 0.48 : 0.85,
+          })
         )
       );
     }
 
-    // Rubber Bumper or Telescopic Extension
-    const tailX = buttStart - buttLen;
+    // Brass Butt Cap & Rubber Bumper / Telescopic Extension
+    const tailX = bodyStart - bodyLen;
     if (spec.hasExtension) {
-      const extLen = 0.24;
-      const extGeom = new THREE.CylinderGeometry(buttRadius * 1.02, buttRadius * 1.06, extLen, 20);
+      const extLen = 0.25;
+      const extGeom = new THREE.CylinderGeometry(buttRadius * 1.02, buttRadius * 1.06, extLen, 26);
       extGeom.rotateZ(-Math.PI / 2);
       extGeom.translate(tailX - extLen * 0.5, 0, 0);
       this.cueMeshGroup.add(
         new THREE.Mesh(
           extGeom,
-          new THREE.MeshStandardMaterial({ color: 0x17191e, roughness: 0.38, metalness: 0.3 })
+          new THREE.MeshPhysicalMaterial({
+            color: 0x16191f,
+            roughness: 0.28,
+            metalness: 0.35,
+            clearcoat: 0.5,
+          })
         )
       );
     } else {
-      const bumperGeom = new THREE.CylinderGeometry(buttRadius * 0.95, buttRadius * 0.86, 0.016, 18);
+      const brassCap = new THREE.CylinderGeometry(buttRadius, buttRadius * 0.98, 0.008, 24);
+      brassCap.rotateZ(-Math.PI / 2);
+      brassCap.translate(tailX - 0.004, 0, 0);
+      this.cueMeshGroup.add(
+        new THREE.Mesh(
+          brassCap,
+          new THREE.MeshStandardMaterial({ color: 0xdcae4c, metalness: 0.9, roughness: 0.2 })
+        )
+      );
+
+      const bumperGeom = new THREE.CylinderGeometry(buttRadius * 0.95, buttRadius * 0.84, 0.015, 22);
       bumperGeom.rotateZ(-Math.PI / 2);
-      bumperGeom.translate(tailX - 0.008, 0, 0);
+      bumperGeom.translate(tailX - 0.0155, 0, 0);
       this.cueMeshGroup.add(
         new THREE.Mesh(
           bumperGeom,
@@ -194,11 +230,6 @@ export class CueRenderer {
     }
   }
 
-  /**
-   * Positions and aligns the 3D cue stick relative to the active cue ball's center,
-   * reflecting real-time horizontal azimuth, vertical elevation, off-center English tip offset
-   * (tipOffsetX, tipOffsetY), and pull-back / feathering stroke displacement (`pullBackMeters`)!
-   */
   public updatePose(
     cueBallCenter: Vec3,
     ballRadius: number,
@@ -221,7 +252,6 @@ export class CueRenderer {
     const rightX = -fhZ;
     const rightZ = fhX;
 
-    // dCue: unit vector along which the cue shaft points (+X of local cueGroup)
     const dCue = new THREE.Vector3(cosE * fhX, -sinE, cosE * fhZ).normalize();
     const uCue = new THREE.Vector3(sinE * fhX, cosE, sinE * fhZ).normalize();
     const rightVec = new THREE.Vector3(rightX, 0, rightZ);
@@ -236,10 +266,11 @@ export class CueRenderer {
 
     const a = ux * 0.8 * ballRadius;
     const b = uy * 0.8 * ballRadius;
-    const c = Math.sqrt(Math.max(0.05 * ballRadius * ballRadius, ballRadius * ballRadius - a * a - b * b));
+    const c = Math.sqrt(
+      Math.max(0.05 * ballRadius * ballRadius, ballRadius * ballRadius - a * a - b * b)
+    );
 
-    // Exact contact point on cue ball surface + pullBackMeters along -dCue
-    const tipGap = 0.0035 + pullBackMeters;
+    const tipGap = 0.003 + pullBackMeters;
     const tipPos = new THREE.Vector3(cueBallCenter.x, cueBallCenter.y, cueBallCenter.z)
       .addScaledVector(rightVec, a)
       .addScaledVector(uCue, b)
@@ -247,7 +278,6 @@ export class CueRenderer {
 
     this.root.position.copy(tipPos);
 
-    // Construct orthonormal rotation matrix: local +X = dCue, local +Y = uCue, local +Z = rightVec
     const rotMat = new THREE.Matrix4().makeBasis(dCue, uCue, rightVec);
     this.root.quaternion.setFromRotationMatrix(rotMat);
   }
