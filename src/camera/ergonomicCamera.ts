@@ -707,6 +707,50 @@ export class ErgonomicCameraController {
       },
       { passive: false }
     );
+
+    // Mobile / Android Touchscreen Support (1-finger precision aim, 2-finger pinch optical zoom)
+    let touchLastX = 0;
+    let touchLastY = 0;
+    let pinchLastDist = 0;
+    this.domElement.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length === 1) {
+          touchLastX = e.touches[0].clientX;
+          touchLastY = e.touches[0].clientY;
+        } else if (e.touches.length === 2) {
+          pinchLastDist = Math.hypot(
+            e.touches[1].clientX - e.touches[0].clientX,
+            e.touches[1].clientY - e.touches[0].clientY
+          );
+        }
+      },
+      { passive: true }
+    );
+    this.domElement.addEventListener(
+      'touchmove',
+      (e) => {
+        e.preventDefault();
+        if (this.draggingBallId !== null) return;
+        if (e.touches.length === 1) {
+          const dx = e.touches[0].clientX - touchLastX;
+          const dy = e.touches[0].clientY - touchLastY;
+          touchLastX = e.touches[0].clientX;
+          touchLastY = e.touches[0].clientY;
+          this.handleMouseDelta(dx * 0.85, dy * 0.85);
+        } else if (e.touches.length === 2) {
+          const d = Math.hypot(
+            e.touches[1].clientX - e.touches[0].clientX,
+            e.touches[1].clientY - e.touches[0].clientY
+          );
+          if (Math.abs(d - pinchLastDist) > 18) {
+            this.isOpticalZoomed = d > pinchLastDist;
+            pinchLastDist = d;
+          }
+        }
+      },
+      { passive: false }
+    );
   }
 
   public beginManualStroke(): void {

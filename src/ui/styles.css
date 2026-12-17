@@ -39,6 +39,7 @@ body {
   inset: 0;
   z-index: 1;
   cursor: crosshair;
+  touch-action: none;
 }
 
 #hud-root {
@@ -318,6 +319,7 @@ body {
   box-shadow: inset 0 -6px 14px rgba(0, 0, 0, 0.35), 0 4px 12px rgba(0, 0, 0, 0.45);
   cursor: pointer;
   flex-shrink: 0;
+  touch-action: none;
 }
 
 .cueball-safe-ring {
@@ -464,6 +466,7 @@ body {
   justify-content: center;
   cursor: ns-resize;
   overflow: hidden;
+  touch-action: none;
 }
 
 .stroke-fill {

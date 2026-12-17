@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="920" height="340" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#334155" />
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0284c7" />
+    </marker>
+  </defs>
+
+  <rect width="920" height="340" fill="#ffffff" rx="8" />
+
+  <!-- Outer Subsystem Containers -->
+  <rect x="20" y="20" width="205" height="295" rx="6" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4" />
+  <text x="122" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">(a) 输入与人机瞄准层</text>
+
+  <rect x="255" y="20" width="380" height="295" rx="6" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.5" />
+  <text x="445" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#0369a1">(b) 2000Hz 确定性刚体物理与规则核</text>
+
+  <rect x="665" y="20" width="235" height="295" rx="6" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4" />
+  <text x="782" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">(c) 视听渲染与跨平台宿主</text>
+
+  <!-- (a) Modules -->
+  <rect x="38" y="64" width="170" height="52" rx="5" fill="#ffffff" stroke="#475569" stroke-width="1.3" />
+  <text x="123" y="86" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">ErgonomicCamera</text>
+  <text x="123" y="104" text-anchor="middle" font-size="10.5" fill="#475569">ψ, θ, FOV=43°, VisionCenter</text>
+
+  <rect x="38" y="138" width="170" height="52" rx="5" fill="#ffffff" stroke="#475569" stroke-width="1.3" />
+  <text x="123" y="160" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">Dual-Mode Stroke</text>
+  <text x="123" y="178" text-anchor="middle" font-size="10.5" fill="#475569">v_cue (m/s), (u_x, u_y) ∈ D²</text>
+
+  <rect x="38" y="212" width="170" height="82" rx="5" fill="#ffffff" stroke="#475569" stroke-width="1.3" />
+  <text x="123" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">TacticalBilliardAI</text>
+  <text x="123" y="254" text-anchor="middle" font-size="10.5" fill="#475569">几何候选剪枝 + 前向物理推演</text>
+  <text x="123" y="272" text-anchor="middle" font-size="10.5" fill="#475569">StrikeInput (K ≤ 32 rollouts)</text>
+
+  <!-- (b) Modules -->
+  <rect x="275" y="64" width="160" height="52" rx="5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3" />
+  <text x="355" y="86" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">CueStrike Solver</text>
+  <text x="355" y="104" text-anchor="middle" font-size="10.5" fill="#0369a1">J, ω₀, θ_squirt, Miscue</text>
+
+  <rect x="455" y="64" width="160" height="52" rx="5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3" />
+  <text x="535" y="86" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">Substep Loop (Δt=0.5ms)</text>
+  <text x="535" y="104" text-anchor="middle" font-size="10.5" fill="#0369a1">Cloth / CIT-SIT / Mathavan</text>
+
+  <rect x="275" y="140" width="160" height="54" rx="5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3" />
+  <text x="355" y="162" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">TableBlueprint 2D/3D</text>
+  <text x="355" y="180" text-anchor="middle" font-size="10.5" fill="#0369a1">Segments, JawArcs, Cutouts</text>
+
+  <rect x="455" y="140" width="160" height="54" rx="5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3" />
+  <text x="535" y="162" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">3D Pocket Lip Solver</text>
+  <text x="535" y="180" text-anchor="middle" font-size="10.5" fill="#0369a1">d &lt; R_fall → Gravity Drop</text>
+
+  <rect x="275" y="218" width="340" height="76" rx="5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3" />
+  <text x="445" y="242" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">CueSportRuleEngine &amp; 120Hz Replay Recorder</text>
+  <text x="445" y="261" text-anchor="middle" font-size="10.5" fill="#475569">PhysicsEvent[] → 8球 / 9球 / 斯诺克 / 俄式 / 开伦状态转移</text>
+  <text x="445" y="278" text-anchor="middle" font-size="10.5" fill="#475569">ReplayFrame[] (x ∈ ℝ³, q ∈ SO(3), ω ∈ ℝ³)</text>
+
+  <!-- (c) Modules -->
+  <rect x="683" y="64" width="198" height="62" rx="5" fill="#ffffff" stroke="#475569" stroke-width="1.3" />
+  <text x="782" y="87" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">Three.js PBR Renderer</text>
+  <text x="782" y="106" text-anchor="middle" font-size="10.5" fill="#475569">PMREM + Clearcoat + ContactAO</text>
+
+  <rect x="683" y="144" width="198" height="54" rx="5" fill="#ffffff" stroke="#475569" stroke-width="1.3" />
+  <text x="782" y="167" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">WebAudio Modal Synth</text>
+  <text x="782" y="184" text-anchor="middle" font-size="10.5" fill="#475569">2.4/4.3/6.9kHz 酚醛模态合成</text>
+
+  <rect x="683" y="218" width="198" height="76" rx="5" fill="#ffffff" stroke="#475569" stroke-width="1.3" />
+  <text x="782" y="242" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">Native Platform Shells</text>
+  <text x="782" y="261" text-anchor="middle" font-size="10.5" fill="#475569">macOS Swift WKURLScheme</text>
+  <text x="782" y="278" text-anchor="middle" font-size="10.5" fill="#475569">Windows Tauri · Android Cap</text>
+
+  <!-- Flow Arrows -->
+  <line x1="208" y1="164" x2="275" y2="95" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrowBlue)" />
+  <line x1="208" y1="250" x2="275" y2="98" stroke="#475569" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#arrow)" />
+  <line x1="435" y1="90" x2="455" y2="90" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrowBlue)" />
+  <line x1="355" y1="140" x2="460" y2="112" stroke="#0284c7" stroke-width="1.3" marker-end="url(#arrowBlue)" />
+  <line x1="535" y1="116" x2="535" y2="140" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrowBlue)" />
+  <line x1="535" y1="194" x2="535" y2="218" stroke="#0284c7" stroke-width="1.5" marker-end="url(#arrowBlue)" />
+  <line x1="615" y1="90" x2="683" y2="90" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)" />
+  <line x1="615" y1="245" x2="683" y2="171" stroke="#334155" stroke-width="1.4" marker-end="url(#arrow)" />
+  <line x1="355" y1="140" x2="683" y2="104" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow)" />
+</svg>

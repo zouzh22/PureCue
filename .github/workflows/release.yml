@@ -1,0 +1,44 @@
+name: CI & Multi-Platform Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-web-bundle:
+    name: Physics & Rules Tests + Web Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: purecue-web-dist
+          path: dist/
+
+  macos-native-app:
+    name: macOS Native App Bundle (Apple Silicon & Universal Ready)
+    runs-on: macos-15
+    needs: test-and-web-bundle
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:macos
+      - run: ditto -c -k --sequesterRsrc --keepParent PureCue.app PureCue-macOS-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PureCue-macOS-arm64
+          path: PureCue-macOS-arm64.zip
