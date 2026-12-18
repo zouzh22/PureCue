@@ -192,4 +192,143 @@ describe('PureCue Multi-Discipline Rule Engines & Tactical AI', () => {
     expect(res.postBalls.find((b) => b.id === 8)!.phase).toBe('potted');
     expect(res.postBalls.find((b) => b.id === 0)!.phase).toBe('stationary');
   });
+
+  it('6. Default solo_match enforces full 8-ball rules (group assignment, jaw-knuckle legal rail, wrong-group foul & undo snapshot)', () => {
+    const table = buildTableBlueprint('heyball');
+    const rules = new CueSportRuleEngine(
+      'heyball',
+      'solo_match',
+      getDefaultRulesForDiscipline('heyball'),
+      table
+    );
+    const preBreak = rules.startNewFrame(0);
+    rules.isBreakShot = false; // Post-break open table
+
+    const snapBefore = rules.captureSnapshot();
+
+    // Player 1 legally hits & pots Solid #1 -> establishes Solids for P1, Stripes for P2!
+    const post1 = cloneBalls(preBreak);
+    post1.find((b) => b.id === 1)!.phase = 'potted';
+    const out1 = rules.evaluateCompletedShot(preBreak, post1, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.4, type: 'ball_potted', ballA: 1, pocketIndex: 2, impulseSpeed: 1, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(out1.isFoul).toBe(false);
+    expect(rules.poolOpenTable).toBe(false);
+    expect(rules.playerGroups).toEqual(['solids', 'stripes']);
+    expect(rules.currentPlayer).toBe(0);
+
+    // Player 1 hits Solid #2, misses pot, but ball rattles off pocket jaw ('ball_jaw') -> legal rail contact, turn passes to P2!
+    const post2 = cloneBalls(post1);
+    const out2 = rules.evaluateCompletedShot(post1, post2, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 2, impulseSpeed: 1.5, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.35, type: 'ball_jaw', ballA: 2, cushionBankIndex: 1, impulseSpeed: 0.8, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(out2.isFoul).toBe(false);
+    expect(rules.currentPlayer).toBe(1); // Switched to Player 2!
+
+    // Player 2 (Stripes) accidentally hits Solid #3 first -> FOUL & ball-in-hand for Player 1!
+    const post3 = cloneBalls(post2);
+    const out3 = rules.evaluateCompletedShot(post2, post3, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 3, impulseSpeed: 1.8, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.3, type: 'ball_cushion', ballA: 3, cushionBankIndex: 0, impulseSpeed: 1.0, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(out3.isFoul).toBe(true);
+    expect(rules.currentPlayer).toBe(0);
+    expect(rules.ballInHand).toBe('anywhere');
+
+    // Atomic undo snapshot restores full pre-assignment open-table state!
+    rules.restoreSnapshot(snapBefore);
+    expect(rules.poolOpenTable).toBe(true);
+    expect(rules.playerGroups).toEqual([null, null]);
+    expect(rules.currentPlayer).toBe(0);
+  });
+
+  it('7. Multi-discipline off_table rulings respot cue/key balls and enforce fouls across Heyball, 9-Ball, Snooker & Carom', () => {
+    // (A) Heyball: cue ball & object ball #3 jump off table -> foul, both safely respotted on slate (y == R); 8-ball jump -> loss!
+    const hbTable = buildTableBlueprint('heyball');
+    const hbRules = new CueSportRuleEngine(
+      'heyball',
+      'solo_match',
+      getDefaultRulesForDiscipline('heyball'),
+      hbTable
+    );
+    const hbPre = hbRules.startNewFrame(0);
+    hbRules.isBreakShot = false;
+    const hbPost = cloneBalls(hbPre);
+    hbPost.find((b) => b.id === 0)!.phase = 'off_table';
+    hbPost.find((b) => b.id === 3)!.phase = 'off_table';
+    const hbOut = hbRules.evaluateCompletedShot(hbPre, hbPost, [
+      { time: 0.2, type: 'ball_off_table', ballA: 0, impulseSpeed: 3, pos: { x: 2, y: -0.5, z: 0 } },
+      { time: 0.3, type: 'ball_off_table', ballA: 3, impulseSpeed: 2, pos: { x: 2, y: -0.5, z: 0.2 } },
+    ]);
+    expect(hbOut.isFoul).toBe(true);
+    expect(hbRules.ballInHand).toBe('anywhere');
+    expect(hbPost.find((b) => b.id === 0)!.phase).toBe('stationary');
+    expect(hbPost.find((b) => b.id === 0)!.pos.y).toBeCloseTo(hbTable.ballDiameter * 0.5, 5);
+    expect(hbPost.find((b) => b.id === 3)!.phase).toBe('stationary');
+
+    // 8-ball jumped off mid-frame -> immediate frame loss
+    const hbPost8 = cloneBalls(hbPost);
+    hbPost8.find((b) => b.id === 8)!.phase = 'off_table';
+    const hbOut8 = hbRules.evaluateCompletedShot(hbPost, hbPost8, [
+      { time: 0.2, type: 'ball_off_table', ballA: 8, impulseSpeed: 3, pos: { x: 2, y: -0.5, z: 0 } },
+    ]);
+    expect(hbOut8.frameOver).toBe(true);
+    expect(hbOut8.frameWinnerIndex).toBe(0); // Player 1 fouled, so Player 0 wins!
+
+    // (B) 9-Ball: 9-ball jumped off table -> foul + 9-ball respotted on foot spot!
+    const nTable = buildTableBlueprint('american9');
+    const nRules = new CueSportRuleEngine(
+      'american9',
+      'solo_match',
+      getDefaultRulesForDiscipline('american9'),
+      nTable
+    );
+    const nPre = nRules.startNewFrame(0);
+    nRules.isBreakShot = false;
+    const nPost = cloneBalls(nPre);
+    nPost.find((b) => b.id === 9)!.phase = 'off_table';
+    const nOut = nRules.evaluateCompletedShot(nPre, nPost, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 3, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.3, type: 'ball_off_table', ballA: 9, impulseSpeed: 2, pos: { x: 2, y: -0.5, z: 0 } },
+    ]);
+    expect(nOut.isFoul).toBe(true);
+    expect(nPost.find((b) => b.id === 9)!.phase).toBe('stationary');
+
+    // (C) Snooker: Blue (25, 5pts) jumped off table -> 5pt foul penalty + Blue respotted!
+    const sTable = buildTableBlueprint('snooker15');
+    const sRules = new CueSportRuleEngine(
+      'snooker15',
+      'solo_match',
+      getDefaultRulesForDiscipline('snooker15'),
+      sTable
+    );
+    const sPre = sRules.startNewFrame(0);
+    const sPost = cloneBalls(sPre);
+    sPost.find((b) => b.id === 25)!.phase = 'off_table';
+    const sOut = sRules.evaluateCompletedShot(sPre, sPost, [
+      { time: 0.2, type: 'ball_off_table', ballA: 25, impulseSpeed: 2.5, pos: { x: 2, y: -0.5, z: 0 } },
+    ]);
+    expect(sOut.isFoul).toBe(true);
+    expect(sOut.foulPointsToOpponent).toBe(5);
+    expect(sPost.find((b) => b.id === 25)!.phase).toBe('stationary');
+
+    // (D) 3-Cushion Carom: Red ball (#2) jumped off table -> foul + all 3 balls preserved on table!
+    const cTable = buildTableBlueprint('carom3');
+    const cRules = new CueSportRuleEngine(
+      'carom3',
+      'solo_match',
+      getDefaultRulesForDiscipline('carom3'),
+      cTable
+    );
+    const cPre = cRules.startNewFrame(0);
+    const cPost = cloneBalls(cPre);
+    cPost.find((b) => b.id === 2)!.phase = 'off_table';
+    const cOut = cRules.evaluateCompletedShot(cPre, cPost, [
+      { time: 0.2, type: 'ball_off_table', ballA: 2, impulseSpeed: 3, pos: { x: 2, y: -0.5, z: 0 } },
+    ]);
+    expect(cOut.isFoul).toBe(true);
+    expect(cPost.every((b) => b.phase === 'stationary')).toBe(true);
+  });
 });

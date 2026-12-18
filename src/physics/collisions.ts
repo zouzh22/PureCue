@@ -26,11 +26,11 @@ export function resolveBallCollisions(
 
     for (let i = 0; i < n; i++) {
       const a = balls[i];
-      if (a.phase === 'potted') continue;
+      if (a.phase === 'potted' || a.phase === 'off_table') continue;
 
       for (let j = i + 1; j < n; j++) {
         const b = balls[j];
-        if (b.phase === 'potted') continue;
+        if (b.phase === 'potted' || b.phase === 'off_table') continue;
 
         const minDist = a.radius + b.radius;
         const dx = b.pos.x - a.pos.x;
@@ -66,9 +66,13 @@ export function resolveBallCollisions(
           b.pos.y += ny * pushB;
           b.pos.z += nz * pushB;
 
-          // Keep grounded balls above slate surface if horizontal push occurred
-          if (a.phase !== 'falling_pocket' && a.pos.y < a.radius) a.pos.y = a.radius;
-          if (b.phase !== 'falling_pocket' && b.pos.y < b.radius) b.pos.y = b.radius;
+          // Keep grounded on-table balls above slate surface if horizontal push occurred
+          if (a.phase !== 'falling_pocket' && a.offTableSince === undefined && a.pos.y < a.radius) {
+            a.pos.y = a.radius;
+          }
+          if (b.phase !== 'falling_pocket' && b.offTableSince === undefined && b.pos.y < b.radius) {
+            b.pos.y = b.radius;
+          }
         }
 
         // Relative velocity of contact patch on B relative to A:
@@ -122,10 +126,20 @@ export function resolveBallCollisions(
         b.vel.z += J.z * invMb;
 
         // Prevent tiny sub-threshold downward micro-velocities into flat slate
-        if (a.phase !== 'falling_pocket' && a.pos.y <= a.radius + 0.0005 && a.vel.y < 0) {
+        if (
+          a.phase !== 'falling_pocket' &&
+          a.offTableSince === undefined &&
+          a.pos.y <= a.radius + 0.0005 &&
+          a.vel.y < 0
+        ) {
           a.vel.y = 0;
         }
-        if (b.phase !== 'falling_pocket' && b.pos.y <= b.radius + 0.0005 && b.vel.y < 0) {
+        if (
+          b.phase !== 'falling_pocket' &&
+          b.offTableSince === undefined &&
+          b.pos.y <= b.radius + 0.0005 &&
+          b.vel.y < 0
+        ) {
           b.vel.y = 0;
         }
 

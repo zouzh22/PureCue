@@ -70,7 +70,7 @@ async function main() {
     await sleep(220);
 
     // =========================================================================
-    // 1. VERIFY OPENING LIVE-3D MAIN MENU & DEFAULT SOLO PRACTICE (`单人练球`)
+    // 1. VERIFY OPENING MAIN MENU: `单人练球 (solo_match)` DEFAULT + `人机对战` + `自由无规则`
     // =========================================================================
     const bootCheck = await page.evaluate(() => {
       const app = window.__PURECUE__.app;
@@ -78,30 +78,34 @@ async function main() {
       app.sceneMgr.scene.traverse((o) => {
         if (o.name && o.name.startsWith('SolidCadTable_')) hasSolidCadTable = true;
       });
+      const modePills = Array.from(document.querySelectorAll('.mode-pill')).map((b) =>
+        b.textContent?.trim()
+      );
       return {
         mode: app.mode,
+        aimPreset: app.trainingAids.aimPreset,
+        gamma: app.ergonomics.strokePowerCurveGamma,
         modal: app.hud.activeModal,
-        cinema: app.camCtrl.menuCinemaActive,
         hasSolidCadTable,
         activeModePillText: document.querySelector('.mode-pill.active')?.textContent?.trim(),
-        cardCount: document.querySelectorAll('.discipline-poster-card').length,
+        modePills,
       };
     });
-    console.log('[ASSERT BOOT]', JSON.stringify(bootCheck));
+    console.log('[ASSERT V5 BOOT]', JSON.stringify(bootCheck));
     if (
-      bootCheck.mode !== 'practice' ||
-      bootCheck.modal !== 'main_menu' ||
-      !bootCheck.cinema ||
+      bootCheck.mode !== 'solo_match' ||
+      bootCheck.aimPreset !== 'shooters_pro' ||
+      Math.abs(bootCheck.gamma - 1.0) > 0.001 ||
       !bootCheck.hasSolidCadTable ||
       bootCheck.activeModePillText !== '单人练球' ||
-      bootCheck.cardCount !== 8
+      bootCheck.modePills.join(',') !== '单人练球,人机对战,自由无规则'
     ) {
-      throw new Error(`Boot Main Menu check failed: ${JSON.stringify(bootCheck)}`);
+      throw new Error(`V5 Boot check failed: ${JSON.stringify(bootCheck)}`);
     }
-    await snap(page, cdp, 'v4_shot1_opening_main_menu.png');
+    await snap(page, cdp, 'v5_shot1_opening_menu_modes.png');
 
     // =========================================================================
-    // 2. CLICK `中式八球` CARD -> SOLO PRACTICE DRAMATIC HIGH-CONTRAST STANCE
+    // 2. ENTER `中式八球` -> FULL-RULE SELF-VS-SELF (`选手 1 / 选手 2`) + ZERO FOG HALO + OPTICAL AIM
     // =========================================================================
     await page.click('[data-odisc="heyball"]');
     await waitForAssets(page);
@@ -110,249 +114,340 @@ async function main() {
     const playCheck = await page.evaluate(() => {
       const app = window.__PURECUE__.app;
       let cadTableName = null;
-      let hasFallback = false;
       app.sceneMgr.scene.traverse((o) => {
         if (o.name && o.name.startsWith('SolidCadTable_')) cadTableName = o.name;
-        if (o.name === 'ParametricFallbackTable') hasFallback = true;
       });
       return {
         mode: app.mode,
-        menuOpen: app.hud.isMenuOpen(),
-        cinema: app.camCtrl.menuCinemaActive,
+        isRuleless: app.rules.isRulelessMode(),
         cadTableName,
-        hasFallback,
+        passCount: app.sceneMgr.composer.passes.length,
         tickerText: document.querySelector('#hud-ticker')?.textContent?.replace(/\s+/g, ' ').trim(),
       };
     });
-    console.log('[ASSERT SOLO PLAY]', JSON.stringify(playCheck));
+    console.log('[ASSERT RULED SOLO MATCH]', JSON.stringify(playCheck));
     if (
-      playCheck.mode !== 'practice' ||
-      playCheck.menuOpen ||
-      playCheck.cinema ||
+      playCheck.mode !== 'solo_match' ||
+      playCheck.isRuleless ||
       playCheck.cadTableName !== 'SolidCadTable_heyball_9ft' ||
-      playCheck.hasFallback ||
-      playCheck.tickerText.includes('AI')
+      playCheck.passCount !== 2 || // RenderPass + EffectPass(SMAA, subtle Bloom, ACES) — ZERO N8AO fog pass!
+      !playCheck.tickerText.includes('选手 1') ||
+      !playCheck.tickerText.includes('选手 2')
     ) {
-      throw new Error(`Solo practice entry failed: ${JSON.stringify(playCheck)}`);
+      throw new Error(`Ruled solo match entry failed: ${JSON.stringify(playCheck)}`);
     }
-    await snap(page, cdp, 'v4_shot2_dramatic_lighting_stance.png');
+    await snap(page, cdp, 'v5_shot2_crystal_clear_optical_aim.png');
 
     // =========================================================================
-    // 3. EXTREME 4 CM MACRO CLOSE-UP: WORSTED WOOL TWILL WEAVE (UV1) + CUE TIP + BALL
+    // 3. CLOSE-UP OF SHOOTERSPOOL 3D FRESNEL GHOST SPHERE + CONTACT PIN + OPTICAL FILAMENTS
     // =========================================================================
     await page.evaluate(() => {
       const app = window.__PURECUE__.app;
-      const cb = app.physics.balls[0];
-      app.camCtrl.setPosture('free_walk');
-      app.camCtrl.zoomFovOffsetDeg = -25; // Telephoto macro lens!
-      app.camCtrl.freeWalkPos.set(cb.pos.x - 0.145, 0.046, cb.pos.z + 0.052);
-      app.camCtrl.freeWalkYaw = Math.atan2(cb.pos.z - app.camCtrl.freeWalkPos.z, cb.pos.x - app.camCtrl.freeWalkPos.x + 0.02);
-      app.camCtrl.freeWalkPitch = -0.19;
-      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, 'behind_head_string');
-    });
-    await sleep(140);
-    await snap(page, cdp, 'v4_shot3_extreme_macro_cloth_and_ball.png');
-
-    // =========================================================================
-    // 4. IN-ENGINE 16 CM MACRO CLOSE-UP OF SOLID-CAD ROUNDED POCKET JAW & WOOD PORES
-    // =========================================================================
-    await page.evaluate(() => {
-      const app = window.__PURECUE__.app;
+      app.rules.isBreakShot = false;
+      app.rules.ballInHand = false;
+      // Set up a crisp 32° cut shot on the 1-ball into top-right corner pocket!
       const tr = app.table.pockets.find((p) => p.id === 'pocket_TR');
-      // Place 1-ball right near the rounded corner pocket throat for realistic scale & shadow!
+      for (const b of app.physics.balls) {
+        if (b.id !== 0 && b.id !== 1 && b.id !== 8) b.phase = 'potted';
+      }
+      const cb = app.physics.balls.find((b) => b.id === 0);
       const b1 = app.physics.balls.find((b) => b.id === 1);
-      if (b1 && tr) {
-        b1.pos.x = tr.fallCenterX - 0.085;
-        b1.pos.z = tr.fallCenterZ + 0.065;
-        app.sceneMgr.ballRenderer.syncFromPhysics(app.physics.balls, app.table, false);
-      }
-      app.camCtrl.setPosture('free_walk');
-      app.camCtrl.zoomFovOffsetDeg = -14;
-      app.camCtrl.freeWalkPos.set(tr.fallCenterX - 0.25, 0.165, tr.fallCenterZ + 0.24);
-      const dx = tr.fallCenterX - 0.01 - app.camCtrl.freeWalkPos.x;
-      const dz = tr.fallCenterZ + 0.01 - app.camCtrl.freeWalkPos.z;
-      app.camCtrl.freeWalkYaw = Math.atan2(dz, dx);
-      app.camCtrl.freeWalkPitch = -0.52;
-      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, 'behind_head_string');
+      const b8 = app.physics.balls.find((b) => b.id === 8);
+      b1.phase = 'stationary';
+      b1.pos.set
+        ? null
+        : (b1.pos = { x: tr.aimTargetX - 0.42, y: b1.radius, z: tr.aimTargetZ + 0.34 });
+      b8.phase = 'stationary';
+      b8.pos = { x: 0.15, y: b8.radius, z: 0.28 };
+      cb.pos = { x: b1.pos.x - 0.62, y: cb.radius, z: b1.pos.z + 0.18 };
+
+      // Aim cleanly for the cut pot so Fresnel Ghost Ball + Green Contact Pin + Cyan Tangent Curve light up!
+      const toPocketAngle = Math.atan2(tr.aimTargetZ - b1.pos.z, tr.aimTargetX - b1.pos.x);
+      const ghostX = b1.pos.x - Math.cos(toPocketAngle) * app.table.ballDiameter;
+      const ghostZ = b1.pos.z - Math.sin(toPocketAngle) * app.table.ballDiameter;
+      app.camCtrl.alignAimTowardPoint(cb.pos, ghostX, ghostZ);
+      app.camCtrl.orbitPitchDeg = 13.5;
+      app.camCtrl.zoomFovOffsetDeg = -9;
+      app.camCtrl.snapOrbitNow();
+
+      app.sceneMgr.ballRenderer.syncFromPhysics(app.physics.balls, app.table, false);
+      const pred = app.physics.predictAimTrajectory(
+        {
+          cueBallId: 0,
+          aimAzimuthRad: app.camCtrl.aimAzimuthRad,
+          elevationDeg: 0,
+          tipOffsetX: 0.15,
+          tipOffsetY: -0.25,
+          cueSpeedMs: 2.6,
+        },
+        app.activeCue
+      );
+      app.sceneMgr.ballRenderer.updateTrainingGuides(
+        cb.pos,
+        app.camCtrl.aimAzimuthRad,
+        pred,
+        app.trainingAids,
+        app.table
+      );
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      app.sceneMgr.cueRenderer.updatePose(
+        cb.pos,
+        cb.radius,
+        app.camCtrl.aimAzimuthRad,
+        app.camCtrl.effectiveElevationDeg,
+        0.15,
+        -0.25,
+        0,
+        true
+      );
     });
-    await sleep(160);
-    await snap(page, cdp, 'v4_shot4_pocket_jaw_in_engine_macro.png');
+    await sleep(150);
+    await snap(page, cdp, 'v5_shot3_close_fresnel_ghost_ball.png');
 
     // =========================================================================
-    // 5. ASSERT 360° UNLIMITED BREAK ROTATION & NON-INVERTED SPHERICAL CUE-BALL ORBIT
+    // 4. ASSERT STRICT 1:1 LINEAR CUE STROKE KINEMATICS (1x, 2x, 3x, 4x)
     // =========================================================================
-    const orbitRes = await page.evaluate(() => {
+    const linearRes = await page.evaluate(async () => {
       const app = window.__PURECUE__.app;
-      app.startNewMatch('heyball', 'practice', 'semipro');
       app.camCtrl.zoomFovOffsetDeg = 0;
-      app.camCtrl.setPosture('stance');
-      app.camCtrl.orbitPitchDeg = 8.5;
-      app.camCtrl.snapOrbitNow();
-      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, 'behind_head_string');
-
-      const startAz = app.camCtrl.aimAzimuthRad;
-      const startCamY = app.sceneMgr.camera.position.y;
-
-      // Rotate horizontally past 400 degrees (> 2*PI) on the break shot!
-      for (let i = 0; i < 40; i++) {
-        app.camCtrl.handleMouseDelta(105, 0);
-      }
-      const rotatedDeg = ((app.camCtrl.aimAzimuthRad - startAz) * 180) / Math.PI;
-
-      // Reset azimuth toward rack, then pull mouse DOWN (dy = +220) -> non-inverted gaze pitches DOWN = camera orbits UP over cue ball!
-      app.camCtrl.aimAzimuthRad = 0.22;
-      app.camCtrl.handleMouseDelta(0, 220);
-      app.camCtrl.snapOrbitNow();
-      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, 'behind_head_string');
-      const highPitchDeg = app.camCtrl.orbitPitchDeg;
-      const highCamY = app.sceneMgr.camera.position.y;
-
-      // Verify cue ball is centered in camera view direction during high spherical orbit!
-      const cb = app.physics.balls[0];
-      const camPos = app.sceneMgr.camera.position.clone();
-      const camDir = app.sceneMgr.camera.getWorldDirection(camPos.clone().set(0, 0, 0));
-      const toCb = camPos.clone().set(cb.pos.x - camPos.x, cb.pos.y - camPos.y, cb.pos.z - camPos.z).normalize();
-      const dotToCueBall = camDir.dot(toCb);
-
-      // Now push mouse UP (dy = -360) -> camera orbits smoothly DOWN behind cue shaft (< 5 deg)!
-      app.camCtrl.handleMouseDelta(0, -360);
-      const lowPitchDeg = app.camCtrl.orbitPitchDeg;
-
-      // Restore high orbit (38 deg) looking across table & CC0 lounge furniture for screenshot 5!
-      app.camCtrl.aimAzimuthRad = -2.55; // Facing -X lounge armchairs, CC0 side table & barstools!
-      app.camCtrl.orbitPitchDeg = 34.0;
-      app.camCtrl.snapOrbitNow();
-      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, 'behind_head_string');
-
-      return {
-        isBreakShot: app.rules.isBreakShot,
-        rotatedDeg,
-        startCamY,
-        highPitchDeg,
-        highCamY,
-        dotToCueBall,
-        lowPitchDeg,
-      };
-    });
-    console.log('[ASSERT 360° & SPHERICAL ORBIT]', JSON.stringify(orbitRes));
-    if (
-      !orbitRes.isBreakShot ||
-      orbitRes.rotatedDeg < 380 ||
-      orbitRes.highPitchDeg < 28 ||
-      orbitRes.highCamY <= orbitRes.startCamY + 0.35 ||
-      orbitRes.dotToCueBall < 0.985 ||
-      orbitRes.lowPitchDeg > 4.5
-    ) {
-      throw new Error(`360° or spherical vertical orbit check failed: ${JSON.stringify(orbitRes)}`);
-    }
-    await waitForAssets(page);
-    await sleep(160);
-    await snap(page, cdp, 'v4_shot5_high_spherical_orbit_cc0_hall.png');
-
-    // =========================================================================
-    // 6. ASSERT CALIBRATED WEIGHTY STROKE KINEMATICS (`Hold S + Mouse`)
-    // =========================================================================
-    const strokeRes = await page.evaluate(async () => {
-      const app = window.__PURECUE__.app;
-      app.startNewMatch('heyball', 'practice', 'semipro');
-      app.camCtrl.setPosture('stance');
-      app.camCtrl.snapOrbitNow();
-
-      let capturedCueSpeed = -1;
       const origExec = app.camCtrl['callbacks'].onExecuteShot;
-      app.camCtrl['callbacks'].onExecuteShot = (spd) => {
-        capturedCueSpeed = spd;
-      };
+      const speeds = [];
 
-      // Pull back 130 px (~12.3 cm), then push forward smoothly over 48 ms (4 x 12ms steps of -36px)
-      app.camCtrl.beginManualStroke();
-      app.camCtrl.feedManualStrokeDelta(65, 0);
-      await new Promise((r) => setTimeout(r, 14));
-      app.camCtrl.feedManualStrokeDelta(65, 0);
-      for (let step = 0; step < 4; step++) {
-        await new Promise((r) => setTimeout(r, 12));
-        app.camCtrl.feedManualStrokeDelta(-36, 0);
+      for (const pxPerStep of [10, 20, 30, 40]) {
+        let captured = -1;
+        app.camCtrl['callbacks'].onExecuteShot = (spd) => {
+          captured = spd;
+        };
+        app.camCtrl.pullBackMeters = 0;
+        app.camCtrl.beginManualStroke();
+        // Pull back 90 px, pause 40 ms (simulating natural pause at top of backswing!), then push forward at exact constant rate!
+        app.camCtrl.feedManualStrokeDelta(90, 0);
+        await new Promise((r) => setTimeout(r, 45));
+        let guard = 0;
+        while (app.camCtrl.isStrokingMode && guard < 40) {
+          guard++;
+          await new Promise((r) => setTimeout(r, 10));
+          app.camCtrl.feedManualStrokeDelta(-pxPerStep, 0);
+        }
+        speeds.push(captured);
       }
 
       app.camCtrl['callbacks'].onExecuteShot = origExec;
-      return { capturedCueSpeed };
+      return {
+        speeds,
+        ratio2to1: speeds[1] / speeds[0],
+        ratio3to1: speeds[2] / speeds[0],
+        ratio4to1: speeds[3] / speeds[0],
+      };
     });
-    console.log('[ASSERT STROKE CALIBRATION]', JSON.stringify(strokeRes));
-    if (strokeRes.capturedCueSpeed < 1.1 || strokeRes.capturedCueSpeed > 3.2) {
-      throw new Error(`Casual wrist stroke speed out of natural [1.1..3.2 m/s] range: ${strokeRes.capturedCueSpeed}`);
+    console.log('[ASSERT STRICT LINEAR STROKE]', JSON.stringify(linearRes));
+    if (
+      Math.abs(linearRes.ratio2to1 - 2.0) > 0.16 ||
+      Math.abs(linearRes.ratio3to1 - 3.0) > 0.25 ||
+      Math.abs(linearRes.ratio4to1 - 4.0) > 0.35
+    ) {
+      throw new Error(`Stroke speed failed linear proportionality: ${JSON.stringify(linearRes)}`);
     }
 
     // =========================================================================
-    // 7. ULTRA-CLEAN ZERO-BLOAT UI SCREENSHOTS & DOM ANTI-BLOAT ASSERTIONS
+    // 5. ASSERT REAR-SNOOKER FORCED ELEVATION CAMERA SYNC + S-KEY SMOOTH TRANSITION + LMB MICRO-LOOK + C RESET
+    // =========================================================================
+    const camSyncRes = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app.startNewMatch('heyball', 'solo_match', 'semipro');
+      const cb = app.physics.balls.find((b) => b.id === 0);
+      const b8 = app.physics.balls.find((b) => b.id === 8);
+
+      // (A) Flat cue at center of table (0° rail interference): crouch camera low below shaft (2.0 deg), then press S -> smoothly transitions back to standard ~7.2 deg!
+      cb.pos = { x: 0.0, y: cb.radius, z: 0.22 };
+      app.camCtrl.aimAzimuthRad = 0;
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      const flatStdPitch = app.camCtrl.computeStandardShootingPitchDeg();
+      app.camCtrl.orbitPitchDeg = 2.0;
+      app.camCtrl.snapOrbitNow();
+      const crouchedPitch = app.camCtrl.orbitPitchDeg;
+
+      app.camCtrl.beginManualStroke();
+      for (let i = 0; i < 28; i++) {
+        app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      }
+      const sTransitionedPitch = app.camCtrl.orbitPitchDeg;
+      app.camCtrl.isStrokingMode = false;
+
+      // (B) Hold LMB micro-look: cue azimuth stays 100% locked while headMicroYaw/Pitch adjust, then C resets!
+      const lockedAzBefore = app.camCtrl.aimAzimuthRad;
+      app.camCtrl.isHeadMicroLooking = true;
+      app.camCtrl.handleMouseDelta(85, 65);
+      app.camCtrl.isHeadMicroLooking = false;
+      const microYawAfter = app.camCtrl.headMicroYawRad;
+      const microPitchAfter = app.camCtrl.headMicroPitchDeg;
+      const azUnchanged = Math.abs(app.camCtrl.aimAzimuthRad - lockedAzBefore) < 1e-8;
+
+      app.camCtrl.resetCameraToStandardStance();
+      const resetClean =
+        app.camCtrl.headMicroYawRad === 0 &&
+        app.camCtrl.headMicroPitchDeg === 0 &&
+        app.camCtrl.aimPitchDeltaDeg === 0;
+
+      // (C) Place obstacle 8-ball 7.5 cm directly behind cue ball (-X) -> forced rear snooker jack-up!
+      cb.pos = { x: -0.25, y: cb.radius, z: 0.0 };
+      b8.pos = { x: -0.325, y: b8.radius, z: 0.0 };
+      app.camCtrl.aimAzimuthRad = 0; // Aiming +X, so 8-ball sits 7.5 cm directly under the cue shaft!
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      app.camCtrl.snapOrbitNow();
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      app.sceneMgr.ballRenderer.syncFromPhysics(app.physics.balls, app.table, false);
+      app.sceneMgr.cueRenderer.updatePose(
+        cb.pos,
+        cb.radius,
+        app.camCtrl.aimAzimuthRad,
+        app.camCtrl.effectiveElevationDeg,
+        0,
+        0,
+        0,
+        true
+      );
+
+      return {
+        flatStdPitch,
+        crouchedPitch,
+        sTransitionedPitch,
+        microYawAfter,
+        microPitchAfter,
+        azUnchanged,
+        resetClean,
+        rearSnookerCueElevDeg: app.camCtrl.effectiveElevationDeg,
+        rearSnookerCameraPitchDeg: app.camCtrl.orbitPitchDeg,
+      };
+    });
+    console.log('[ASSERT CAMERA SYNC & MICRO-LOOK]', JSON.stringify(camSyncRes));
+    if (
+      camSyncRes.crouchedPitch > 2.5 ||
+      Math.abs(camSyncRes.sTransitionedPitch - camSyncRes.flatStdPitch) > 0.35 ||
+      !camSyncRes.azUnchanged ||
+      camSyncRes.microYawAfter < 0.08 ||
+      camSyncRes.microPitchAfter < 4.0 ||
+      !camSyncRes.resetClean ||
+      camSyncRes.rearSnookerCueElevDeg < 18.0 ||
+      camSyncRes.rearSnookerCameraPitchDeg < camSyncRes.rearSnookerCueElevDeg + 5.0
+    ) {
+      throw new Error(`Camera sync / S-transition / micro-look check failed: ${JSON.stringify(camSyncRes)}`);
+    }
+    await snap(page, cdp, 'v5_shot4_rear_snooker_elevated_sync.png');
+
+    // =========================================================================
+    // 6. ASSERT LIVE OFF-TABLE JUMP FLOOR BOUNCE (ZERO BLACK SCREEN!) + SPIN RESET + PROMPT FOUL BALL-IN-HAND
+    // =========================================================================
+    const jumpLiveRes = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      window.__QA_PAUSE_RAF__ = true; // Drive physics deterministically frame-by-frame to capture mid-bounce on floor!
+      app.startNewMatch('heyball', 'solo_match', 'semipro');
+      app.switchCueSlot(2); // Jump Cue [3]
+
+      const cb = app.physics.balls.find((b) => b.id === 0);
+      cb.pos = { x: app.table.playLength * 0.5 - 0.24, y: cb.radius, z: 0.08 };
+      app.sceneMgr.ballRenderer.syncFromPhysics(app.physics.balls, app.table, false);
+
+      // Apply legal non-zero spin (within phenolic jump-tip safe limit <0.45) + manual 46° elevation
+      // to verify BOTH live off-table floor bounce AND automatic reset to (0,0,0) after shot settlement!
+      app.camCtrl.aimAzimuthRad = 0.04;
+      app.camCtrl.tipOffsetX = 0.18;
+      app.camCtrl.tipOffsetY = 0.08;
+      app.camCtrl.userElevationDeg = 46;
+      app.camCtrl.snapOrbitNow();
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+
+      app['fireLiveShot'](4.2, 0);
+
+      // Advance ~0.86s (54 frames): ball has cleared the rail, fallen -0.80m, and bounced off the parquet wood floor!
+      for (let i = 0; i < 54; i++) {
+        app.physics.stepRealtime(0.016);
+        app.camCtrl.updateDuringLiveShot(0.016, app.physics.simTime, app.physics.balls, 0);
+      }
+      app.sceneMgr.ballRenderer.syncFromPhysics(app.physics.balls, app.table, false);
+      app.sceneMgr.render();
+
+      // Sample center & quadrant pixels from WebGL canvas to PROVE screen is lit and NEVER black!
+      const gl = app.sceneMgr.renderer.getContext();
+      const w = gl.drawingBufferWidth;
+      const h = gl.drawingBufferHeight;
+      const px = new Uint8Array(4);
+      let nonBlackSamples = 0;
+      for (const [uvx, uvy] of [
+        [0.5, 0.5],
+        [0.35, 0.45],
+        [0.65, 0.45],
+        [0.5, 0.3],
+      ]) {
+        gl.readPixels(Math.floor(w * uvx), Math.floor(h * uvy), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        if (px[0] + px[1] + px[2] > 18) nonBlackSamples++;
+      }
+
+      return {
+        midSimTime: app.physics.simTime,
+        midBallPos: { ...app.physics.balls[0].pos },
+        hadOffTableEvt: app.physics.currentShotEvents.some((e) => e.type === 'ball_off_table'),
+        hadFloorBounceEvt: app.physics.currentShotEvents.some((e) => e.type === 'ball_floor_bounce'),
+        nonBlackSamples,
+      };
+    });
+    console.log('[ASSERT MID-JUMP FLOOR BOUNCE & NON-BLACK VIEW]', JSON.stringify(jumpLiveRes));
+    if (
+      !jumpLiveRes.hadOffTableEvt ||
+      !jumpLiveRes.hadFloorBounceEvt ||
+      jumpLiveRes.nonBlackSamples < 3
+    ) {
+      throw new Error(`Live off-table jump floor bounce / black-screen check failed: ${JSON.stringify(jumpLiveRes)}`);
+    }
+    await snap(page, cdp, 'v5_shot5_off_table_floor_bounce.png');
+
+    // Finish remaining ~0.9s -> verify prompt reset, cue ball back on slate, ballInHand = 'anywhere', turn = Player 2, spin reset = 0!
+    const postJumpRes = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      for (let i = 0; i < 65 && app.physics.isRunning(); i++) {
+        app.physics.stepRealtime(0.02);
+      }
+      if (!app.physics.isRunning()) {
+        app['handleShotSettled']();
+      }
+      window.__QA_PAUSE_RAF__ = false;
+      const cb = app.physics.balls.find((b) => b.id === 0);
+      return {
+        stillRunning: app.physics.isRunning(),
+        simDuration: app.physics.simTime,
+        cbPhase: cb.phase,
+        cbY: cb.pos.y,
+        expectedR: cb.radius,
+        ballInHand: app.rules.ballInHand,
+        currentPlayer: app.rules.currentPlayer,
+        tipOffsetXAfter: app.camCtrl.tipOffsetX,
+        tipOffsetYAfter: app.camCtrl.tipOffsetY,
+        userElevAfter: app.camCtrl.userElevationDeg,
+      };
+    });
+    console.log('[ASSERT POST-JUMP PROMPT RESET & SPIN CLEAR]', JSON.stringify(postJumpRes));
+    if (
+      postJumpRes.stillRunning ||
+      postJumpRes.simDuration > 2.2 ||
+      postJumpRes.cbPhase !== 'stationary' ||
+      Math.abs(postJumpRes.cbY - postJumpRes.expectedR) > 1e-4 ||
+      postJumpRes.ballInHand !== 'anywhere' ||
+      postJumpRes.currentPlayer !== 1 ||
+      postJumpRes.tipOffsetXAfter !== 0 ||
+      postJumpRes.tipOffsetYAfter !== 0 ||
+      postJumpRes.userElevAfter !== 0
+    ) {
+      throw new Error(`Post-jump reset or spin reset failed: ${JSON.stringify(postJumpRes)}`);
+    }
+
+    // =========================================================================
+    // 7. CAPTURE UPDATED `辅助线` MENU WITH 6 SINGLE-ROW VISUAL TILES (`光学精瞄` FIRST!)
     // =========================================================================
     await page.keyboard.press('Escape');
     await sleep(160);
-    await page.click('[data-tab="controls"]');
-    await sleep(140);
-
-    const uiTextAudit = await page.evaluate(() => {
-      const html = document.querySelector('#sim-tab-body')?.textContent ?? '';
-      const summaries = Array.from(document.querySelectorAll('details.advanced-drawer > summary')).map((s) =>
-        s.textContent?.trim()
-      );
-      return {
-        hasClickToExpandBloat: html.includes('点击展开'),
-        hasParentheticalTierBloat: html.includes('简洁一级'),
-        summaries,
-      };
-    });
-    console.log('[ASSERT UI ZERO-BLOAT]', JSON.stringify(uiTextAudit));
-    if (
-      uiTextAudit.hasClickToExpandBloat ||
-      uiTextAudit.hasParentheticalTierBloat ||
-      uiTextAudit.summaries[0] !== '▸高级设置'
-    ) {
-      throw new Error(`UI anti-bloat check failed: ${JSON.stringify(uiTextAudit)}`);
-    }
-    await snap(page, cdp, 'v4_shot6_controls_drawer_closed.png');
-
-    // Expand `▸ 高级设置` to inspect `精细微调减速 (Shift)` single-row format!
-    await page.click('details.advanced-drawer > summary');
-    await sleep(140);
-    await snap(page, cdp, 'v4_shot7_controls_drawer_open.png');
-
-    // Switch to `辅助线` visual cards + circular swatches!
     await page.click('[data-tab="aim_aids"]');
     await sleep(140);
-    await snap(page, cdp, 'v4_shot8_visual_aim_aids.png');
-
-    // Switch to `球杆库` 3D showcase + `▸ 配件改装`!
-    await page.click('[data-tab="cue_armory"]');
-    await sleep(320);
-    await snap(page, cdp, 'v4_shot9_cue_armory_3d.png');
-
-    // Close menu and capture American 9-Ball on Simonis Blue Solid-CAD Table in Crucible Arena!
-    await page.keyboard.press('Escape');
-    await sleep(140);
-    await page.evaluate(() => {
-      const app = window.__PURECUE__.app;
-      app.startNewMatch('american9', 'practice', 'semipro');
-      app.conditions.hallTheme = 'crucible_arena';
-      app.sceneMgr.rebuildTableAndHall(app.table, app.conditions.clothColor, app.discipline, 'crucible_arena');
-      app.camCtrl.orbitPitchDeg = 12.5;
-      app.camCtrl.snapOrbitNow();
-      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, 'behind_head_string');
-    });
-    await waitForAssets(page);
-    await sleep(220);
-    const amCheck = await page.evaluate(() => {
-      const app = window.__PURECUE__.app;
-      let cadTableName = null;
-      app.sceneMgr.scene.traverse((o) => {
-        if (o.name && o.name.startsWith('SolidCadTable_')) cadTableName = o.name;
-      });
-      return { cadTableName };
-    });
-    console.log('[ASSERT AMERICAN 9FT CAD TABLE]', JSON.stringify(amCheck));
-    if (amCheck.cadTableName !== 'SolidCadTable_american_9ft') {
-      throw new Error(`American 9ft CAD table failed to mount: ${JSON.stringify(amCheck)}`);
-    }
-    await snap(page, cdp, 'v4_shot10_american_pool_and_arena.png');
+    await snap(page, cdp, 'v5_shot6_aim_aids_optical_menu.png');
 
     console.log(`[SUMMARY] Console/WebGL errors: ${consoleErrors.length}`);
     if (consoleErrors.length > 0) {

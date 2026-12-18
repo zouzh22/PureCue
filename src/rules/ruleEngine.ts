@@ -34,6 +34,31 @@ export interface ShotOutcomeSummary {
   foulDecisions?: FoulDecisionOption[];
 }
 
+export interface RuleEngineStateSnapshot {
+  currentPlayer: 0 | 1;
+  scores: [number, number];
+  framesWon: [number, number];
+  currentBreak: number;
+  highestBreaks: [number, number];
+  consecutiveFouls: [number, number];
+  isBreakShot: boolean;
+  activeCueBallId: number;
+  ballInHand: false | 'anywhere' | 'behind_head_string' | 'd_zone';
+  poolOpenTable: boolean;
+  playerGroups: [PoolGroup, PoolGroup];
+  calledPocketIndex: number | null;
+  pushOutAvailable: boolean;
+  snookerOnRed: boolean;
+  nominatedColorId: number;
+  clearanceColorIndex: number;
+  isInClearancePhase: boolean;
+  isFreeBallActive: boolean;
+  frameOver: boolean;
+  matchOver: boolean;
+  winnerIndex: number | null;
+  shotCount: number;
+}
+
 export class CueSportRuleEngine {
   public discipline: DisciplineId;
   public mode: GameMode;
@@ -129,14 +154,72 @@ export class CueSportRuleEngine {
     return buildOpeningRack(this.discipline, this.table, 100 + this.framesWon[0] * 17 + this.framesWon[1] * 31);
   }
 
+  public isRulelessMode(): boolean {
+    return this.mode === 'free_sandbox' || this.mode === 'practice';
+  }
+
+  public captureSnapshot(): RuleEngineStateSnapshot {
+    return {
+      currentPlayer: this.currentPlayer,
+      scores: [this.scores[0], this.scores[1]],
+      framesWon: [this.framesWon[0], this.framesWon[1]],
+      currentBreak: this.currentBreak,
+      highestBreaks: [this.highestBreaks[0], this.highestBreaks[1]],
+      consecutiveFouls: [this.consecutiveFouls[0], this.consecutiveFouls[1]],
+      isBreakShot: this.isBreakShot,
+      activeCueBallId: this.activeCueBallId,
+      ballInHand: this.ballInHand,
+      poolOpenTable: this.poolOpenTable,
+      playerGroups: [this.playerGroups[0], this.playerGroups[1]],
+      calledPocketIndex: this.calledPocketIndex,
+      pushOutAvailable: this.pushOutAvailable,
+      snookerOnRed: this.snookerOnRed,
+      nominatedColorId: this.nominatedColorId,
+      clearanceColorIndex: this.clearanceColorIndex,
+      isInClearancePhase: this.isInClearancePhase,
+      isFreeBallActive: this.isFreeBallActive,
+      frameOver: this.frameOver,
+      matchOver: this.matchOver,
+      winnerIndex: this.winnerIndex,
+      shotCount: this.shotCount,
+    };
+  }
+
+  public restoreSnapshot(snap: RuleEngineStateSnapshot): void {
+    this.currentPlayer = snap.currentPlayer;
+    this.scores = [snap.scores[0], snap.scores[1]];
+    this.framesWon = [snap.framesWon[0], snap.framesWon[1]];
+    this.currentBreak = snap.currentBreak;
+    this.highestBreaks = [snap.highestBreaks[0], snap.highestBreaks[1]];
+    this.consecutiveFouls = [snap.consecutiveFouls[0], snap.consecutiveFouls[1]];
+    this.isBreakShot = snap.isBreakShot;
+    this.activeCueBallId = snap.activeCueBallId;
+    this.ballInHand = snap.ballInHand;
+    this.poolOpenTable = snap.poolOpenTable;
+    this.playerGroups = [snap.playerGroups[0], snap.playerGroups[1]];
+    this.calledPocketIndex = snap.calledPocketIndex;
+    this.pushOutAvailable = snap.pushOutAvailable;
+    this.snookerOnRed = snap.snookerOnRed;
+    this.nominatedColorId = snap.nominatedColorId;
+    this.clearanceColorIndex = snap.clearanceColorIndex;
+    this.isInClearancePhase = snap.isInClearancePhase;
+    this.isFreeBallActive = snap.isFreeBallActive;
+    this.frameOver = snap.frameOver;
+    this.matchOver = snap.matchOver;
+    this.winnerIndex = snap.winnerIndex;
+    this.shotCount = snap.shotCount;
+  }
+
   /**
    * Returns list of currently legal target ball IDs for the active player (used by HUD & Tactical AI).
    */
   public getLegalTargetBallIds(balls: BallState[]): number[] {
-    const active = balls.filter((b) => b.phase !== 'potted' && b.id !== this.activeCueBallId);
+    const active = balls.filter(
+      (b) => b.phase !== 'potted' && b.phase !== 'off_table' && b.id !== this.activeCueBallId
+    );
     if (active.length === 0) return [];
 
-    if (this.mode === 'practice') {
+    if (this.isRulelessMode()) {
       return active.map((b) => b.id);
     }
 
@@ -199,12 +282,14 @@ export class CueSportRuleEngine {
    * Returns selectable cue balls (vital for Free Russian Pyramid where ANY ball can be used as striker!).
    */
   public getSelectableCueBallIds(balls: BallState[]): number[] {
-    if (this.mode === 'practice') {
-      const cb = balls.find((b) => b.id === 0 && b.phase !== 'potted');
-      return cb ? [0] : balls.filter((b) => b.phase !== 'potted').map((b) => b.id);
+    if (this.isRulelessMode()) {
+      const cb = balls.find((b) => b.id === 0 && b.phase !== 'potted' && b.phase !== 'off_table');
+      return cb
+        ? [0]
+        : balls.filter((b) => b.phase !== 'potted' && b.phase !== 'off_table').map((b) => b.id);
     }
     if (this.discipline === 'pyramid' && this.config.pyramidAnyCueBall && !this.isBreakShot) {
-      return balls.filter((b) => b.phase !== 'potted').map((b) => b.id);
+      return balls.filter((b) => b.phase !== 'potted' && b.phase !== 'off_table').map((b) => b.id);
     }
     if (this.discipline === 'carom3' || this.discipline === 'carom1') {
       return [this.currentPlayer === 0 ? 0 : 1];
@@ -264,7 +349,7 @@ export class CueSportRuleEngine {
     this.pendingFoulRestoreBalls = null;
     this.pendingFoulOffender = null;
 
-    if (this.mode === 'practice' || this.mode === 'drill') {
+    if (this.isRulelessMode() || this.mode === 'drill') {
       return this.evaluatePracticeShot(postBalls, events);
     }
 
@@ -311,19 +396,51 @@ export class CueSportRuleEngine {
     return currentBalls;
   }
 
+  private collectOffTableBallIds(postBalls: BallState[], events: PhysicsEvent[]): Set<number> {
+    const ids = new Set<number>();
+    for (const b of postBalls) {
+      if (b.phase === 'off_table' || b.offTableSince !== undefined) {
+        ids.add(b.id);
+      }
+    }
+    for (const e of events) {
+      if (e.type === 'ball_off_table') {
+        ids.add(e.ballA);
+      }
+    }
+    return ids;
+  }
+
   private evaluatePracticeShot(postBalls: BallState[], events: PhysicsEvent[]): ShotOutcomeSummary {
     this.isBreakShot = false;
+    const offIds = this.collectOffTableBallIds(postBalls, events);
     const cueBall = postBalls.find((b) => b.id === this.activeCueBallId);
     const potted = events.filter((e) => e.type === 'ball_potted');
-    const cueScratched = cueBall?.phase === 'potted';
+    const cueJumped = offIds.has(this.activeCueBallId);
+    const cueScratched = cueBall?.phase === 'potted' || cueJumped;
+    const jumpedObjects = postBalls.filter(
+      (b) => b.id !== this.activeCueBallId && offIds.has(b.id)
+    );
     const firstHit = this.findFirstCueBallContact(this.activeCueBallId, events);
-    const noHitFoul = !cueScratched && firstHit === null;
+    const noHitFoul = !this.isRulelessMode() && !cueScratched && firstHit === null;
 
     if (cueScratched && cueBall) {
       this.respotBallSafely(cueBall, postBalls, { x: this.table.headStringX - 0.12, z: 0 });
       this.ballInHand = this.table.dZoneRadius > 0 ? 'd_zone' : 'anywhere';
-    } else if (noHitFoul) {
+    } else if (noHitFoul || jumpedObjects.length > 0) {
       this.ballInHand = this.table.dZoneRadius > 0 ? 'd_zone' : 'anywhere';
+    }
+
+    // Always respot jumped-off object balls cleanly back onto the table in sandbox/drill!
+    for (const jb of jumpedObjects) {
+      if (
+        (this.discipline === 'snooker15' || this.discipline === 'snooker6') &&
+        jb.spec.group === 'color'
+      ) {
+        this.respotSnookerColor(jb, postBalls);
+      } else {
+        this.respotBallSafely(jb, postBalls, { x: this.table.footSpotX, z: 0 });
+      }
     }
 
     if (this.discipline === 'snooker15' || this.discipline === 'snooker6') {
@@ -339,7 +456,7 @@ export class CueSportRuleEngine {
     }
 
     const pottedObjects = potted.filter((p) => p.ballA !== this.activeCueBallId);
-    const isFoul = Boolean(cueScratched || noHitFoul);
+    const isFoul = Boolean(cueScratched || noHitFoul || jumpedObjects.length > 0);
     if (pottedObjects.length > 0 && !isFoul) {
       this.currentBreak += pottedObjects.length;
       this.scores[0] += pottedObjects.length;
@@ -358,10 +475,20 @@ export class CueSportRuleEngine {
       this.frameOver = true;
     }
 
+    const foulTitle = cueJumped
+      ? '母球跳出球台 · 自由球'
+      : cueScratched
+        ? '母球落袋 · 自由球'
+        : jumpedObjects.length > 0
+          ? '目标球跳出球台 · 已置回置球点'
+          : noHitFoul
+            ? '未碰目标球 · 自由球'
+            : '';
+
     return {
       isLegal: !isFoul,
       isFoul,
-      foulReasonZh: cueScratched ? '母球落袋犯规' : noHitFoul ? '空杆犯规' : null,
+      foulReasonZh: foulTitle || null,
       pointsAwarded: isFoul ? 0 : pottedObjects.length,
       foulPointsToOpponent: 0,
       turnContinues: true,
@@ -370,13 +497,11 @@ export class CueSportRuleEngine {
       frameWinnerIndex: clearedAll ? 0 : null,
       bannerTitleZh: clearedAll
         ? '清台完成'
-        : cueScratched
-          ? '犯规 · 母球落袋'
-          : noHitFoul
-            ? '犯规 · 未碰目标球'
-            : pottedObjects.length > 0
-              ? `进球 +${pottedObjects.length}`
-              : '',
+        : foulTitle
+          ? foulTitle
+          : pottedObjects.length > 0
+            ? `进球 +${pottedObjects.length}`
+            : '',
       bannerDetailZh: isFoul ? '按住 M 放置自由球' : '',
     };
   }
@@ -391,12 +516,16 @@ export class CueSportRuleEngine {
     const wasBreak = this.isBreakShot;
     this.isBreakShot = false;
 
+    const offIds = this.collectOffTableBallIds(postBalls, events);
     const legalTargets = this.getLegalTargetBallIds(preBalls);
     const firstHit = this.findFirstCueBallContact(0, events);
     const pottedEvents = events.filter((e) => e.type === 'ball_potted');
     const pottedIds = pottedEvents.map((e) => e.ballA);
-    const cueScratched = pottedIds.includes(0);
+    const cueJumped = offIds.has(0);
+    const cueScratched = pottedIds.includes(0) || cueJumped;
+    const eightJumped = offIds.has(8);
     const eightPotted = pottedIds.includes(8);
+    const jumpedObjects = [...offIds].filter((id) => id !== 0 && id !== 8);
     const railAfterContact = this.didAnyBallHitCushionAfterContact(events);
     const miscued = events.some((e) => e.type === 'miscue');
 
@@ -404,15 +533,21 @@ export class CueSportRuleEngine {
 
     if (miscued) {
       foulReason = '滑杆犯规 (Miscue)';
+    } else if (cueJumped) {
+      foulReason = '母球跳出球台犯规';
     } else if (cueScratched) {
       foulReason = '母球洗袋犯规';
+    } else if (eightJumped || jumpedObjects.length > 0) {
+      foulReason = eightJumped ? '8 号球跳出球台犯规' : '目标球跳出球台犯规';
     } else if (firstHit === null) {
       foulReason = '母球未碰触任何目标球 (空杆犯规)';
     } else if (!wasBreak && !legalTargets.includes(firstHit)) {
       foulReason = '首碰非本方合法目标球犯规';
     } else if (wasBreak && this.config.breakFourBallsRail && pottedIds.length === 0) {
       const distinctCushionBalls = new Set(
-        events.filter((e) => e.type === 'ball_cushion' && e.ballA !== 0).map((e) => e.ballA)
+        events
+          .filter((e) => (e.type === 'ball_cushion' || e.type === 'ball_jaw') && e.ballA !== 0)
+          .map((e) => e.ballA)
       );
       if (distinctCushionBalls.size < 4) {
         foulReason = `开球违例 (无球落袋且仅有 ${distinctCushionBalls.size} 颗目标球吃库，不足 4 颗)`;
@@ -421,10 +556,34 @@ export class CueSportRuleEngine {
       foulReason = '撞击后无球落袋且无任何球吃库犯规';
     }
 
-    // Respot cue ball if scratched
+    // Respot cue ball if scratched or jumped off table
     if (cueScratched) {
       const cb = postBalls.find((b) => b.id === 0)!;
       this.respotBallSafely(cb, postBalls, { x: this.table.headStringX - 0.14, z: 0 });
+    }
+
+    // Handle jumped-off non-8 object balls (CBSA Heyball respots on foot spot; WPA 8-ball spots in pocket)
+    for (const jid of jumpedObjects) {
+      const jb = postBalls.find((b) => b.id === jid);
+      if (!jb) continue;
+      if (this.discipline === 'heyball') {
+        this.respotBallSafely(jb, postBalls, { x: this.table.footSpotX, z: 0 });
+      } else {
+        jb.phase = 'potted';
+        jb.offTableSince = undefined;
+      }
+    }
+
+    // Handle 8-ball jumped off table
+    if (eightJumped) {
+      const b8 = postBalls.find((b) => b.id === 8)!;
+      if (wasBreak && this.config.eightOnBreak === 'rerack' && !cueScratched) {
+        this.respotBallSafely(b8, postBalls, { x: this.table.footSpotX, z: 0 });
+      } else {
+        b8.phase = 'potted';
+        b8.offTableSince = undefined;
+        return this.finishFrame(opp, '8 号球跳出球台 · 直接判负', `${this.playerNames[opp]} 赢得本局`);
+      }
     }
 
     // Handle 8-ball potted scenarios
@@ -592,17 +751,23 @@ export class CueSportRuleEngine {
     const wasBreak = this.isBreakShot;
     this.isBreakShot = false;
 
+    const offIds = this.collectOffTableBallIds(postBalls, events);
     const legalTargets = this.getLegalTargetBallIds(preBalls);
     const lowestId = legalTargets[0] ?? 9;
     const firstHit = this.findFirstCueBallContact(0, events);
     const pottedIds = events.filter((e) => e.type === 'ball_potted').map((e) => e.ballA);
-    const cueScratched = pottedIds.includes(0);
+    const cueJumped = offIds.has(0);
+    const cueScratched = pottedIds.includes(0) || cueJumped;
+    const nineJumped = offIds.has(9);
     const ninePotted = pottedIds.includes(9);
+    const jumpedObjects = [...offIds].filter((id) => id !== 0);
     const railAfterContact = this.didAnyBallHitCushionAfterContact(events);
 
     let foulReason: string | null = null;
     if (events.some((e) => e.type === 'miscue')) foulReason = '滑杆犯规';
+    else if (cueJumped) foulReason = '母球跳出球台犯规';
     else if (cueScratched) foulReason = '母球洗袋犯规';
+    else if (jumpedObjects.length > 0) foulReason = '目标球跳出球台犯规';
     else if (firstHit === null) foulReason = '空杆未碰球犯规';
     else if (firstHit !== lowestId) foulReason = `未先触碰台面最小号球 (${lowestId} 号球) 犯规`;
     else if (!railAfterContact && pottedIds.length === 0) foulReason = '撞击后无球落袋且无球吃库犯规';
@@ -612,8 +777,17 @@ export class CueSportRuleEngine {
       this.respotBallSafely(cb, postBalls, { x: this.table.headStringX - 0.14, z: 0 });
     }
 
+    for (const jid of jumpedObjects) {
+      if (jid === 9) continue;
+      const jb = postBalls.find((b) => b.id === jid);
+      if (jb) {
+        jb.phase = 'potted';
+        jb.offTableSince = undefined;
+      }
+    }
+
     if (foulReason) {
-      if (ninePotted) {
+      if (ninePotted || nineJumped) {
         // Respot 9-ball on foot spot on foul!
         const b9 = postBalls.find((b) => b.id === 9)!;
         this.respotBallSafely(b9, postBalls, { x: this.table.footSpotX, z: 0 });
@@ -710,24 +884,32 @@ export class CueSportRuleEngine {
         ? 1
         : preBalls.find((b) => b.id === legalTargets[0])?.spec.pointValue ?? 4;
 
+    const offIds = this.collectOffTableBallIds(postBalls, events);
     const firstHitId = this.findFirstCueBallContact(0, events);
     const firstHitBall = preBalls.find((b) => b.id === firstHitId);
     const pottedBalls = events
       .filter((e) => e.type === 'ball_potted')
       .map((e) => preBalls.find((b) => b.id === e.ballA)!);
+    const jumpedObjects = preBalls.filter((b) => b.id !== 0 && offIds.has(b.id));
 
-    const cueScratched = pottedBalls.some((b) => b.id === 0);
+    const cueJumped = offIds.has(0);
+    const cueScratched = pottedBalls.some((b) => b.id === 0) || cueJumped;
     const objectPotted = pottedBalls.filter((b) => b.id !== 0);
 
     let maxFoulVal = Math.max(4, targetDefaultVal);
     if (firstHitBall) maxFoulVal = Math.max(maxFoulVal, firstHitBall.spec.pointValue);
     for (const b of objectPotted) maxFoulVal = Math.max(maxFoulVal, b.spec.pointValue);
+    for (const b of jumpedObjects) maxFoulVal = Math.max(maxFoulVal, b.spec.pointValue);
 
     let foulReason: string | null = null;
     if (events.some((e) => e.type === 'miscue')) {
       foulReason = '滑杆犯规 (Miscue)';
+    } else if (cueJumped) {
+      foulReason = '母球跳出球台犯规';
     } else if (cueScratched) {
       foulReason = '母球落袋犯规 (In-Off)';
+    } else if (jumpedObjects.length > 0) {
+      foulReason = '目标球跳出球台犯规';
     } else if (!firstHitBall) {
       foulReason = '空杆未触球犯规 (Miss)';
     } else if (!legalTargets.includes(firstHitBall.id)) {
@@ -751,16 +933,26 @@ export class CueSportRuleEngine {
       }
     }
 
-    // Respot cue ball into D-zone on scratch
+    // Respot cue ball into D-zone on scratch or jump off table
     if (cueScratched) {
       const cb = postBalls.find((b) => b.id === 0)!;
-      cb.phase = 'stationary';
-      cb.pos = {
+      this.respotBallSafely(cb, postBalls, {
         x: this.table.headStringX - this.table.dZoneRadius * 0.4,
-        y: cb.radius,
         z: 0,
-      };
+      });
       this.ballInHand = 'd_zone';
+    }
+
+    // Handle jumped-off Snooker balls: Reds stay off ('potted'), Colors respot!
+    for (const jbPre of jumpedObjects) {
+      const jbPost = postBalls.find((x) => x.id === jbPre.id);
+      if (!jbPost) continue;
+      if (jbPre.spec.group === 'color') {
+        this.respotSnookerColor(jbPost, postBalls);
+      } else {
+        jbPost.phase = 'potted';
+        jbPost.offTableSince = undefined;
+      }
     }
 
     // Always respot potted colors when on red, on foul, or before clearance phase
@@ -953,6 +1145,7 @@ export class CueSportRuleEngine {
     const opp = (1 - p) as 0 | 1;
     this.isBreakShot = false;
 
+    const offIds = this.collectOffTableBallIds(postBalls, events);
     const strikerId = this.activeCueBallId;
     const firstHit = this.findFirstCueBallContact(strikerId, events);
     const pottedIds = events.filter((e) => e.type === 'ball_potted').map((e) => e.ballA);
@@ -962,11 +1155,24 @@ export class CueSportRuleEngine {
 
     let foulReason: string | null = null;
     if (events.some((e) => e.type === 'miscue')) foulReason = '滑杆犯规';
+    else if (offIds.size > 0) foulReason = '球跳出球台违例';
     else if (firstHit === null) foulReason = '母球未碰触任何球犯规';
     else if (strikerPotted && !this.config.pyramidOwnBallScores) {
       foulReason = '传统模式母球落袋犯规';
     } else if (pottedIds.length === 0 && !railAfterContact) {
       foulReason = '撞击后无球落袋且无球吃库违例';
+    }
+
+    // Respot any jumped-off Pyramid balls onto foot spot / head string
+    for (const jid of offIds) {
+      const jb = postBalls.find((b) => b.id === jid);
+      if (jb) {
+        const pref =
+          jid === 0 && !this.config.pyramidAnyCueBall
+            ? { x: this.table.headStringX - 0.14, z: 0 }
+            : { x: this.table.footSpotX, z: 0 };
+        this.respotBallSafely(jb, postBalls, pref);
+      }
     }
 
     // If fixed cue ball mode and striker 0 potted, respot behind head string
@@ -1067,7 +1273,7 @@ export class CueSportRuleEngine {
 
   private evaluateCaromShot(
     _preBalls: BallState[],
-    _postBalls: BallState[],
+    postBalls: BallState[],
     events: PhysicsEvent[]
   ): ShotOutcomeSummary {
     const p = this.currentPlayer;
@@ -1077,6 +1283,37 @@ export class CueSportRuleEngine {
     const cbId = p === 0 ? 0 : 1;
     const reqCushions = this.config.caromRequiredCushions;
     const miscued = events.some((e) => e.type === 'miscue');
+    const offIds = this.collectOffTableBallIds(postBalls, events);
+    if (offIds.size > 0) {
+      for (const jid of offIds) {
+        const jb = postBalls.find((b) => b.id === jid);
+        if (jb) {
+          const spot =
+            jid === 2
+              ? { x: this.table.footSpotX, z: 0 }
+              : jid === 0
+                ? { x: this.table.headStringX, z: 0 }
+                : { x: 0, z: 0 };
+          this.respotBallSafely(jb, postBalls, spot);
+        }
+      }
+      this.currentBreak = 0;
+      this.currentPlayer = opp;
+      this.activeCueBallId = opp === 0 ? 0 : 1;
+      return {
+        isLegal: false,
+        isFoul: true,
+        foulReasonZh: '台球跳出球台违例',
+        pointsAwarded: 0,
+        foulPointsToOpponent: 0,
+        turnContinues: false,
+        frameOver: false,
+        matchOver: false,
+        frameWinnerIndex: null,
+        bannerTitleZh: `台球出界违例 · 轮到 ${this.playerNames[opp]}`,
+        bannerDetailZh: '出界球已置回置球点并交换出杆权',
+      };
+    }
 
     const hitObjects = new Set<number>();
     let cushionsBeforeSecondBall = 0;
@@ -1222,7 +1459,10 @@ export class CueSportRuleEngine {
     let seenContact = false;
     for (const e of events) {
       if (e.type === 'ball_ball') seenContact = true;
-      if (seenContact && (e.type === 'ball_cushion' || e.type === 'ball_potted')) {
+      if (
+        seenContact &&
+        (e.type === 'ball_cushion' || e.type === 'ball_jaw' || e.type === 'ball_potted')
+      ) {
         return true;
       }
     }
@@ -1240,6 +1480,7 @@ export class CueSportRuleEngine {
     const ownSpot = spots[colorBall.id];
     colorBall.phase = 'stationary';
     colorBall.pottedPocketId = null;
+    colorBall.offTableSince = undefined;
     colorBall.vel = { x: 0, y: 0, z: 0 };
     colorBall.angVel = { x: 0, y: 0, z: 0 };
     colorBall.orientation = quatIdentity();
@@ -1263,6 +1504,7 @@ export class CueSportRuleEngine {
   public respotBallSafely(ball: BallState, allBalls: BallState[], preferred: Vec2): void {
     ball.phase = 'stationary';
     ball.pottedPocketId = null;
+    ball.offTableSince = undefined;
     ball.vel = { x: 0, y: 0, z: 0 };
     ball.angVel = { x: 0, y: 0, z: 0 };
 

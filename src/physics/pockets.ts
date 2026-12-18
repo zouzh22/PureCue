@@ -17,7 +17,14 @@ export function stepPocketGravityAndCapture(
   simTime: number,
   events: PhysicsEvent[]
 ): void {
-  if (!table.hasPockets || ball.phase === 'potted') return;
+  if (
+    !table.hasPockets ||
+    ball.phase === 'potted' ||
+    ball.phase === 'off_table' ||
+    ball.offTableSince !== undefined
+  ) {
+    return;
+  }
 
   const R = ball.radius;
 
@@ -27,7 +34,10 @@ export function stepPocketGravityAndCapture(
     const dz = ball.pos.z - p.fallCenterZ;
     const dist = Math.hypot(dx, dz);
 
-    // Not near this pocket cutout
+    // If flying high in the air above the pocket mouth (e.g. jump shot clearing rail/pocket), do not trap in pocket!
+    if (ball.phase !== 'falling_pocket' && ball.pos.y > R * 1.45) {
+      continue;
+    }
     if (dist >= p.fallRadius && ball.phase !== 'falling_pocket') {
       continue;
     }
@@ -59,6 +69,9 @@ export function stepPocketGravityAndCapture(
 
         if (ball.pos.y <= rimEquilibriumY + 0.002) {
           ball.pos.y = rimEquilibriumY;
+          if (ball.phase === 'stationary' || ball.phase === 'spinning') {
+            ball.phase = 'sliding';
+          }
           // Gravitational tipping acceleration inward toward hole center (-ux, -uz)
           const tipAccel = GRAVITY * sinAlpha * cosAlpha * 1.15;
           ball.vel.x -= ux * tipAccel * dt;

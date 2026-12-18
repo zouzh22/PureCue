@@ -135,14 +135,26 @@ export function resolveCushionCollisions(
   events: PhysicsEvent[],
   lastCushionEventTime: Map<number, number>
 ): void {
-  if (ball.phase === 'potted' || ball.phase === 'falling_pocket' || ball.phase === 'stationary') {
+  if (
+    ball.phase === 'potted' ||
+    ball.phase === 'falling_pocket' ||
+    ball.phase === 'stationary' ||
+    ball.phase === 'off_table' ||
+    ball.offTableSince !== undefined
+  ) {
     return;
   }
 
   const R = ball.radius;
   const noseHeight = table.cushionNoseHeightRatio * (2 * R);
-  // If jumping cleanly high above the cushion rail top, allow ball to clear rail/jaw
-  if (ball.pos.y - R > noseHeight + 0.008) return;
+  // If jumping cleanly above the cushion nose, or already past the playing nose onto the rail deck, allow ball to clear rail!
+  if (ball.pos.y - R > noseHeight + 0.006) return;
+  if (
+    Math.abs(ball.pos.x) > table.playLength * 0.5 + R * 0.65 ||
+    Math.abs(ball.pos.z) > table.playWidth * 0.5 + R * 0.65
+  ) {
+    return;
+  }
 
   const contacts = findCushionContacts(ball.pos.x, ball.pos.z, R, table);
   if (contacts.length === 0) return;
@@ -244,12 +256,6 @@ export function resolveCushionCollisions(
   if (ball.phase !== 'airborne') {
     ball.phase = 'sliding';
   }
-
-  // Keep ball safely inside outer frame bounds if extreme break shot occurred
-  const maxBoundX = table.playLength * 0.5 + table.ballDiameter * 1.4;
-  const maxBoundZ = table.playWidth * 0.5 + table.ballDiameter * 1.4;
-  ball.pos.x = Math.max(-maxBoundX, Math.min(maxBoundX, ball.pos.x));
-  ball.pos.z = Math.max(-maxBoundZ, Math.min(maxBoundZ, ball.pos.z));
 
   const eventKey = ball.id * 100 + (c.isJaw ? 50 + c.bankIndex : c.bankIndex);
   const prevT = lastCushionEventTime.get(eventKey) ?? -1;

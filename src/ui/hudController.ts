@@ -86,6 +86,7 @@ export interface HUDActions {
   onCallPoolPocket: (pocketIdx: number) => void;
   onSnookerFoulDecision: (decision: 'play_on' | 'replay_opponent' | 'free_ball') => void;
   onNextFrameOrRematch: () => void;
+  onUndoLastShotFromModal?: () => void;
   onOpenReplay: (shotIndex?: number) => void;
   onCloseReplay: () => void;
   onReplayTogglePause: () => void;
@@ -225,6 +226,29 @@ function renderAimPresetSVG(id: AimAidPresetId): string {
     <circle cx="24" cy="36" r="6" fill="#f8f5ec"/>
     <circle cx="78" cy="24" r="6" fill="#eab308"/>`;
   switch (id) {
+    case 'shooters_pro':
+      return `<svg viewBox="0 0 120 58">
+        <defs>
+          <linearGradient id="optAim" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+            <stop offset="100%" stop-color="#e0f2fe" stop-opacity="0.9"/>
+          </linearGradient>
+          <linearGradient id="optObj" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#34d399" stop-opacity="0.95"/>
+            <stop offset="100%" stop-color="#34d399" stop-opacity="0.0"/>
+          </linearGradient>
+          <linearGradient id="optCue" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.92"/>
+            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0"/>
+          </linearGradient>
+        </defs>
+        ${base}
+        <line x1="30" y1="34.6" x2="61.5" y2="27.7" stroke="url(#optAim)" stroke-width="2.1"/>
+        <circle cx="67" cy="26.5" r="5.8" fill="rgba(224,242,254,0.12)" stroke="#e0f2fe" stroke-width="1.35"/>
+        <circle cx="72.5" cy="25.2" r="1.7" fill="#34d399"/>
+        <line x1="78" y1="24" x2="114" y2="13.5" stroke="url(#optObj)" stroke-width="2.0"/>
+        <path d="M 67 26.5 Q 78 39 94 49" fill="none" stroke="url(#optCue)" stroke-width="1.7"/>
+      </svg>`;
     case 'standard_dual':
       return `<svg viewBox="0 0 120 58">${base}
         <line x1="24" y1="36" x2="67" y2="26.5" stroke="#f8fafc" stroke-width="1.6"/>
@@ -542,7 +566,7 @@ export class StudioHUDController {
             <span class="ticker-score">${rules.scores[0]}</span>
           </span>
           ${
-            mode !== 'practice' && mode !== 'drill'
+            !rules.isRulelessMode() && mode !== 'drill'
               ? `
             <span class="ticker-sep">${rules.framesWon[0]}-${rules.framesWon[1]}</span>
             <span class="ticker-player ${rules.currentPlayer === 1 ? 'active' : ''}">
@@ -639,7 +663,7 @@ export class StudioHUDController {
   }
 
   private buildContextualRuleChipsHTML(rules: CueSportRuleEngine): string {
-    if (rules.mode === 'practice') return '';
+    if (rules.isRulelessMode()) return '';
     const needNom =
       (rules.discipline === 'snooker15' || rules.discipline === 'snooker6') &&
       !rules.snookerOnRed &&
@@ -683,16 +707,17 @@ export class StudioHUDController {
   }
 
   private formatShortTargetInfo(rules: CueSportRuleEngine): string {
-    if (rules.mode === 'practice') return '';
+    if (rules.isRulelessMode()) return '无规则';
     const grp = rules.playerGroups[rules.currentPlayer];
     const snookerClearNames = ['黄', '绿', '棕', '蓝', '粉', '黑'];
     switch (rules.discipline) {
       case 'heyball':
       case 'american8':
-        if (rules.poolOpenTable || !grp) return '';
-        return grp === 'solids' ? '全色' : '花色';
+        if (rules.isBreakShot) return '开球';
+        if (rules.poolOpenTable || !grp) return '开放台';
+        return grp === 'solids' ? '全色 (1-7)' : '花色 (9-15)';
       case 'american9':
-        return '';
+        return rules.isBreakShot ? '开球' : '最小号球';
       case 'snooker15':
       case 'snooker6':
         if (rules.isInClearancePhase) return snookerClearNames[rules.clearanceColorIndex] ?? '';
@@ -875,7 +900,12 @@ export class StudioHUDController {
   private renderOpeningMainMenu(
     s: NonNullable<StudioHUDController['stateSnapshot']>
   ): void {
-    let selMode: GameMode = s.mode === 'drill' ? 'practice' : s.mode;
+    let selMode: GameMode =
+      s.mode === 'drill' || s.mode === 'hotseat_2p'
+        ? 'solo_match'
+        : s.mode === 'practice'
+          ? 'free_sandbox'
+          : s.mode;
     let selAi: AIDifficulty = s.aiDifficulty;
 
     const disciplines: DisciplineId[] = [
@@ -899,9 +929,9 @@ export class StudioHUDController {
             </div>
 
             <div class="mode-pill-group">
-              <button class="mode-pill ${selMode === 'practice' ? 'active' : ''}" data-omode="practice">单人练球</button>
-              <button class="mode-pill ${selMode === 'hotseat_2p' ? 'active' : ''}" data-omode="hotseat_2p">双人同机</button>
+              <button class="mode-pill ${selMode === 'solo_match' ? 'active' : ''}" data-omode="solo_match">单人练球</button>
               <button class="mode-pill ${selMode === 'vs_ai' ? 'active' : ''}" data-omode="vs_ai">人机对战</button>
+              <button class="mode-pill ${selMode === 'free_sandbox' ? 'active' : ''}" data-omode="free_sandbox">自由无规则</button>
               ${
                 selMode === 'vs_ai'
                   ? `<div class="ai-tier-pills">
@@ -1268,6 +1298,7 @@ export class StudioHUDController {
     let aids = { ...s.aids };
 
     const presets: Array<[AimAidPresetId, string]> = [
+      ['shooters_pro', '光学精瞄'],
       ['standard_dual', '标准双线'],
       ['short_club', '短虚线'],
       ['corridor_drill', '球宽走廊'],
@@ -1276,6 +1307,7 @@ export class StudioHUDController {
     ];
 
     const styles: Array<[AimLineStyle, string]> = [
+      ['optical', '光学'],
       ['solid', '实线'],
       ['dashed', '虚线'],
       ['dotted', '点阵'],
@@ -1290,6 +1322,7 @@ export class StudioHUDController {
     ];
 
     const ghosts: Array<[GhostBallStyle, string]> = [
+      ['fresnel', '光学球'],
       ['ring', '圆环'],
       ['crystal', '水晶球'],
       ['off', '关'],
@@ -1415,7 +1448,7 @@ export class StudioHUDController {
         aids.aimLineStyle = (el as HTMLElement).dataset.lstyle as AimLineStyle;
         aids.geometricAimLine = true;
         if (aids.aimLineLengthM < 0.2) aids.aimLineLengthM = 2.2;
-        if (aids.aimPreset === 'off') aids.aimPreset = 'standard_dual';
+        if (aids.aimPreset === 'off') aids.aimPreset = 'shooters_pro';
         this.actions.onUpdateTrainingAids({ ...aids });
         this.renderActiveModal();
       })
@@ -1432,7 +1465,7 @@ export class StudioHUDController {
     body.querySelectorAll('[data-lbounce]').forEach((el) =>
       el.addEventListener('click', () => {
         aids.cushionBounces = Number((el as HTMLElement).dataset.lbounce) as 0 | 1 | 2;
-        if (aids.aimPreset === 'off') aids.aimPreset = 'standard_dual';
+        if (aids.aimPreset === 'off') aids.aimPreset = 'shooters_pro';
         this.actions.onUpdateTrainingAids({ ...aids });
         this.renderActiveModal();
       })
@@ -1705,6 +1738,8 @@ export class StudioHUDController {
       ['S', '出杆'],
       ['E', '打点'],
       ['B', '抬杆'],
+      ['左/右键', '微调视角'],
+      ['C', '视角复位'],
       ['V', '移动'],
       ['M', '摆球'],
       ['Shift', '微调'],
@@ -1712,7 +1747,6 @@ export class StudioHUDController {
       ['K', '球杆'],
       ['R', '重打'],
       ['P', '回放'],
-      ['Space', '俯仰切换'],
     ];
 
     body.innerHTML = `
@@ -1928,21 +1962,27 @@ export class StudioHUDController {
   }
 
   private renderFrameOverModal(s: NonNullable<StudioHUDController['stateSnapshot']>): void {
+    const canUndo = s.mode !== 'vs_ai' && s.shotHistory.length > 0;
     this.modalHostEl.innerHTML = `
       <div class="sim-menu-backdrop hud-interactive">
-        <div style="background:var(--panel-bg);border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:24px;width:min(380px,90vw);text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center;">
+        <div style="background:var(--panel-bg);border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:24px;width:min(410px,92vw);text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center;">
           <div style="font-size:16px;font-weight:800;color:#fde047;">${this.frameSummaryTitle}</div>
           ${this.frameSummaryDetail ? `<div style="font-size:12.5px;color:#cbd5e1;">${this.frameSummaryDetail}</div>` : ''}
-          <div style="display:flex;gap:10px;margin-top:4px;">
+          <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;justify-content:center;">
             <button class="hud-btn" id="btn-fr-menu">主菜单</button>
+            ${canUndo ? `<button class="hud-btn" id="btn-fr-undo">重打上杆 (R)</button>` : ''}
             <button class="hud-btn" id="btn-fr-rep">回放</button>
-            <button class="hud-btn primary" id="btn-fr-next">${s.rules.matchOver || s.mode === 'practice' ? '再来一局' : '下一局'}</button>
+            <button class="hud-btn primary" id="btn-fr-next">${s.rules.matchOver || s.rules.isRulelessMode() ? '再来一局' : '下一局'}</button>
           </div>
         </div>
       </div>
     `;
     this.modalHostEl.querySelector('#btn-fr-menu')!.addEventListener('click', () => {
       this.openMainMenu();
+    });
+    this.modalHostEl.querySelector('#btn-fr-undo')?.addEventListener('click', () => {
+      this.actions.onUndoLastShotFromModal?.();
+      this.actions.onResumePlay();
     });
     this.modalHostEl.querySelector('#btn-fr-rep')!.addEventListener('click', () => {
       this.closeModal();

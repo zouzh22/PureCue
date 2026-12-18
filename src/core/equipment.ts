@@ -541,7 +541,7 @@ export const DEFAULT_CAMERA_ERGONOMICS: CameraErgonomicsConfig = {
   spinAdjustSensitivity: 1.0,
   elevationAdjustSensitivity: 1.0,
   strokeSpeedSensitivity: 1.0,
-  strokePowerCurveGamma: 1.38,
+  strokePowerCurveGamma: 1.0,
   freeLookSensitivity: 1.0,
   zoomSensitivity: 1.0,
   invertAimY: false,
@@ -551,19 +551,19 @@ export const DEFAULT_CAMERA_ERGONOMICS: CameraErgonomicsConfig = {
 };
 
 export const DEFAULT_TRAINING_AIDS: TrainingAidsConfig = {
-  aimPreset: 'standard_dual',
+  aimPreset: 'shooters_pro',
   ghostBall: true,
-  ghostBallStyle: 'ring',
+  ghostBallStyle: 'fresnel',
   geometricAimLine: true,
-  aimLineStyle: 'solid',
-  aimLineLengthM: 2.4,
+  aimLineStyle: 'optical',
+  aimLineLengthM: 2.6,
   realDeflectedPath: true,
-  cuePathLengthM: 0.55,
+  cuePathLengthM: 0.72,
   objectBallPath: true,
-  objectLineLengthM: 1.15,
+  objectLineLengthM: 1.45,
   cushionBounces: 1,
   lineThicknessScale: 1.0,
-  lineOpacity: 0.78,
+  lineOpacity: 0.88,
   lineColorPreset: 'classic_white',
   postShotRibbon: false,
   speedSpinTelemetry: true,
@@ -573,6 +573,21 @@ export function buildAimAidPreset(preset: AimAidPresetId, current?: TrainingAids
   const base = current ? { ...current } : { ...DEFAULT_TRAINING_AIDS };
   base.aimPreset = preset;
   switch (preset) {
+    case 'shooters_pro':
+      return {
+        ...base,
+        ghostBall: true,
+        ghostBallStyle: 'fresnel',
+        geometricAimLine: true,
+        aimLineStyle: 'optical',
+        aimLineLengthM: 2.6,
+        realDeflectedPath: true,
+        cuePathLengthM: 0.72,
+        objectBallPath: true,
+        objectLineLengthM: 1.45,
+        cushionBounces: 1,
+        lineOpacity: 0.88,
+      };
     case 'off':
       return {
         ...base,

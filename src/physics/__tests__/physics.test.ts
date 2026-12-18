@@ -181,7 +181,7 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     const engine = new BilliardPhysicsEngine(table, cond);
     const jumpCue = CUE_PRESETS.find((c) => c.id === 'pro_jump_cue')!;
 
-    engine.setBalls([makeBall(0, -0.7, 0, table.ballDiameter, table.ballMass)]);
+    engine.setBalls([makeBall(0, -1.02, 0, table.ballDiameter, table.ballMass)]);
     const res = engine.simulateFullShotSync(
       {
         cueBallId: 0,
@@ -189,7 +189,7 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
         elevationDeg: 45,
         tipOffsetX: 0,
         tipOffsetY: 0,
-        cueSpeedMs: 5.2,
+        cueSpeedMs: 3.7,
       },
       jumpCue,
       true
@@ -297,7 +297,7 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     }
   });
 
-  it('10. Break shot allows 360° unrestricted backward shot and triggers normal empty-hit foul in solo practice', async () => {
+  it('10. Break shot allows 360° unrestricted backward shot and triggers empty-hit foul in ruled solo_match', async () => {
     const { CueSportRuleEngine } = await import('../../rules/ruleEngine');
     const { getDefaultRulesForDiscipline } = await import('../../core/equipment');
 
@@ -305,7 +305,7 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     const cond = getDefaultTableConditions('heyball');
     const rules = new CueSportRuleEngine(
       'heyball',
-      'practice',
+      'solo_match',
       getDefaultRulesForDiscipline('heyball'),
       table
     );
@@ -328,6 +328,129 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
 
     const outcome = rules.evaluateCompletedShot(preBalls, res.postBalls, res.events);
     expect(outcome.isFoul).toBe(true);
+    expect(rules.currentPlayer).toBe(1);
     expect(rules.ballInHand).toBe('anywhere');
+  });
+
+  it('11. Jumped off-table ball falls to parquet floor, bounces off floor/walls inside room, and settles promptly (< 2.2s)', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const jumpCue = CUE_PRESETS.find((c) => c.id === 'pro_jump_cue')!;
+
+    // Place cue ball 22cm from right rail (+X) and fire steep 48° jump shot over the cushion rail
+    const hx = table.playLength * 0.5;
+    engine.setBalls([makeBall(0, hx - 0.22, 0.05, table.ballDiameter, table.ballMass)]);
+
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 48,
+        tipOffsetX: 0,
+        tipOffsetY: 0.1,
+        cueSpeedMs: 6.4,
+      },
+      jumpCue,
+      true
+    );
+
+    const cb = res.postBalls[0];
+    expect(res.events.some((e) => e.type === 'ball_off_table')).toBe(true);
+    expect(res.events.some((e) => e.type === 'ball_floor_bounce')).toBe(true);
+    expect(cb.phase).toBe('off_table');
+    // Verify it physically dropped to floor height (-slateHeight + R) during replay frames!
+    const minReplayY = Math.min(...engine.currentReplayFrames.map((f) => f.balls[0].y));
+    expect(minReplayY).toBeLessThan(-table.slateHeight + cb.radius + 0.05);
+    // Strictly contained within room walls (±6.62 x ±5.42)
+    expect(Math.abs(cb.pos.x)).toBeLessThanOrEqual(6.62);
+    expect(Math.abs(cb.pos.z)).toBeLessThanOrEqual(5.42);
+    // Prompt reset window (< 2.2s, never rolling endlessly for 10+ seconds!)
+    expect(res.duration).toBeLessThan(2.2);
+  });
+
+  it('12. Extreme high-speed off-table launch hits room wall and rebounds strictly inside room bounds', () => {
+    const table = buildTableBlueprint('american9');
+    const cond = getDefaultTableConditions('american9');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const jumpCue = CUE_PRESETS.find((c) => c.id === 'pro_jump_cue')!;
+
+    const hz = table.playWidth * 0.5;
+    // Offset x = 0.55 away from middle pocket (x = 0) so ball jumps cleanly over the side rail toward +Z room wall!
+    engine.setBalls([makeBall(0, 0.55, hz - 0.18, table.ballDiameter, table.ballMass)]);
+
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: Math.PI / 2, // Toward +Z wall (5.42m)
+        elevationDeg: 36,
+        tipOffsetX: 0,
+        tipOffsetY: 0.15,
+        cueSpeedMs: 11.2,
+      },
+      jumpCue
+    );
+
+    const cb = res.postBalls[0];
+    expect(cb.phase).toBe('off_table');
+    expect(res.events.some((e) => e.type === 'ball_wall_bounce')).toBe(true);
+    expect(Math.abs(cb.pos.z)).toBeLessThanOrEqual(5.42);
+  });
+
+  it('13. Ball coming to rest on top of hardwood rail deck is ruled off_table (WPA/WPBSA rail-top OOB)', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const R = table.ballDiameter * 0.5;
+    const railTopY = table.cushionNoseHeightRatio * table.ballDiameter + 0.0115;
+
+    // Place at x = 0.58 (mid-rail deck, away from middle pocket at x = 0)
+    const b = makeBall(0, 0.58, table.playWidth * 0.5 + 0.065, table.ballDiameter, table.ballMass);
+    b.pos.y = railTopY + R + 0.012;
+    b.vel = { x: 0.04, y: -0.1, z: 0.01 };
+    b.phase = 'airborne';
+    engine.setBalls([b]);
+
+    // Step 1.5 seconds
+    for (let i = 0; i < 30; i++) {
+      engine.stepRealtime(0.05);
+    }
+
+    expect(engine.balls[0].phase).toBe('off_table');
+    expect(engine.currentShotEvents.some((e) => e.type === 'ball_off_table')).toBe(true);
+  });
+
+  it('14. Ball-in-hand placement guard rejects circular pocket drop holes and corner throats', async () => {
+    const { isValidBallPlacement } = await import('../engine');
+    const table = buildTableBlueprint('heyball');
+    const tr = table.pockets.find((p) => p.id === 'pocket_TR')!;
+    const balls = [makeBall(0, 0, 0, table.ballDiameter, table.ballMass)];
+
+    expect(isValidBallPlacement(tr.fallCenterX, tr.fallCenterZ, 0, balls, table)).toBe(false);
+    expect(isValidBallPlacement(0, 0, 0, balls, table)).toBe(true);
+  });
+
+  it('15. Stationary ball overhanging inside circular pocket cutout tips under gravity and drops', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const tm = table.pockets.find((p) => p.id === 'pocket_TM')!;
+
+    // Center placed 5mm inside circular hole rim from stationary state
+    const hanger = makeBall(
+      1,
+      tm.fallCenterX,
+      tm.fallCenterZ + (tm.fallRadius - 0.005),
+      table.ballDiameter,
+      table.ballMass
+    );
+    hanger.phase = 'sliding';
+    hanger.vel = { x: 0, y: 0, z: -0.001 };
+    engine.setBalls([hanger]);
+
+    for (let i = 0; i < 25; i++) {
+      engine.stepRealtime(0.05);
+    }
+    expect(engine.balls[0].phase).toBe('potted');
   });
 });

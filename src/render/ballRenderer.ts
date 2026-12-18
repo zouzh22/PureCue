@@ -128,7 +128,7 @@ export class BallRenderer {
       const shadow = this.shadowMeshes.get(b.id);
       if (!mesh || !shadow) continue;
 
-      if (b.phase === 'potted') {
+      if (b.phase === 'potted' || b.phase === 'off_table') {
         mesh.visible = false;
         shadow.visible = false;
         continue;
@@ -139,7 +139,18 @@ export class BallRenderer {
       mesh.quaternion.set(b.orientation.x, b.orientation.y, b.orientation.z, b.orientation.w);
 
       const overHole = table ? isInsidePocketCutout(b.pos.x, b.pos.z, table) : false;
-      if (overHole || b.pos.y < b.radius * 0.85) {
+      if (b.offTableSince !== undefined && table) {
+        // Off-table ball falling/bouncing on the room's parquet wood floor!
+        const floorY = -table.slateHeight;
+        const heightAboveFloor = Math.max(0, b.pos.y - (floorY + b.radius));
+        shadow.visible = heightAboveFloor < 0.75;
+        const spread = 1 + heightAboveFloor * 8;
+        const diam = b.radius * 2.15 * spread;
+        shadow.scale.set(diam, diam, 1);
+        shadow.position.set(b.pos.x, floorY + 0.0012, b.pos.z);
+        const mat = shadow.material as THREE.MeshBasicMaterial;
+        mat.opacity = Math.max(0.06, 0.68 / (1 + heightAboveFloor * 14));
+      } else if (overHole || b.pos.y < b.radius * 0.85) {
         shadow.visible = false;
       } else {
         shadow.visible = true;
@@ -172,7 +183,7 @@ export class BallRenderer {
       const shadow = this.shadowMeshes.get(fb.id);
       if (!mesh || !shadow) continue;
 
-      if (fb.phase === 'potted') {
+      if (fb.phase === 'potted' || fb.phase === 'off_table') {
         mesh.visible = false;
         shadow.visible = false;
         continue;
@@ -252,15 +263,16 @@ export class BallRenderer {
       TrainingAidsConfig['lineColorPreset'],
       { main: number; cue: number; obj: number; ghost: number }
     > = {
-      classic_white: { main: 0xf8fafc, cue: 0x38bdf8, obj: 0xfbbf24, ghost: 0xffffff },
+      classic_white: { main: 0xf1f5f9, cue: 0x38bdf8, obj: 0x34d399, ghost: 0xe2f2ff },
       cyan_ice: { main: 0x38bdf8, cue: 0xc084fc, obj: 0x34d399, ghost: 0x7dd3fc },
       emerald_neon: { main: 0x34d399, cue: 0x38bdf8, obj: 0xfde047, ghost: 0x6ee7b7 },
       amber_gold: { main: 0xfde047, cue: 0x38bdf8, obj: 0xfb7185, ghost: 0xfef08a },
     };
     const pal = palettes[opts.lineColorPreset ?? 'classic_white'] ?? palettes.classic_white;
-    const baseHalfW = 0.0017 * (opts.lineThicknessScale ?? 1.0);
-    const opacity = opts.lineOpacity ?? 0.78;
-    const guideY = 0.0022; // Crisp slightly-elevated plane right on the cloth surface (zero parallax error!)
+    const baseHalfW = 0.00175 * (opts.lineThicknessScale ?? 1.0);
+    const opacity = opts.lineOpacity ?? 0.86;
+    const guideY = 0.002; // Crisp plane right on cloth surface
+    const isOptical = (opts.aimLineStyle ?? 'optical') === 'optical';
 
     const hx = table ? table.playLength * 0.5 - this.currentRadius : 1.8;
     const hz = table ? table.playWidth * 0.5 - this.currentRadius : 0.9;
@@ -273,8 +285,13 @@ export class BallRenderer {
       let dirX = Math.cos(aimAzimuthRad);
       let dirZ = Math.sin(aimAzimuthRad);
 
-      const aimPoly: THREE.Vector3[] = [new THREE.Vector3(curX, guideY, curZ)];
+      // Start optical line cleanly right at the front edge of the cue ball!
+      const startInset = isOptical ? this.currentRadius * 0.98 : 0;
+      const aimPoly: THREE.Vector3[] = [
+        new THREE.Vector3(curX + dirX * startInset, guideY, curZ + dirZ * startInset),
+      ];
       const maxSegments = 1 + (opts.cushionBounces ?? 0);
+      let terminatedAtGhost = false;
 
       for (let seg = 0; seg < maxSegments && remLen > 0.01; seg++) {
         let tx = Infinity;
@@ -290,14 +307,18 @@ export class BallRenderer {
         const tHit = Math.min(tx, tz);
         if (!Number.isFinite(tHit) || tHit <= 0) break;
 
-        // Stop cleanly at Ghost Ball center if it lies along this ray segment before the cushion!
+        // Stop cleanly at Ghost Ball shell/center if it lies along this ray segment before the cushion!
         if (prediction?.ghostBallCenter) {
           const dxG = prediction.ghostBallCenter.x - curX;
           const dzG = prediction.ghostBallCenter.z - curZ;
           const dGhost = Math.hypot(dxG, dzG);
           const alignDot = dGhost > 1e-4 ? (dxG * dirX + dzG * dirZ) / dGhost : 0;
           if (dGhost > 1e-4 && alignDot > 0.985 && dGhost <= tHit + 0.005) {
-            const step = Math.min(remLen, dGhost);
+            const ghostShellOffset =
+              opts.ghostBall && opts.ghostBallStyle !== 'off' ? this.currentRadius * 0.96 : 0;
+            const targetDist = Math.max(startInset + 0.004, dGhost - ghostShellOffset);
+            const step = Math.min(remLen, targetDist);
+            terminatedAtGhost = step >= targetDist - 1e-4;
             aimPoly.push(new THREE.Vector3(curX + dirX * step, guideY, curZ + dirZ * step));
             break;
           }
@@ -326,66 +347,118 @@ export class BallRenderer {
         this.addStyledPolylineMeshes(
           this.guideGroup,
           aimPoly,
-          opts.aimLineStyle ?? 'solid',
+          opts.aimLineStyle ?? 'optical',
           pal.main,
-          baseHalfW,
+          isOptical ? baseHalfW * 1.45 : baseHalfW,
           opacity,
-          this.currentRadius
+          this.currentRadius,
+          !terminatedAtGhost
         );
       }
     }
 
     if (!prediction) return;
 
-    // 2. Ghost Ball Contact Indicator ('ring' or 'crystal')
-    const ghostStyle = opts.ghostBall ? (opts.ghostBallStyle ?? 'ring') : 'off';
+    // 2. ShootersPool-Class Ghost Ball Contact Indicator ('fresnel' | 'ring' | 'crystal')
+    const ghostStyle = opts.ghostBall ? (opts.ghostBallStyle ?? 'fresnel') : 'off';
     if (ghostStyle !== 'off' && prediction.ghostBallCenter) {
       const gx = prediction.ghostBallCenter.x;
       const gz = prediction.ghostBallCenter.z;
 
-      // Always ground with a crisp cloth contact ring + pinpoint center dot
-      const ringMesh = new THREE.Mesh(
-        new THREE.RingGeometry(this.currentRadius * 0.87, this.currentRadius * 1.01, 40),
-        new THREE.MeshBasicMaterial({
-          color: pal.ghost,
-          transparent: true,
-          opacity: Math.min(0.95, opacity * 0.95),
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        })
-      );
-      ringMesh.rotation.x = -Math.PI / 2;
-      ringMesh.position.set(gx, guideY + 0.0003, gz);
-      this.guideGroup.add(ringMesh);
-
-      const centerDot = new THREE.Mesh(
-        new THREE.CircleGeometry(0.0038, 16),
-        new THREE.MeshBasicMaterial({
-          color: pal.obj,
-          transparent: true,
-          opacity: Math.min(1, opacity * 1.05),
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        })
-      );
-      centerDot.rotation.x = -Math.PI / 2;
-      centerDot.position.set(gx, guideY + 0.0005, gz);
-      this.guideGroup.add(centerDot);
-
-      if (ghostStyle === 'crystal') {
-        const crystalSphere = new THREE.Mesh(
-          new THREE.SphereGeometry(this.currentRadius * 0.99, 28, 20),
-          new THREE.MeshPhysicalMaterial({
+      if (ghostStyle === 'fresnel') {
+        // Delicate anti-aliased optical ground projection halo ring
+        const haloRing = new THREE.Mesh(
+          new THREE.RingGeometry(this.currentRadius * 0.88, this.currentRadius * 1.02, 48),
+          new THREE.MeshBasicMaterial({
             color: pal.ghost,
-            roughness: 0.08,
-            clearcoat: 1.0,
             transparent: true,
-            opacity: Math.min(0.42, opacity * 0.36),
+            opacity: Math.min(0.68, opacity * 0.62),
+            side: THREE.DoubleSide,
             depthWrite: false,
           })
         );
-        crystalSphere.position.set(gx, prediction.ghostBallCenter.y, gz);
-        this.guideGroup.add(crystalSphere);
+        haloRing.rotation.x = -Math.PI / 2;
+        haloRing.position.set(gx, guideY + 0.0002, gz);
+        this.guideGroup.add(haloRing);
+
+        // ShootersPool 3D Holographic Fresnel Rim Ghost Sphere (crystal-clear center, razor-sharp 360° contour!)
+        const fresnelSphere = new THREE.Mesh(
+          new THREE.SphereGeometry(this.currentRadius * 0.996, 44, 30),
+          this.createFresnelGhostMaterial(pal.ghost, opacity)
+        );
+        fresnelSphere.position.set(gx, prediction.ghostBallCenter.y, gz);
+        this.guideGroup.add(fresnelSphere);
+
+        // Exact 3D Equator Contact Laser Pinpoint right where Ghost Ball kisses Target Object Ball!
+        if (prediction.targetBallPath.length > 0) {
+          const tb0 = prediction.targetBallPath[0];
+          const nx = tb0.x - gx;
+          const nz = tb0.z - gz;
+          const nLen = Math.hypot(nx, nz);
+          if (nLen > 1e-5) {
+            const contactPin = new THREE.Mesh(
+              new THREE.SphereGeometry(0.0026, 16, 12),
+              new THREE.MeshBasicMaterial({
+                color: pal.obj,
+                transparent: true,
+                opacity: Math.min(1.0, opacity * 1.1),
+                depthTest: false,
+              })
+            );
+            contactPin.renderOrder = 12;
+            contactPin.position.set(
+              gx + (nx / nLen) * this.currentRadius,
+              prediction.ghostBallCenter.y,
+              gz + (nz / nLen) * this.currentRadius
+            );
+            this.guideGroup.add(contactPin);
+          }
+        }
+      } else {
+        // Classic 'ring' or 'crystal' modes preserved!
+        const ringMesh = new THREE.Mesh(
+          new THREE.RingGeometry(this.currentRadius * 0.87, this.currentRadius * 1.01, 40),
+          new THREE.MeshBasicMaterial({
+            color: pal.ghost,
+            transparent: true,
+            opacity: Math.min(0.95, opacity * 0.95),
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        ringMesh.rotation.x = -Math.PI / 2;
+        ringMesh.position.set(gx, guideY + 0.0003, gz);
+        this.guideGroup.add(ringMesh);
+
+        const centerDot = new THREE.Mesh(
+          new THREE.CircleGeometry(0.0034, 16),
+          new THREE.MeshBasicMaterial({
+            color: pal.obj,
+            transparent: true,
+            opacity: Math.min(1, opacity * 1.05),
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        centerDot.rotation.x = -Math.PI / 2;
+        centerDot.position.set(gx, guideY + 0.0005, gz);
+        this.guideGroup.add(centerDot);
+
+        if (ghostStyle === 'crystal') {
+          const crystalSphere = new THREE.Mesh(
+            new THREE.SphereGeometry(this.currentRadius * 0.99, 28, 20),
+            new THREE.MeshPhysicalMaterial({
+              color: pal.ghost,
+              roughness: 0.08,
+              clearcoat: 1.0,
+              transparent: true,
+              opacity: Math.min(0.42, opacity * 0.36),
+              depthWrite: false,
+            })
+          );
+          crystalSphere.position.set(gx, prediction.ghostBallCenter.y, gz);
+          this.guideGroup.add(crystalSphere);
+        }
       }
     }
 
@@ -438,11 +511,12 @@ export class BallRenderer {
         this.addStyledPolylineMeshes(
           this.guideGroup,
           obPts,
-          opts.aimLineStyle === 'dotted' ? 'dotted' : 'solid',
+          opts.aimLineStyle === 'dotted' ? 'dotted' : isOptical ? 'optical' : 'solid',
           pal.obj,
-          baseHalfW * 1.08,
-          Math.min(0.96, opacity * 1.05),
-          this.currentRadius
+          isOptical ? baseHalfW * 2.35 : baseHalfW * 1.08,
+          Math.min(0.98, opacity * 1.08),
+          this.currentRadius,
+          true
         );
       }
     }
@@ -453,8 +527,6 @@ export class BallRenderer {
       (opts.cuePathLengthM ?? 0.65) > 0.04 &&
       prediction.cueBallPath.length >= 2
     ) {
-      // If hitting an object ball, start the cyan cue-ball tangent line AT the ghost-ball impact point
-      // (unless side-spin squirt/swerve is active, in which case showing the curved pre-impact swerve is super informative!)
       let startIdx = 0;
       if (prediction.ghostBallCenter) {
         let bestD = Infinity;
@@ -479,11 +551,12 @@ export class BallRenderer {
         this.addStyledPolylineMeshes(
           this.guideGroup,
           cbPts,
-          'dashed',
+          isOptical ? 'optical' : 'dashed',
           pal.cue,
-          baseHalfW * 0.95,
-          opacity * 0.92,
-          this.currentRadius
+          isOptical ? baseHalfW * 2.15 : baseHalfW * 0.95,
+          opacity * 0.98,
+          this.currentRadius,
+          true
         );
       }
     }
@@ -499,6 +572,86 @@ export class BallRenderer {
     return false;
   }
 
+  private createFresnelGhostMaterial(colorHex: number, opacity: number): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(colorHex) },
+        uOpacity: { value: opacity },
+      },
+      vertexShader: `
+        varying vec3 vWorldNormal;
+        varying vec3 vViewDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vViewDir = normalize(cameraPosition - wp.xyz);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec3 vWorldNormal;
+        varying vec3 vViewDir;
+        void main() {
+          float ndv = abs(dot(normalize(vWorldNormal), normalize(vViewDir)));
+          float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.75);
+          float crispEdge = smoothstep(0.32, 0.06, ndv) * 0.55;
+          float alpha = clamp((0.045 + rim * 0.82 + crispEdge) * uOpacity, 0.0, 0.96);
+          vec3 col = mix(uColor, vec3(1.0), clamp(rim * 0.65 + crispEdge * 0.5, 0.0, 1.0));
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+  }
+
+  private createOpticalLineMaterial(
+    colorHex: number,
+    opacity: number,
+    fadeTail: boolean
+  ): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(colorHex) },
+        uOpacity: { value: opacity },
+        uFadeTail: { value: fadeTail ? 1.0 : 0.0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        uniform float uFadeTail;
+        varying vec2 vUv;
+        void main() {
+          float d = abs(vUv.y * 2.0 - 1.0);
+          float fw = fwidth(d);
+          float coreEdge = max(0.38, min(0.96, fw * 1.55));
+          float core = 1.0 - smoothstep(0.0, coreEdge, d);
+          float halo = exp(-d * d * 3.6) * (1.0 - smoothstep(0.7, 1.0, d)) * 0.56;
+          float crossAlpha = clamp(core * 0.92 + halo, 0.0, 1.0);
+          float headFade = smoothstep(0.0, 0.02, vUv.x);
+          float tailFade = mix(1.0, smoothstep(1.0, 0.48, vUv.x), uFadeTail);
+          float alpha = crossAlpha * headFade * tailFade * uOpacity;
+          if (alpha < 0.004) discard;
+          vec3 col = mix(uColor, vec3(1.0), core * 0.34);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+  }
+
   private addStyledPolylineMeshes(
     targetGroup: THREE.Group,
     pts: THREE.Vector3[],
@@ -506,8 +659,17 @@ export class BallRenderer {
     colorHex: number,
     halfWidth: number,
     opacity: number,
-    ballRadius: number
+    ballRadius: number,
+    fadeTail = false
   ): void {
+    if (style === 'optical') {
+      const optMat = this.createOpticalLineMaterial(colorHex, opacity, fadeTail);
+      const mesh = this.buildFlatRibbonMesh(pts, halfWidth, 0, optMat);
+      mesh.renderOrder = 8;
+      targetGroup.add(mesh);
+      return;
+    }
+
     const lineMat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
@@ -635,7 +797,14 @@ export class BallRenderer {
     mat: THREE.Material
   ): THREE.Mesh {
     const positions: number[] = [];
+    const uvs: number[] = [];
     const indices: number[] = [];
+
+    const cumDist: number[] = [0];
+    for (let i = 1; i < pts.length; i++) {
+      cumDist.push(cumDist[i - 1] + pts[i - 1].distanceTo(pts[i]));
+    }
+    const totalLen = Math.max(1e-5, cumDist[cumDist.length - 1]);
 
     for (let i = 0; i < pts.length; i++) {
       const prev = pts[Math.max(0, i - 1)];
@@ -648,12 +817,14 @@ export class BallRenderer {
       const nx = -tz;
       const nz = tx;
 
+      const u = cumDist[i] / totalLen;
       const cx = pts[i].x + nx * lateralOffset;
       const cz = pts[i].z + nz * lateralOffset;
       positions.push(
         cx - nx * halfWidth, pts[i].y, cz - nz * halfWidth,
         cx + nx * halfWidth, pts[i].y, cz + nz * halfWidth
       );
+      uvs.push(u, 0, u, 1);
     }
 
     for (let i = 0; i < pts.length - 1; i++) {
@@ -663,6 +834,7 @@ export class BallRenderer {
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geom.setIndex(indices);
     return new THREE.Mesh(geom, mat);
   }

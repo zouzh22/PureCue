@@ -8,7 +8,13 @@ export type DisciplineId =
   | 'carom3'
   | 'carom1';
 
-export type GameMode = 'vs_ai' | 'hotseat_2p' | 'practice' | 'drill';
+export type GameMode =
+  | 'solo_match'
+  | 'vs_ai'
+  | 'free_sandbox'
+  | 'hotseat_2p'
+  | 'practice'
+  | 'drill';
 
 export type AIDifficulty = 'novice' | 'amateur' | 'semipro' | 'master';
 
@@ -29,9 +35,15 @@ export type CueInlayStyle =
   | 'thunder_break_bands'
   | 'feather_jump_minimal';
 
-export type AimAidPresetId = 'off' | 'short_club' | 'standard_dual' | 'pro_master' | 'corridor_drill';
-export type AimLineStyle = 'solid' | 'dashed' | 'dotted' | 'corridor';
-export type GhostBallStyle = 'ring' | 'crystal' | 'off';
+export type AimAidPresetId =
+  | 'off'
+  | 'shooters_pro'
+  | 'short_club'
+  | 'standard_dual'
+  | 'pro_master'
+  | 'corridor_drill';
+export type AimLineStyle = 'optical' | 'solid' | 'dashed' | 'dotted' | 'corridor';
+export type GhostBallStyle = 'fresnel' | 'ring' | 'crystal' | 'off';
 export type AimLineColorPreset = 'classic_white' | 'cyan_ice' | 'emerald_neon' | 'amber_gold';
 
 export type ClothSpeedPreset = 'slow_humid' | 'club_standard' | 'tournament_fast' | 'heated_carom';
@@ -158,7 +170,15 @@ export interface BallVisualSpec {
   group: 'cue' | 'solids' | 'stripes' | 'eight' | 'red' | 'color' | 'pyramid' | 'carom';
 }
 
-export type BallMotionPhase = 'stationary' | 'sliding' | 'rolling' | 'spinning' | 'airborne' | 'falling_pocket' | 'potted';
+export type BallMotionPhase =
+  | 'stationary'
+  | 'sliding'
+  | 'rolling'
+  | 'spinning'
+  | 'airborne'
+  | 'falling_pocket'
+  | 'potted'
+  | 'off_table';
 
 export interface BallState {
   id: number;
@@ -170,6 +190,7 @@ export interface BallState {
   orientation: Quat;
   phase: BallMotionPhase;
   pottedPocketId: number | null;
+  offTableSince?: number;
   spec: BallVisualSpec;
 }
 
@@ -295,6 +316,9 @@ export type PhysicsEventType =
   | 'ball_cushion'
   | 'ball_jaw'
   | 'ball_slate_bounce'
+  | 'ball_floor_bounce'
+  | 'ball_wall_bounce'
+  | 'ball_off_table'
   | 'ball_potted';
 
 export interface PhysicsEvent {

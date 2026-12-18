@@ -100,15 +100,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
         window = NSWindow(
             contentRect: winRect,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "PureCue Simulator"
+        window.title = "PureCue"
         window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(calibratedRed: 0.03, green: 0.04, blue: 0.06, alpha: 1.0)
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
+        window.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.08, alpha: 1.0)
+        window.titlebarAppearsTransparent = false
+        window.titleVisibility = .visible
         window.collectionBehavior = [.fullScreenPrimary]
         window.minSize = NSSize(width: 980, height: 640)
         window.acceptsMouseMovedEvents = true
@@ -168,6 +168,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         setMouseCapture(false)
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        setMouseCapture(false)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         flushTimer?.invalidate()
         flushTimer = nil
@@ -180,10 +184,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         guard capture != mouseCaptured else { return }
         mouseCaptured = capture
         if capture {
-            let frame = window.frame
+            let contentInWin = webView.convert(webView.bounds, to: nil)
+            let contentOnScreen = window.convertToScreen(contentInWin)
             if let screen = window.screen ?? NSScreen.main {
-                let cgY = screen.frame.height - frame.midY
-                CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: cgY))
+                let cgY = screen.frame.height - contentOnScreen.midY
+                CGWarpMouseCursorPosition(CGPoint(x: contentOnScreen.midX, y: cgY))
             }
             CGAssociateMouseAndMouseCursorPosition(0)
             if !cursorHidden {
@@ -237,14 +242,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     private func installRawMouseMonitor() {
-        NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .keyDown]) { [weak self] event in
+        NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .keyDown]) { [weak self] event in
             guard let self = self else { return event }
             if self.mouseCaptured && event.type == .keyDown && (event.keyCode == 53 || event.keyCode == 40) {
                 // Escape (53) or K (40, Cue Armory) while playing immediately releases cursor lock
                 self.setMouseCapture(false)
                 return event
             }
-            if self.mouseCaptured && (event.type == .mouseMoved || event.type == .leftMouseDragged || event.type == .rightMouseDragged) {
+            if self.mouseCaptured && (event.type == .mouseMoved || event.type == .leftMouseDragged || event.type == .rightMouseDragged || event.type == .otherMouseDragged) {
                 self.pendingDx += event.deltaX
                 self.pendingDy += event.deltaY
             }

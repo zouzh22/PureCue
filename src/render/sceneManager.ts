@@ -7,10 +7,7 @@ import {
   SMAAEffect,
   ToneMappingEffect,
   ToneMappingMode,
-  VignetteEffect,
 } from 'postprocessing';
-// @ts-expect-error n8ao untyped ESM module
-import { N8AOPostPass } from 'n8ao';
 import {
   ClothColorPreset,
   DisciplineId,
@@ -51,8 +48,6 @@ export class SceneManager {
   private canopyFillLight2: THREE.PointLight;
   private ambientHemi: THREE.HemisphereLight;
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private n8aoPass: any = null;
   private usePostProcessing = true;
   public currentQuality: QualityPresetId = 'balanced_high';
 
@@ -116,9 +111,10 @@ export class SceneManager {
     this.scene.add(this.ballRenderer.group);
     this.scene.add(this.cueRenderer.root);
 
-    // Build HalfFloat HDR Post-Processing Pipeline
+    // Build HalfFloat HDR Post-Processing Pipeline (Zero SSAO / Zero Vignette peripheral fog!)
     this.composer = new EffectComposer(this.renderer, {
       frameBufferType: THREE.HalfFloatType,
+      multisampling: isQaCapture ? 0 : 4,
     });
     this.setupPostProcessingPasses();
 
@@ -133,26 +129,11 @@ export class SceneManager {
     const renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(renderPass);
 
-    try {
-      this.n8aoPass = new N8AOPostPass(
-        this.scene,
-        this.camera,
-        window.innerWidth,
-        window.innerHeight
-      );
-      this.n8aoPass.configuration.aoRadius = 0.22;
-      this.n8aoPass.configuration.distanceFalloff = 1.0;
-      this.n8aoPass.configuration.intensity = 2.15;
-      this.n8aoPass.setQualityMode('Medium');
-      this.composer.addPass(this.n8aoPass);
-    } catch {
-      this.n8aoPass = null;
-    }
-
+    // Subtle pinpoint specular bloom ONLY on >1.85 HDR highlights (zero milky/foggy haze!)
     const bloom = new BloomEffect({
-      intensity: 0.2,
-      luminanceThreshold: 1.32,
-      luminanceSmoothing: 0.16,
+      intensity: 0.08,
+      luminanceThreshold: 1.85,
+      luminanceSmoothing: 0.12,
       mipmapBlur: true,
     });
 
@@ -160,14 +141,9 @@ export class SceneManager {
       mode: ToneMappingMode.ACES_FILMIC,
     });
 
-    const vignette = new VignetteEffect({
-      offset: 0.34,
-      darkness: 0.42,
-    });
-
     const smaa = new SMAAEffect();
 
-    const effectPass = new EffectPass(this.camera, smaa, bloom, vignette, toneMapping);
+    const effectPass = new EffectPass(this.camera, smaa, bloom, toneMapping);
     this.composer.addPass(effectPass);
   }
 
@@ -238,13 +214,11 @@ export class SceneManager {
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.setPixelRatio(Math.min(dpr, 1.65));
       this.canopyKeyLight.shadow.mapSize.set(2048, 2048);
-      if (this.n8aoPass) this.n8aoPass.setQualityMode('Medium');
     } else {
       this.usePostProcessing = true;
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.setPixelRatio(Math.min(dpr, 2.0));
       this.canopyKeyLight.shadow.mapSize.set(4096, 4096);
-      if (this.n8aoPass) this.n8aoPass.setQualityMode('High');
     }
 
     if (this.canopyKeyLight.shadow.map) {
@@ -267,9 +241,6 @@ export class SceneManager {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
-    if (this.n8aoPass && typeof this.n8aoPass.setSize === 'function') {
-      this.n8aoPass.setSize(w, h);
-    }
   }
 
   public render(): void {

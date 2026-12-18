@@ -23,6 +23,8 @@ export interface ControllerCallbacks {
     telemetry: StrokeTelemetry
   ) => void;
   onChalkCue: () => void;
+  onResetViewBanner?: () => void;
+  onBlockedBallMoveHint?: () => void;
   onRetryLastShot: () => void;
   onCycleCueBall: () => void;
   onToggleReplay: () => void;
@@ -58,8 +60,13 @@ export class ErgonomicCameraController {
   private cinemaAngleRad = -0.58;
 
   public aimAzimuthRad = 0; // Unclamped (-inf, +inf) 360° rotation!
-  public orbitPitchDeg = 8.5; // Continuous spherical orbit elevation [3.2° .. 76.0°] around cue ball!
-  private smoothedOrbitPitchDeg = 8.5;
+  /** Pre-shot vertical orbit offset relative to standard chin-on-cue shooting pitch `computeStandardShootingPitchDeg()` */
+  public aimPitchDeltaDeg = 0;
+  /** Subtle head micro-look offsets while holding LMB or RMB (cue stick stays 100% locked!) */
+  public headMicroYawRad = 0;
+  public headMicroPitchDeg = 0;
+  private smoothedOrbitPitchDeg = 7.4;
+  private smoothedMicroYawRad = 0;
 
   public userElevationDeg = 0;
   public effectiveElevationDeg = 0;
@@ -77,7 +84,7 @@ export class ErgonomicCameraController {
   public isFreeViewing = false;
   public isMovingBallKey = false;
   public isHoldingHelp = false;
-  public isZoomDragging = false;
+  public isHeadMicroLooking = false;
   public isPointerLocked = false;
 
   public lastSpinEditTime = -9999;
@@ -134,16 +141,70 @@ export class ErgonomicCameraController {
     this.callbacks.onAimOrSpinChanged();
   }
 
+  /**
+   * Computes the standard chin-on-cue shooting sightline elevation angle (degrees),
+   * staying strictly above the cue shaft at any forced (rear-snooker / rail) or manual (`B`) elevation!
+   */
+  public computeStandardShootingPitchDeg(): number {
+    const chinM = this.ergonomics.chinHeightCm * 0.01;
+    const baseStanceDist = 0.32 + this.bridgeDistanceM + chinM * 0.7;
+    const chinAboveShaftDeg = (Math.atan2(chinM, baseStanceDist) * 180) / Math.PI;
+    return Math.min(78.0, this.effectiveElevationDeg + chinAboveShaftDeg);
+  }
+
+  /**
+   * Minimum allowed aiming pitch:
+   * - When cue is flat (<= 1.5°), allows dipping down to 1.8° (slightly below shaft height for table-level line sighting);
+   * - When cue is forced up by rear snooker / rail or raised via `B`, rises smoothly with the cue shaft (`effectiveElevationDeg + 3.6°`)
+   *   so the camera NEVER drops underneath an elevated cue stick!
+   */
+  public computeMinAllowedPitchDeg(): number {
+    if (this.effectiveElevationDeg <= 1.2) {
+      return 1.8;
+    }
+    const blend = Math.min(1, (this.effectiveElevationDeg - 1.2) / 3.5);
+    const elevatedFloor = Math.min(77.0, this.effectiveElevationDeg + 3.6);
+    return 1.8 * (1 - blend) + elevatedFloor * blend;
+  }
+
+  public get orbitPitchDeg(): number {
+    const std = this.computeStandardShootingPitchDeg();
+    const minP = this.computeMinAllowedPitchDeg();
+    return Math.max(minP, Math.min(78.5, std + this.aimPitchDeltaDeg + this.headMicroPitchDeg));
+  }
+
+  public set orbitPitchDeg(targetDeg: number) {
+    const std = this.computeStandardShootingPitchDeg();
+    const minP = this.computeMinAllowedPitchDeg();
+    const clamped = Math.max(minP, Math.min(78.5, targetDeg));
+    this.aimPitchDeltaDeg = clamped - std - this.headMicroPitchDeg;
+  }
+
   public resetSpinAndElevation(): void {
     this.tipOffsetX = 0;
     this.tipOffsetY = 0;
     this.userElevationDeg = 0;
     this.bridgeDistanceM = 0.24;
+    this.aimPitchDeltaDeg = 0;
+    this.headMicroYawRad = 0;
+    this.headMicroPitchDeg = 0;
     this.callbacks.onAimOrSpinChanged();
+  }
+
+  public resetCameraToStandardStance(): void {
+    if (this.posture !== 'stance') {
+      this.setPosture('stance');
+    }
+    this.aimPitchDeltaDeg = 0;
+    this.headMicroYawRad = 0;
+    this.headMicroPitchDeg = 0;
+    this.zoomFovOffsetDeg = 0;
+    this.callbacks.onResetViewBanner?.();
   }
 
   public snapOrbitNow(): void {
     this.smoothedOrbitPitchDeg = this.orbitPitchDeg;
+    this.smoothedMicroYawRad = this.headMicroYawRad;
   }
 
   public requestTablePointerLock(): void {
@@ -228,14 +289,15 @@ export class ErgonomicCameraController {
         this.freeWalkPitch = -0.26;
       }
     } else if (p === 'standing_line') {
-      this.orbitPitchDeg = 28.0;
+      this.orbitPitchDeg = Math.max(28.0, this.computeStandardShootingPitchDeg() + 18.0);
     } else if (p === 'stance') {
-      if (this.posture === 'standing_line' || this.orbitPitchDeg > 22) {
-        this.orbitPitchDeg = 8.5;
-      }
+      this.aimPitchDeltaDeg = 0;
       if (this.posture === 'free_walk') {
         const cb = this.liveBallsRef.find(
-          (b) => b.id === this.liveActiveCueBallId && b.phase !== 'potted'
+          (b) =>
+            b.id === this.liveActiveCueBallId &&
+            b.phase !== 'potted' &&
+            b.phase !== 'off_table'
         );
         if (cb) {
           const toCbX = cb.pos.x - this.freeWalkPos.x;
@@ -310,8 +372,15 @@ export class ErgonomicCameraController {
         (b) =>
           b.id === activeCueBallId &&
           b.phase !== 'potted' &&
+          b.phase !== 'off_table' &&
           b.phase !== 'falling_pocket'
-      ) ?? balls.find((b) => b.phase !== 'potted' && b.phase !== 'falling_pocket');
+      ) ??
+      balls.find(
+        (b) =>
+          b.phase !== 'potted' &&
+          b.phase !== 'off_table' &&
+          b.phase !== 'falling_pocket'
+      );
 
     const minGuardDeg = cueBall
       ? this.computeMinimumClearanceElevation(cueBall, balls, table, this.aimAzimuthRad)
@@ -377,9 +446,19 @@ export class ErgonomicCameraController {
 
     if (!cueBall) return;
 
-    // Smoothly track user's spherical orbit pitch around the cue ball [3.2° .. 76.0°]
+    // When holding 'S' (stroking), smoothly glide pre-shot vertical orbit delta back to 0
+    // so even if the player crouched below the shaft (1.8°~4°) or surveyed from high up,
+    // the camera settles silkily right onto the standard chin-on-cue shooting sightline
+    // (while preserving any intentional LMB/RMB headMicroPitchDeg / headMicroYawRad!).
+    if (this.isStrokingMode || this.animStrokeActive) {
+      this.aimPitchDeltaDeg += (0 - this.aimPitchDeltaDeg) * Math.min(1, dt * 15);
+    }
+
+    const targetPitchDeg = this.orbitPitchDeg;
     this.smoothedOrbitPitchDeg +=
-      (this.orbitPitchDeg - this.smoothedOrbitPitchDeg) * Math.min(1, dt * 24);
+      (targetPitchDeg - this.smoothedOrbitPitchDeg) * Math.min(1, dt * 20);
+    this.smoothedMicroYawRad +=
+      (this.headMicroYawRad - this.smoothedMicroYawRad) * Math.min(1, dt * 20);
 
     const az = this.aimAzimuthRad;
     const fx = Math.cos(az);
@@ -390,44 +469,43 @@ export class ErgonomicCameraController {
     const chinM = this.ergonomics.chinHeightCm * 0.01;
     const eyeOffsetM = this.ergonomics.dominantEyeOffsetMm * 0.001;
 
-    // Combine user camera orbit pitch with cue-butt elevation clearance when jacked up > 6 deg
     const cueElevRad = (this.effectiveElevationDeg * Math.PI) / 180;
     const cueElevSin = Math.sin(cueElevRad);
-    const minPitchForCueDeg = this.effectiveElevationDeg * 0.58 + 3.2;
-    const effPitchDeg = Math.max(this.smoothedOrbitPitchDeg, minPitchForCueDeg);
+    const effPitchDeg = this.smoothedOrbitPitchDeg;
     const phiRad = (effPitchDeg * Math.PI) / 180;
 
     // Normalized orbit height parameter t in [0, 1]
     const tOrbit = Math.max(0, Math.min(1, (effPitchDeg - 3.2) / (76.0 - 3.2)));
 
-    // Spherical radius D(phi) centered on cueBall.pos:
-    // Tight 0.58~0.68m behind bridge at low aiming angle -> expands smoothly to 1.68m high bird's-eye survey
     const baseStanceDist = 0.32 + this.bridgeDistanceM + chinM * 0.7;
     const sphereRadius = baseStanceDist + 1.04 * Math.pow(tOrbit, 0.85);
 
     const horizBack = Math.cos(phiRad) * sphereRadius;
-    const vertOffset = Math.sin(phiRad) * sphereRadius + chinM * 0.32 * (1 - tOrbit);
+    const vertOffset = Math.sin(phiRad) * sphereRadius + chinM * 0.18 * (1 - tOrbit);
 
     const elevSideClearM =
       this.effectiveElevationDeg > 6
-        ? -Math.sin(((this.effectiveElevationDeg - 6) * Math.PI) / 180) * 0.1 * (1 - tOrbit * 0.6)
+        ? -Math.sin(((this.effectiveElevationDeg - 6) * Math.PI) / 180) * 0.055 * (1 - tOrbit * 0.6)
         : 0;
-    const latOffset = (eyeOffsetM + elevSideClearM) * (1 - tOrbit * 0.7);
+    const microHeadLeanM = Math.sin(this.smoothedMicroYawRad) * 0.13;
+    const latOffset = (eyeOffsetM + elevSideClearM) * (1 - tOrbit * 0.7) + microHeadLeanM;
 
     const camX = cueBall.pos.x - fx * horizBack + rx * latOffset;
     const camZ = cueBall.pos.z - fz * horizBack + rz * latOffset;
-    const camY = Math.max(cueBall.pos.y + 0.022, cueBall.pos.y + vertOffset);
+    const camY = Math.max(cueBall.pos.y + 0.016, cueBall.pos.y + vertOffset);
     this.camera.position.set(camX, camY, camZ);
 
-    // Spherical Pivot Gaze Target:
-    // Anchored near the Cue Ball so rotating Left/Right/Up/Down truly pivots AROUND the Cue Ball!
-    // At low aiming angles (tOrbit -> 0), shifts slightly ahead along the shot line (0.24m) for comfortable down-table sight;
-    // as you orbit upward (tOrbit -> 1), locks straight onto cueBall.pos!
-    const forwardLeadM = 0.24 * Math.pow(1 - tOrbit, 1.5) * (1 - cueElevSin * 0.5);
+    // Spherical Pivot Gaze Target (supports subtle LMB/RMB head micro-yaw without rotating cue stick!)
+    const gazeAz = az + this.smoothedMicroYawRad * 0.65;
+    const gfx = Math.cos(gazeAz);
+    const gfz = Math.sin(gazeAz);
+    const forwardLeadM =
+      (0.24 * Math.pow(1 - tOrbit, 1.5) * (1 - cueElevSin * 0.5)) +
+      Math.abs(this.smoothedMicroYawRad) * 0.35;
     this.camera.lookAt(
-      cueBall.pos.x + fx * forwardLeadM + rx * latOffset * 0.2,
+      cueBall.pos.x + gfx * forwardLeadM + rx * latOffset * 0.22,
       cueBall.pos.y * 1.05,
-      cueBall.pos.z + fz * forwardLeadM + rz * latOffset * 0.2
+      cueBall.pos.z + gfz * forwardLeadM + rz * latOffset * 0.22
     );
 
     const baseFov =
@@ -456,14 +534,19 @@ export class ErgonomicCameraController {
       this.camera.position.y += (0.56 - this.camera.position.y) * Math.min(1, dt * 2.2);
     }
 
-    const cb = balls.find((b) => b.id === activeCueBallId && b.phase !== 'potted');
+    const cb = balls.find(
+      (b) => b.id === activeCueBallId && b.phase !== 'potted' && b.phase !== 'off_table'
+    );
     if (cb) {
-      const focusX = cb.pos.x * 0.55;
-      const focusZ = cb.pos.z * 0.55;
+      const maxFx = this.liveTableRef ? this.liveTableRef.playLength * 0.45 : 1.3;
+      const maxFz = this.liveTableRef ? this.liveTableRef.playWidth * 0.45 : 0.7;
+      const focusX = Math.max(-maxFx, Math.min(maxFx, cb.pos.x * 0.55));
+      const focusZ = Math.max(-maxFz, Math.min(maxFz, cb.pos.z * 0.55));
+      const focusY = cb.offTableSince !== undefined ? 0.0 : cb.radius;
       const curDir = new THREE.Vector3();
       this.camera.getWorldDirection(curDir);
       const curTarget = this.camera.position.clone().addScaledVector(curDir, 1.8);
-      const desiredTarget = new THREE.Vector3(focusX, cb.radius, focusZ);
+      const desiredTarget = new THREE.Vector3(focusX, focusY, focusZ);
       curTarget.lerp(desiredTarget, Math.min(1, dt * 3.0));
       this.camera.lookAt(curTarget);
     }
@@ -546,8 +629,12 @@ export class ErgonomicCameraController {
           this.setPosture('free_walk');
         }
       } else if (e.code === 'KeyM' && !e.repeat) {
-        this.isMovingBallKey = true;
-        this.activeMoveBallId = null;
+        if (!this.liveBallInHandZone && !this.sandboxDragEnabled) {
+          this.callbacks.onBlockedBallMoveHint?.();
+        } else {
+          this.isMovingBallKey = true;
+          this.activeMoveBallId = null;
+        }
       } else if (e.code === 'KeyH') {
         this.isHoldingHelp = true;
       } else if ((e.code === 'KeyO' || e.code === 'KeyT') && !e.repeat) {
@@ -556,14 +643,16 @@ export class ErgonomicCameraController {
         e.preventDefault();
         if (this.posture === 'free_walk' || this.posture === 'overhead_2d') {
           this.setPosture('stance');
-        } else if (this.orbitPitchDeg < 18) {
-          this.orbitPitchDeg = 30.0;
+        } else if (this.aimPitchDeltaDeg < 10) {
+          this.aimPitchDeltaDeg = 22.0;
         } else {
-          this.orbitPitchDeg = 8.5;
+          this.aimPitchDeltaDeg = 0;
         }
       } else if (e.code === 'KeyZ' && !e.repeat) {
         this.zoomFovOffsetDeg = this.zoomFovOffsetDeg < -8 ? 0 : -20;
       } else if (e.code === 'KeyC' && !e.repeat) {
+        this.resetCameraToStandardStance();
+      } else if (e.code === 'KeyX' && !e.repeat) {
         this.callbacks.onChalkCue();
       } else if (e.code === 'KeyR' && !e.repeat) {
         this.callbacks.onRetryLastShot();
@@ -612,7 +701,7 @@ export class ErgonomicCameraController {
       this.isFreeViewing = false;
       this.isMovingBallKey = false;
       this.isHoldingHelp = false;
-      this.isZoomDragging = false;
+      this.isHeadMicroLooking = false;
       this.hasLastClientPos = false;
     });
 
@@ -628,19 +717,25 @@ export class ErgonomicCameraController {
         this.requestTablePointerLock();
       }
 
-      if (e.button === 0) {
-        this.isZoomDragging = true;
-      } else if (e.button === 2) {
-        this.isFreeViewing = true;
-        if (this.posture !== 'free_walk') {
-          this.setPosture('free_walk');
+      if (e.button === 1) {
+        e.preventDefault();
+        this.resetCameraToStandardStance();
+      } else if (e.button === 0 || e.button === 2) {
+        if (this.posture === 'free_walk') {
+          this.isFreeViewing = true;
+        } else {
+          this.isHeadMicroLooking = true;
         }
       }
     });
 
     window.addEventListener('mouseup', (e) => {
-      if (e.button === 0) this.isZoomDragging = false;
-      if (e.button === 2) this.isFreeViewing = false;
+      if (e.button === 0 || e.button === 2) {
+        this.isHeadMicroLooking = false;
+        if (!this.keysDown.has('KeyV')) {
+          this.isFreeViewing = false;
+        }
+      }
     });
 
     window.addEventListener('mousemove', (e) => {
@@ -730,57 +825,70 @@ export class ErgonomicCameraController {
   }
 
   /**
-   * Realistic Progressive Billiard Cue Delivery Kinematics:
-   * - Physical travel scale `0.00095 m/px` gives realistic backswing feel (~100px = 9.5cm, ~320px = 30cm).
-   * - Exact zero-crossing interpolation at `pull = 0` eliminates single-frame overshoot spikes.
-   * - Backswing length naturally bounds peak cue speed (a 5cm short tap cannot accidentally fire a 10m/s break!).
-   * - Progressive Gamma (~1.35) places ordinary relaxed strokes cleanly in `1.4 ~ 2.6 m/s` positional range.
+   * True 1:1 Linear Billiard Cue Impact Kinematics (`v_cue = v_stick_at_impact`):
+   * - Physical travel scale `0.00105 m/px` (~95px = 10cm backswing, ~285px = 30cm full backswing).
+   * - Exact zero-crossing interpolation at `pull = 0` + contiguous forward-stroke terminal window (`<= 30ms`)
+   *   captures instantaneous forward hand velocity right at cue-ball contact (excluding turnaround pauses!).
+   * - Default `strokePowerCurveGamma = 1.0` delivers strictly linear proportionality (`R² = 1.000`) with zero artificial backswing cap.
    */
   public feedManualStrokeDelta(dyPx: number, dxPx = 0): void {
     if (!this.isStrokingMode || this.animStrokeActive) return;
 
     const dirSign = this.ergonomics.invertPullDirection ? -1 : 1;
     const strokeGain = this.ergonomics.strokeSpeedSensitivity;
-    const deltaPull = dyPx * 0.00095 * dirSign * strokeGain;
+    const deltaPull = dyPx * 0.00105 * dirSign * strokeGain;
     const prevPull = this.pullBackMeters;
     const nextPull = this.pullBackMeters + deltaPull;
     const now = performance.now();
 
     this.lateralAccumPx = this.lateralAccumPx * 0.85 + dxPx;
-    this.strokeHistory.push({ t: now, pullM: Math.max(0, nextPull), latPx: this.lateralAccumPx });
-    if (this.strokeHistory.length > 28) this.strokeHistory.shift();
+    this.strokeHistory.push({ t: now, pullM: nextPull, latPx: this.lateralAccumPx });
+    if (this.strokeHistory.length > 32) this.strokeHistory.shift();
 
     if (nextPull > this.maxPullDuringStrokeM) {
-      this.maxPullDuringStrokeM = Math.min(0.36, nextPull);
+      this.maxPullDuringStrokeM = Math.min(0.4, nextPull);
     }
 
-    if (prevPull > 0.003 && nextPull <= 0 && this.maxPullDuringStrokeM > 0.014) {
-      // Exact linear zero-crossing time interpolation within final step
+    if (deltaPull < 0 && prevPull > 0 && nextPull <= 0.0001 && this.maxPullDuringStrokeM >= 0.008) {
+      const prevIdx = Math.max(0, this.strokeHistory.length - 2);
       const prevSample =
         this.strokeHistory.length >= 2
-          ? this.strokeHistory[this.strokeHistory.length - 2]
-          : { t: now - 12, pullM: prevPull };
-      const stepSpan = Math.max(1e-5, prevPull - nextPull);
-      const zeroFrac = Math.max(0.1, Math.min(1.0, prevPull / stepSpan));
-      const tImpact = prevSample.t + (now - prevSample.t) * zeroFrac;
+          ? this.strokeHistory[prevIdx]
+          : { t: now - 8.33, pullM: prevPull };
+      // If user paused motionless at the top of backswing (>18ms without mouse movement events),
+      // the active forward tick itself only spanned one ~8.33-10ms input frame, NOT the idle pause!
+      const rawLastStepMs = Math.max(1.0, now - prevSample.t);
+      const stepDtMs = rawLastStepMs > 18.0 ? 9.0 : rawLastStepMs;
+      const effPrevT = now - stepDtMs;
+      const stepSpan = Math.max(1e-6, prevPull - nextPull);
+      const zeroFrac = Math.max(0.0, Math.min(1.0, prevPull / stepSpan));
+      const tImpact = effPrevT + stepDtMs * zeroFrac;
 
-      // Look back over a smooth 55ms forward delivery window
-      let anchor = this.strokeHistory[0];
-      for (let i = this.strokeHistory.length - 2; i >= 0; i--) {
-        if (tImpact - this.strokeHistory[i].t <= 60 && this.strokeHistory[i].pullM > 0.005) {
-          anchor = this.strokeHistory[i];
-        }
+      // Accumulate strictly forward-moving segments right before impact (<= 28ms active delivery window),
+      // stripping out any stationary pause (>18ms) at the top of the backswing!
+      let accPullM = prevPull;
+      let accDtMs = tImpact - effPrevT;
+      for (let i = prevIdx - 1; i >= 0; i--) {
+        const cur = this.strokeHistory[i];
+        const nxt = this.strokeHistory[i + 1];
+        if (cur.pullM <= nxt.pullM) break; // Turnaround peak
+        const rawGapMs = Math.max(1.0, nxt.t - cur.t);
+        const activeSegMs = rawGapMs > 18.0 ? stepDtMs : rawGapMs;
+        if (accDtMs + activeSegMs > 30.0 && accDtMs >= 6.0) break;
+        accPullM = cur.pullM;
+        accDtMs += activeSegMs;
+        if (rawGapMs > 18.0 || accDtMs >= 20.0) break;
       }
 
-      const dtSec = Math.max(0.014, (tImpact - anchor.t) * 0.001);
-      const rawVel = Math.max(0.1, anchor.pullM / dtSec); // true meters/sec up to pull=0
+      const dtSec = Math.max(0.003, accDtMs * 0.001);
+      const rawImpactSpeedMs = Math.max(0.12, accPullM / dtSec);
 
-      const normalized = Math.min(1.25, rawVel / 6.5);
-      const gamma = Math.max(0.8, this.ergonomics.strokePowerCurveGamma);
-      const backswingCapMs = 0.55 + 22.5 * Math.pow(this.maxPullDuringStrokeM, 0.95);
-
-      let cueSpeedMs = Math.min(backswingCapMs, 7.4 * Math.pow(normalized, gamma));
-      cueSpeedMs = Math.max(0.22, Math.min(8.6, cueSpeedMs));
+      const gamma = Math.max(0.7, this.ergonomics.strokePowerCurveGamma);
+      let cueSpeedMs =
+        Math.abs(gamma - 1.0) < 0.015
+          ? rawImpactSpeedMs
+          : 2.5 * Math.pow(rawImpactSpeedMs / 2.5, gamma);
+      cueSpeedMs = Math.max(0.15, Math.min(11.5, cueSpeedMs));
 
       if (this.lockedSpeedCapMs > 0) {
         cueSpeedMs = this.lockedSpeedCapMs;
@@ -808,7 +916,7 @@ export class ErgonomicCameraController {
       return;
     }
 
-    this.pullBackMeters = Math.max(0, Math.min(0.36, nextPull));
+    this.pullBackMeters = Math.max(0, Math.min(0.4, nextPull));
   }
 
   public handleMouseDelta(dx: number, dy: number): void {
@@ -858,20 +966,17 @@ export class ErgonomicCameraController {
       return;
     }
 
-    // 5. Hold Left-Click + Mouse Y -> Smooth Deep Macro Optical Zoom (+ fine aim on Mouse X)
-    if (this.isZoomDragging) {
-      this.zoomFovOffsetDeg = Math.max(
-        -25,
-        Math.min(14, this.zoomFovOffsetDeg + dy * 0.085 * this.ergonomics.zoomSensitivity)
+    // 5. Hold Left/Right Mouse Button -> Head Micro-Look (slightly lift chin or lean/glance left/right while cue stays 100% locked!)
+    if (this.isHeadMicroLooking && this.posture !== 'free_walk') {
+      const yDir = this.ergonomics.invertAimY ? -1 : 1;
+      this.headMicroYawRad = Math.max(
+        -0.42,
+        Math.min(0.42, this.headMicroYawRad + dx * 0.0018 * this.ergonomics.aimYawSensitivity * fineMult)
       );
-      if (this.posture === 'free_walk') {
-        this.freeWalkYaw += dx * 0.002 * this.ergonomics.aimYawSensitivity * fineMult;
-      } else {
-        const zoomScale = Math.max(0.28, (this.camera.fov || 41) / 41);
-        this.aimAzimuthRad +=
-          dx * 0.0018 * this.ergonomics.aimYawSensitivity * fineMult * zoomScale;
-        this.callbacks.onAimOrSpinChanged();
-      }
+      this.headMicroPitchDeg = Math.max(
+        -3.5,
+        Math.min(28.0, this.headMicroPitchDeg + yDir * dy * 0.095 * this.ergonomics.aimPitchSensitivity * fineMult)
+      );
       return;
     }
 
@@ -917,14 +1022,10 @@ export class ErgonomicCameraController {
 
     if (!this.ergonomics.lockPitchInStance) {
       const yDir = this.ergonomics.invertAimY ? -1 : 1;
-      this.orbitPitchDeg = Math.max(
-        3.2,
-        Math.min(
-          76.0,
-          this.orbitPitchDeg +
-            yDir * dy * 0.115 * this.ergonomics.aimPitchSensitivity * fineMult * zoomDamping
-        )
-      );
+      const nextPitch =
+        this.orbitPitchDeg +
+        yDir * dy * 0.115 * this.ergonomics.aimPitchSensitivity * fineMult * zoomDamping;
+      this.orbitPitchDeg = nextPitch;
     }
 
     this.callbacks.onAimOrSpinChanged();
@@ -948,7 +1049,7 @@ export class ErgonomicCameraController {
         let bestId = this.liveActiveCueBallId;
         let bestPerp = Infinity;
         for (const b of balls) {
-          if (b.phase === 'potted') continue;
+          if (b.phase === 'potted' || b.phase === 'off_table') continue;
           const vx = b.pos.x - camPos.x;
           const vy = b.pos.y - camPos.y;
           const vz = b.pos.z - camPos.z;
@@ -967,7 +1068,9 @@ export class ErgonomicCameraController {
       }
     }
 
-    const targetBall = balls.find((b) => b.id === this.activeMoveBallId && b.phase !== 'potted');
+    const targetBall = balls.find(
+      (b) => b.id === this.activeMoveBallId && b.phase !== 'potted' && b.phase !== 'off_table'
+    );
     if (!targetBall) return;
 
     const { rx, rz, fx, fz } = this.getCameraHorizontalBasis();
@@ -1010,6 +1113,25 @@ export class ErgonomicCameraController {
         z = z * s;
       }
     }
+
+    if (table.hasPockets) {
+      for (const p of table.pockets) {
+        const dx = x - p.fallCenterX;
+        const dz = z - p.fallCenterZ;
+        const d = Math.hypot(dx, dz);
+        const minPocketDist = p.fallRadius + R * 0.32;
+        if (d < minPocketDist) {
+          if (d > 1e-5) {
+            x = p.fallCenterX + (dx / d) * minPocketDist;
+            z = p.fallCenterZ + (dz / d) * minPocketDist;
+          } else {
+            x = p.fallCenterX - Math.sign(p.fallCenterX || 1) * minPocketDist;
+          }
+          x = Math.max(-hx, Math.min(hx, x));
+          z = Math.max(-hz, Math.min(hz, z));
+        }
+      }
+    }
     return { x, z };
   }
 
@@ -1027,7 +1149,7 @@ export class ErgonomicCameraController {
     const minSep = table.ballDiameter + 0.0012;
     for (let iter = 0; iter < 2; iter++) {
       for (const other of balls) {
-        if (other.id === ball.id || other.phase === 'potted') continue;
+        if (other.id === ball.id || other.phase === 'potted' || other.phase === 'off_table') continue;
         const dx = x - other.pos.x;
         const dz = z - other.pos.z;
         const d = Math.hypot(dx, dz);
@@ -1061,10 +1183,16 @@ export class ErgonomicCameraController {
     const backX = -Math.cos(azimuthRad);
     const backZ = -Math.sin(azimuthRad);
     const R = cueBall.radius;
+    const tipY = R + Math.min(0, this.tipOffsetY) * 0.75 * R;
+    const shaftRadiusAt = (d: number) => 0.0056 + Math.min(1.2, d) * 0.0065;
     let minDeg = 0;
 
+    // 1. Exact 3D Cushion Nose + 13.5cm Hardwood Rail Deck Clearance
     const hx = table.playLength * 0.5;
     const hz = table.playWidth * 0.5;
+    const noseY = table.cushionNoseHeightRatio * (2 * R);
+    const railTopY = noseY + 0.0115;
+
     let tRail = Infinity;
     if (Math.abs(backX) > 1e-4) {
       const tx = ((backX > 0 ? hx : -hx) - cueBall.pos.x) / backX;
@@ -1074,26 +1202,41 @@ export class ErgonomicCameraController {
       const tz = ((backZ > 0 ? hz : -hz) - cueBall.pos.z) / backZ;
       if (tz > 0) tRail = Math.min(tz, tRail);
     }
-    if (tRail < 0.35) {
-      const clearH = R * 0.58;
-      const deg = (Math.atan2(clearH, Math.max(0.025, tRail)) * 180) / Math.PI;
-      minDeg = Math.max(minDeg, deg);
-    }
-
-    for (const b of balls) {
-      if (b.id === cueBall.id || b.phase === 'potted') continue;
-      const dx = b.pos.x - cueBall.pos.x;
-      const dz = b.pos.z - cueBall.pos.z;
-      const alongBack = dx * backX + dz * backZ;
-      if (alongBack <= 0 || alongBack > 0.42) continue;
-      const perp = Math.abs(dx * -backZ + dz * backX);
-      if (perp < R * 1.35) {
-        const deg = (Math.atan2(R * 1.18, Math.max(0.022, alongBack - R * 0.4)) * 180) / Math.PI;
-        minDeg = Math.max(minDeg, deg);
+    if (tRail < 0.62) {
+      const checkPoints: Array<[number, number]> = [
+        [tRail, noseY],
+        [tRail + 0.016, railTopY],
+        [Math.min(0.68, tRail + 0.132), railTopY],
+      ];
+      for (const [distBack, surfY] of checkPoints) {
+        const reqH = surfY + shaftRadiusAt(distBack) + 0.0022 - tipY;
+        if (reqH > 0) {
+          const deg = (Math.atan2(reqH, Math.max(0.024, distBack - R * 0.45)) * 180) / Math.PI;
+          minDeg = Math.max(minDeg, deg);
+        }
       }
     }
 
-    return Math.min(72, minDeg);
+    // 2. Exact 3D Obstacle Ball Sphere-Cylinder Clearance (Rear Snooker Jack-Up!)
+    for (const b of balls) {
+      if (b.id === cueBall.id || b.phase === 'potted' || b.phase === 'off_table') continue;
+      const dx = b.pos.x - cueBall.pos.x;
+      const dz = b.pos.z - cueBall.pos.z;
+      const alongBack = dx * backX + dz * backZ;
+      if (alongBack <= 0 || alongBack > 0.72) continue;
+      const perp = Math.abs(dx * -backZ + dz * backX);
+      const sumR = b.radius + shaftRadiusAt(alongBack) + 0.0025;
+      if (perp < sumR) {
+        const sphereSliceH = Math.sqrt(Math.max(0, sumR * sumR - perp * perp));
+        const reqY = b.pos.y + sphereSliceH - tipY;
+        if (reqY > 0) {
+          const deg = (Math.atan2(reqY, Math.max(0.022, alongBack - R * 0.55)) * 180) / Math.PI;
+          minDeg = Math.max(minDeg, deg);
+        }
+      }
+    }
+
+    return Math.min(74, minDeg);
   }
 
   private processContinuousKeyboard(dt: number, table: TableBlueprint): void {

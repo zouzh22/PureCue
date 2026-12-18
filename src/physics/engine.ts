@@ -29,6 +29,7 @@ export function cloneBallState(b: BallState): BallState {
     orientation: quatClone(b.orientation),
     phase: b.phase,
     pottedPocketId: b.pottedPocketId,
+    offTableSince: b.offTableSince,
     spec: b.spec,
   };
 }
@@ -40,7 +41,7 @@ export function cloneBalls(balls: BallState[]): BallState[] {
 export function areAllBallsSettled(balls: BallState[]): boolean {
   for (let i = 0; i < balls.length; i++) {
     const p = balls[i].phase;
-    if (p !== 'stationary' && p !== 'potted') return false;
+    if (p !== 'stationary' && p !== 'potted' && p !== 'off_table') return false;
   }
   return true;
 }
@@ -396,8 +397,10 @@ export class BilliardPhysicsEngine {
   private forceSettleRemaining(): void {
     for (let i = 0; i < this.balls.length; i++) {
       const b = this.balls[i];
-      if (b.phase !== 'potted') {
-        if (b.phase === 'falling_pocket') {
+      if (b.phase !== 'potted' && b.phase !== 'off_table') {
+        if (b.offTableSince !== undefined) {
+          b.phase = 'off_table';
+        } else if (b.phase === 'falling_pocket') {
           b.phase = 'potted';
           this.currentShotEvents.push({
             time: this.simTime,
@@ -473,6 +476,17 @@ export function isValidBallPlacement(
 
   if (x < -hx || x > hx || z < -hz || z > hz) return false;
 
+  // Must not sit inside any circular pocket drop hole (prevents ball-in-hand dropping into corner throat!)
+  if (table.hasPockets) {
+    for (let i = 0; i < table.pockets.length; i++) {
+      const p = table.pockets[i];
+      const dx = x - p.fallCenterX;
+      const dz = z - p.fallCenterZ;
+      const safeR = p.fallRadius + R * 0.28;
+      if (dx * dx + dz * dz < safeR * safeR) return false;
+    }
+  }
+
   if (zone === 'behind_head_string') {
     if (x > table.headStringX + 1e-4) return false;
   } else if (zone === 'd_zone' && table.dZoneRadius > 0) {
@@ -486,7 +500,7 @@ export function isValidBallPlacement(
   const minSep = table.ballDiameter + 0.0008;
   for (let i = 0; i < balls.length; i++) {
     const b = balls[i];
-    if (b.id === ballId || b.phase === 'potted') continue;
+    if (b.id === ballId || b.phase === 'potted' || b.phase === 'off_table') continue;
     const dx = x - b.pos.x;
     const dz = z - b.pos.z;
     if (dx * dx + dz * dz < minSep * minSep) return false;

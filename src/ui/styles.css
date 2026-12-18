@@ -745,8 +745,8 @@ body.menu-open .micro-watermark {
 /* Visual Option Cards (Aiming Lines & Venues — Graphic + Short Title ONLY!) */
 .visual-card-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 9px;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 8px;
 }
 
 .visual-tile {
@@ -825,7 +825,7 @@ body.menu-open .micro-watermark {
 }
 
 .seg-pill {
-  padding: 4px 10px;
+  padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.04);

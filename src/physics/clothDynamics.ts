@@ -21,10 +21,21 @@ export function stepBallClothDynamics(
   simTime: number,
   events: PhysicsEvent[]
 ): void {
-  if (ball.phase === 'potted' || ball.phase === 'stationary') return;
+  if (ball.phase === 'potted' || ball.phase === 'stationary' || ball.phase === 'off_table') {
+    return;
+  }
 
   const R = ball.radius;
   const cloth = CLOTH_PHYSICS[clothSpeed];
+  const hx = table.playLength * 0.5;
+  const hz = table.playWidth * 0.5;
+  const noseHeight = table.cushionNoseHeightRatio * (2 * R);
+  const railTopY = noseHeight + 0.0115;
+  const railOuterX = hx + 0.135;
+  const railOuterZ = hz + 0.135;
+  const floorY = -table.slateHeight;
+  const roomHalfX = 6.62;
+  const roomHalfZ = 5.42;
 
   // If falling inside a pocket below the lip, pocket solver handles gravity & basket walls
   if (ball.phase === 'falling_pocket') {
@@ -35,7 +46,214 @@ export function stepBallClothDynamics(
     return;
   }
 
-  // Airborne phase (jump shot or lip hop)
+  const inPocketCutout = isInsidePocketCutout(ball.pos.x, ball.pos.z, table);
+  // Once center of mass crosses inside circular pocket cutout near/below slate level,
+  // rim tipping & gravity are governed directly by `stepPocketGravityAndCapture` (no flat-slate arrest!).
+  if (inPocketCutout && ball.offTableSince === undefined && ball.pos.y <= R * 1.35) {
+    ball.pos.x += ball.vel.x * dt;
+    ball.pos.y += ball.vel.y * dt;
+    ball.pos.z += ball.vel.z * dt;
+    integrateQuaternion(ball.orientation, ball.angVel, dt);
+    return;
+  }
+  const overSlate =
+    Math.abs(ball.pos.x) <= hx + R * 0.72 && Math.abs(ball.pos.z) <= hz + R * 0.72;
+  const overRailDeck =
+    !overSlate &&
+    !inPocketCutout &&
+    Math.abs(ball.pos.x) <= railOuterX &&
+    Math.abs(ball.pos.z) <= railOuterZ;
+  const crossedOutsideCabinet =
+    Math.abs(ball.pos.x) > railOuterX ||
+    Math.abs(ball.pos.z) > railOuterZ ||
+    (ball.pos.y < -0.025 && !inPocketCutout);
+
+  // 1. Out-of-bounds off-table 3D free-fall, parquet floor bounce, cabinet apron & wall rebound!
+  if (ball.offTableSince !== undefined || crossedOutsideCabinet) {
+    if (ball.offTableSince === undefined) {
+      ball.offTableSince = simTime;
+      events.push({
+        time: simTime,
+        type: 'ball_off_table',
+        ballA: ball.id,
+        impulseSpeed: Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z),
+        pos: v3Clone(ball.pos),
+      });
+    }
+
+    ball.phase = 'airborne';
+    ball.vel.y -= GRAVITY * dt;
+    ball.vel.x *= 1 - 0.08 * dt;
+    ball.vel.z *= 1 - 0.08 * dt;
+
+    ball.pos.x += ball.vel.x * dt;
+    ball.pos.y += ball.vel.y * dt;
+    ball.pos.z += ball.vel.z * dt;
+    integrateQuaternion(ball.orientation, ball.angVel, dt);
+
+    // Prevent clipping back inside solid table cabinet apron/legs below rail deck
+    if (
+      ball.pos.y < railTopY + R &&
+      Math.abs(ball.pos.x) < railOuterX + R &&
+      Math.abs(ball.pos.z) < railOuterZ + R
+    ) {
+      const dxOut = railOuterX + R - Math.abs(ball.pos.x);
+      const dzOut = railOuterZ + R - Math.abs(ball.pos.z);
+      if (dxOut < dzOut) {
+        const sx = ball.pos.x >= 0 ? 1 : -1;
+        ball.pos.x = sx * (railOuterX + R);
+        if (ball.vel.x * sx < 0) ball.vel.x = -ball.vel.x * 0.52;
+      } else {
+        const sz = ball.pos.z >= 0 ? 1 : -1;
+        ball.pos.z = sz * (railOuterZ + R);
+        if (ball.vel.z * sz < 0) ball.vel.z = -ball.vel.z * 0.52;
+      }
+    }
+
+    // Parquet hardwood room floor collision & rolling
+    if (ball.pos.y <= floorY + R) {
+      const impactVy = -ball.vel.y;
+      ball.pos.y = floorY + R;
+      if (impactVy > 0.24) {
+        ball.vel.y = impactVy * 0.56;
+        ball.vel.x *= 0.88;
+        ball.vel.z *= 0.88;
+        events.push({
+          time: simTime,
+          type: 'ball_floor_bounce',
+          ballA: ball.id,
+          impulseSpeed: impactVy,
+          pos: v3Clone(ball.pos),
+        });
+      } else {
+        ball.vel.y = 0;
+        const fSpd = Math.hypot(ball.vel.x, ball.vel.z);
+        const fDecel = 0.55 * dt;
+        if (fSpd <= fDecel) {
+          ball.vel.x = 0;
+          ball.vel.z = 0;
+          ball.angVel.x = 0;
+          ball.angVel.z = 0;
+        } else {
+          const sc = (fSpd - fDecel) / fSpd;
+          ball.vel.x *= sc;
+          ball.vel.z *= sc;
+          ball.angVel.z = -ball.vel.x / R;
+          ball.angVel.x = ball.vel.z / R;
+        }
+      }
+    }
+
+    // Billiard hall wainscoting / baseboard wall rebound (strictly contains ball inside lit room!)
+    if (Math.abs(ball.pos.x) >= roomHalfX - R) {
+      const sx = ball.pos.x >= 0 ? 1 : -1;
+      const imp = Math.abs(ball.vel.x);
+      ball.pos.x = sx * (roomHalfX - R);
+      if (ball.vel.x * sx > 0) {
+        ball.vel.x = -ball.vel.x * 0.55;
+        if (imp > 0.14) {
+          events.push({
+            time: simTime,
+            type: 'ball_wall_bounce',
+            ballA: ball.id,
+            impulseSpeed: imp,
+            pos: v3Clone(ball.pos),
+          });
+        }
+      }
+    }
+    if (Math.abs(ball.pos.z) >= roomHalfZ - R) {
+      const sz = ball.pos.z >= 0 ? 1 : -1;
+      const imp = Math.abs(ball.vel.z);
+      ball.pos.z = sz * (roomHalfZ - R);
+      if (ball.vel.z * sz > 0) {
+        ball.vel.z = -ball.vel.z * 0.55;
+        if (imp > 0.14) {
+          events.push({
+            time: simTime,
+            type: 'ball_wall_bounce',
+            ballA: ball.id,
+            impulseSpeed: imp,
+            pos: v3Clone(ball.pos),
+          });
+        }
+      }
+    }
+
+    // Settle promptly (~1.15s after going off-table, right after 2-3 natural floor/wall bounces!)
+    const elapsedOff = simTime - ball.offTableSince;
+    const totSpd = Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z);
+    if (elapsedOff >= 1.15 || (elapsedOff >= 0.55 && totSpd <= LINEAR_STOP_EPS)) {
+      ball.phase = 'off_table';
+      ball.vel = { x: 0, y: 0, z: 0 };
+      ball.angVel = { x: 0, y: 0, z: 0 };
+    }
+    return;
+  }
+
+  // 2. Over Hardwood Rail Deck (y_support = railTopY + R)
+  if (overRailDeck) {
+    const railBallY = railTopY + R;
+    if (ball.pos.y > railBallY + 0.0004 || ball.vel.y > 0.02) {
+      ball.phase = 'airborne';
+      ball.vel.y -= GRAVITY * dt;
+      ball.pos.x += ball.vel.x * dt;
+      ball.pos.y += ball.vel.y * dt;
+      ball.pos.z += ball.vel.z * dt;
+      integrateQuaternion(ball.orientation, ball.angVel, dt);
+      if (ball.pos.y <= railBallY) {
+        const impactVy = -ball.vel.y;
+        ball.pos.y = railBallY;
+        if (impactVy > 0.25) {
+          ball.vel.y = impactVy * 0.58;
+          ball.vel.x *= 0.92;
+          ball.vel.z *= 0.92;
+          events.push({
+            time: simTime,
+            type: 'ball_slate_bounce',
+            ballA: ball.id,
+            impulseSpeed: impactVy,
+            pos: v3Clone(ball.pos),
+          });
+        } else {
+          ball.vel.y = 0;
+          ball.phase = 'rolling';
+        }
+      }
+      return;
+    }
+
+    ball.pos.y = railBallY;
+    ball.vel.y = 0;
+    const rSpd = Math.hypot(ball.vel.x, ball.vel.z);
+    const rDecel = 0.35 * dt;
+    if (rSpd <= Math.max(LINEAR_STOP_EPS, rDecel)) {
+      // Official WPA/WPBSA rule: a ball coming to rest on top of the wooden rail is off-table!
+      ball.offTableSince = simTime;
+      ball.phase = 'off_table';
+      ball.vel = { x: 0, y: 0, z: 0 };
+      ball.angVel = { x: 0, y: 0, z: 0 };
+      events.push({
+        time: simTime,
+        type: 'ball_off_table',
+        ballA: ball.id,
+        impulseSpeed: 0,
+        pos: v3Clone(ball.pos),
+      });
+      return;
+    }
+    const sc = (rSpd - rDecel) / rSpd;
+    ball.vel.x *= sc;
+    ball.vel.z *= sc;
+    ball.pos.x += ball.vel.x * dt;
+    ball.pos.z += ball.vel.z * dt;
+    ball.angVel.z = -ball.vel.x / R;
+    ball.angVel.x = ball.vel.z / R;
+    integrateQuaternion(ball.orientation, ball.angVel, dt);
+    return;
+  }
+
+  // 3. Airborne phase over playing surface (jump shot or lip hop)
   if (ball.pos.y > R + 0.0004 || ball.vel.y > 0.02) {
     ball.phase = 'airborne';
     ball.vel.y -= GRAVITY * dt;
@@ -48,8 +266,13 @@ export function stepBallClothDynamics(
     ball.pos.z += ball.vel.z * dt;
     integrateQuaternion(ball.orientation, ball.angVel, dt);
 
-    // Check landing on flat slate (outside pocket fall holes)
-    if (ball.pos.y <= R && !isInsidePocketCutout(ball.pos.x, ball.pos.z, table)) {
+    // Check landing on flat slate (strictly inside playing surface & outside pocket fall holes)
+    if (
+      ball.pos.y <= R &&
+      Math.abs(ball.pos.x) <= hx + R * 0.72 &&
+      Math.abs(ball.pos.z) <= hz + R * 0.72 &&
+      !isInsidePocketCutout(ball.pos.x, ball.pos.z, table)
+    ) {
       const impactVy = -ball.vel.y;
       ball.pos.y = R;
       if (impactVy > 0.32) {

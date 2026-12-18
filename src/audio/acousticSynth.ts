@@ -150,7 +150,9 @@ export class BilliardAcousticSynth {
     let maxSpeed = 0;
     for (let i = 0; i < balls.length; i++) {
       const b = balls[i];
-      if (b.phase !== 'rolling' && b.phase !== 'sliding') continue;
+      if ((b.phase !== 'rolling' && b.phase !== 'sliding') || b.offTableSince !== undefined) {
+        continue;
+      }
       const spd = Math.hypot(b.vel.x, b.vel.z);
       if (spd > 0.02) {
         sumSpeed += spd;
@@ -251,6 +253,31 @@ export class BilliardAcousticSynth {
             'cushion_hard',
             Math.min(0.6, ev.impulseSpeed * 0.22) * distAtten,
             1.42,
+            pan,
+            staggerSec
+          );
+          break;
+        case 'ball_floor_bounce':
+          this.triggerBuffer(
+            'cushion_hard',
+            Math.min(0.85, 0.18 + ev.impulseSpeed * 0.24) * distAtten,
+            1.16,
+            pan,
+            staggerSec
+          );
+          this.triggerBuffer(
+            'ball_hit_soft_1',
+            Math.min(0.55, ev.impulseSpeed * 0.16) * distAtten,
+            0.78,
+            pan,
+            staggerSec + 0.003
+          );
+          break;
+        case 'ball_wall_bounce':
+          this.triggerBuffer(
+            'cushion_hard',
+            Math.min(0.75, 0.15 + ev.impulseSpeed * 0.22) * distAtten,
+            0.92,
             pan,
             staggerSec
           );
