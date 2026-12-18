@@ -97,6 +97,13 @@ export class ErgonomicCameraController {
   private spectatorStepVel = new THREE.Vector3();
   private lastLiveShotTime = 999;
   private initialShotForward = new THREE.Vector2(1, 0);
+  private prevLiveBallIds = new Set<number>();
+  private recentPotWatchers: Array<{
+    x: number;
+    y: number;
+    z: number;
+    expireSimTime: number;
+  }> = [];
 
   public userElevationDeg = 0;
   public effectiveElevationDeg = 0;
@@ -795,88 +802,225 @@ export class ErgonomicCameraController {
       return;
     }
     if (simTime < this.lastLiveShotTime) {
-      // New shot just started: record initial stance forward axis
+      // New shot just started: record initial stance forward axis & active on-table ball set
       this.initialShotForward.set(Math.cos(this.aimAzimuthRad), Math.sin(this.aimAzimuthRad));
+      this.recentPotWatchers = [];
+      this.prevLiveBallIds.clear();
+      for (const b of balls) {
+        if (b.phase !== 'potted' && b.phase !== 'off_table') {
+          this.prevLiveBallIds.add(b.id);
+        }
+      }
     }
     this.lastLiveShotTime = simTime;
 
+    // Record newly potted balls so camera keeps framing the pocket for 0.6s while the ball drops!
+    for (const b of balls) {
+      if (b.phase === 'potted' && this.prevLiveBallIds.has(b.id)) {
+        this.prevLiveBallIds.delete(b.id);
+        this.recentPotWatchers.push({
+          x: b.pos.x,
+          y: 0.0,
+          z: b.pos.z,
+          expireSimTime: simTime + 0.6,
+        });
+      }
+    }
+    this.recentPotWatchers = this.recentPotWatchers.filter((w) => simTime < w.expireSimTime);
+
     if (simTime < 0.015) return;
 
-    // Stand up smoothly after impact (0.045s+) & widen FOV slightly so fast cue-ball travel stays well framed
-    if (simTime > 0.045 && this.camera.position.y < 0.72) {
-      this.camera.position.y += (0.72 - this.camera.position.y) * (1 - Math.exp(-dt * 5.2));
-    }
-    const targetLiveFov = Math.max(this.camera.fov, Math.min(54, this.ergonomics.surveyFovDeg));
-    if (Math.abs(this.camera.fov - targetLiveFov) > 0.05) {
-      this.camera.fov += (targetLiveFov - this.camera.fov) * (1 - Math.exp(-dt * 6.5));
-      this.camera.updateProjectionMatrix();
-    }
+    const activeTable = table ?? this.liveTableRef;
+    const maxFx = activeTable ? activeTable.playLength * 0.5 + 0.45 : 1.8;
+    const maxFz = activeTable ? activeTable.playWidth * 0.5 + 0.45 : 1.1;
 
     const cb = balls.find(
       (b) => b.id === activeCueBallId && b.phase !== 'potted' && b.phase !== 'off_table'
     );
+
+    // Collect Joint Action Set: Cue Ball + ALL currently moving object balls + recently potted pockets!
+    const actionPts: Array<{
+      x: number;
+      y: number;
+      z: number;
+      weight: number;
+      mustFit: boolean;
+    }> = [];
+
     if (cb) {
-      // Keep cue ball strictly >= 0.56m in front of camera along initial shot axis so power draw shots
-      // NEVER slip underneath/behind the camera lens!
-      if (cb.offTableSince === undefined) {
-        const dxCam = cb.pos.x - this.camera.position.x;
-        const dzCam = cb.pos.z - this.camera.position.z;
-        const along =
-          dxCam * this.initialShotForward.x + dzCam * this.initialShotForward.y;
-        if (along < 0.62) {
-          const pushBack =
-            along < 0.54
-              ? 0.54 - along + 0.08 * (1 - Math.exp(-dt * 16.0))
-              : (0.62 - along) * (1 - Math.exp(-dt * 14.0));
-          this.camera.position.x -= this.initialShotForward.x * pushBack;
-          this.camera.position.z -= this.initialShotForward.y * pushBack;
-          this.camera.position.x = Math.max(-5.8, Math.min(5.8, this.camera.position.x));
-          this.camera.position.z = Math.max(-4.6, Math.min(4.6, this.camera.position.z));
-        }
+      const cbSpd = Math.hypot(cb.vel.x, cb.vel.z);
+      const isOff = cb.offTableSince !== undefined;
+      actionPts.push({
+        x: Math.max(-maxFx, Math.min(maxFx, cb.pos.x)),
+        y: isOff ? Math.max(-0.36, cb.pos.y) : cb.pos.y,
+        z: Math.max(-maxFz, Math.min(maxFz, cb.pos.z)),
+        weight: 1.05 + Math.min(2.2, cbSpd * 0.35),
+        mustFit: !isOff,
+      });
+    }
+
+    for (let i = 0; i < balls.length; i++) {
+      const b = balls[i];
+      if (b.id === activeCueBallId || b.phase === 'potted' || b.phase === 'off_table') continue;
+      const spd = Math.hypot(b.vel.x, b.vel.y, b.vel.z);
+      if (spd > 0.014 || b.phase === 'falling_pocket') {
+        const isOff = b.offTableSince !== undefined;
+        actionPts.push({
+          x: Math.max(-maxFx, Math.min(maxFx, b.pos.x)),
+          y: isOff ? Math.max(-0.36, b.pos.y) : Math.max(-0.03, b.pos.y),
+          z: Math.max(-maxFz, Math.min(maxFz, b.pos.z)),
+          weight: 1.15 + Math.min(3.4, spd * 0.85),
+          mustFit: !isOff,
+        });
       }
+    }
 
-      const activeTable = table ?? this.liveTableRef;
-      const maxFx = activeTable ? activeTable.playLength * 0.5 + 0.45 : 1.8;
-      const maxFz = activeTable ? activeTable.playWidth * 0.5 + 0.45 : 1.1;
-      const isOffTable = cb.offTableSince !== undefined;
-      const weight = isOffTable ? 0.82 : 0.96;
-      const focusX = Math.max(-maxFx, Math.min(maxFx, cb.pos.x * weight));
-      const focusZ = Math.max(-maxFz, Math.min(maxFz, cb.pos.z * weight));
-      const focusY = isOffTable ? Math.max(-0.36, cb.pos.y) : cb.pos.y;
+    for (const w of this.recentPotWatchers) {
+      const rem = Math.max(0, (w.expireSimTime - simTime) / 0.6);
+      actionPts.push({
+        x: Math.max(-maxFx, Math.min(maxFx, w.x)),
+        y: w.y,
+        z: Math.max(-maxFz, Math.min(maxFz, w.z)),
+        weight: 0.9 * rem,
+        mustFit: rem > 0.25,
+      });
+    }
 
-      // Unit-direction angular pursuit + 74% Frustum-Edge Leash (guarantees white ball NEVER leaves screen!)
-      const curDir = new THREE.Vector3();
-      this.camera.getWorldDirection(curDir);
-      const desiredDir = new THREE.Vector3(
-        focusX - this.camera.position.x,
-        focusY - this.camera.position.y,
-        focusZ - this.camera.position.z
+    if (actionPts.length === 0) return;
+
+    let sumW = 0;
+    let wx = 0;
+    let wy = 0;
+    let wz = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let fitCount = 0;
+
+    for (const p of actionPts) {
+      sumW += p.weight;
+      wx += p.x * p.weight;
+      wy += p.y * p.weight;
+      wz += p.z * p.weight;
+      if (p.mustFit) {
+        fitCount++;
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+    }
+
+    const centX = wx / Math.max(1e-5, sumW);
+    const centY = wy / Math.max(1e-5, sumW);
+    const centZ = wz / Math.max(1e-5, sumW);
+    const envMidX = fitCount > 0 ? 0.5 * (minX + maxX) : centX;
+    const envMidZ = fitCount > 0 ? 0.5 * (minZ + maxZ) : centZ;
+    const span = fitCount > 1 ? Math.hypot(maxX - minX, maxZ - minZ) : 0;
+
+    // Stand up naturally proportional to ball spread across the table (0.76m .. 1.48m) & widen FOV!
+    const desiredStandY = Math.min(1.48, 0.76 + span * 0.26);
+    if (simTime > 0.04 && this.camera.position.y < desiredStandY) {
+      this.camera.position.y +=
+        (desiredStandY - this.camera.position.y) * (1 - Math.exp(-dt * 5.6));
+    }
+    const targetLiveFov = Math.max(
+      this.camera.fov,
+      Math.min(58, this.ergonomics.surveyFovDeg + span * 2.5)
+    );
+    if (Math.abs(this.camera.fov - targetLiveFov) > 0.05) {
+      this.camera.fov += (targetLiveFov - this.camera.fov) * (1 - Math.exp(-dt * 6.8));
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Step camera back if ANY tracked ball approaches closer than 0.62m along shot/view axis
+    const curDir = new THREE.Vector3();
+    this.camera.getWorldDirection(curDir);
+    let hDirX = curDir.x;
+    let hDirZ = curDir.z;
+    const hLen = Math.hypot(hDirX, hDirZ);
+    if (hLen > 1e-4) {
+      hDirX /= hLen;
+      hDirZ /= hLen;
+    } else {
+      hDirX = this.initialShotForward.x;
+      hDirZ = this.initialShotForward.y;
+    }
+
+    let minAlong = Infinity;
+    for (const p of actionPts) {
+      if (!p.mustFit) continue;
+      const dxCam = p.x - this.camera.position.x;
+      const dzCam = p.z - this.camera.position.z;
+      const along = dxCam * hDirX + dzCam * hDirZ;
+      if (along < minAlong) minAlong = along;
+    }
+    const reqMinAlong = Math.min(1.15, 0.62 + span * 0.16);
+    if (minAlong < reqMinAlong) {
+      const pushBack =
+        minAlong < 0.54
+          ? 0.54 - minAlong + 0.08 * (1 - Math.exp(-dt * 16.0))
+          : (reqMinAlong - minAlong) * (1 - Math.exp(-dt * 13.0));
+      this.camera.position.x = Math.max(-5.8, Math.min(5.8, this.camera.position.x - hDirX * pushBack));
+      this.camera.position.z = Math.max(-4.6, Math.min(4.6, this.camera.position.z - hDirZ * pushBack));
+    }
+
+    // Focus halfway between action-weighted centroid and bounding-box midpoint so BOTH white ball AND moving balls stay framed!
+    const focusX = centX * 0.46 + envMidX * 0.54;
+    const focusY = centY;
+    const focusZ = centZ * 0.46 + envMidZ * 0.54;
+
+    const desiredDir = new THREE.Vector3(
+      focusX - this.camera.position.x,
+      focusY - this.camera.position.y,
+      focusZ - this.camera.position.z
+    );
+    if (desiredDir.lengthSq() > 1e-6) {
+      desiredDir.normalize();
+      const dot = Math.max(-1, Math.min(1, curDir.dot(desiredDir)));
+      const angleRad = Math.acos(dot);
+      const angleDeg = (angleRad * 180) / Math.PI;
+      const halfFovDeg = (this.camera.fov || 48) * 0.5;
+      const edgeUrgency = Math.max(
+        0,
+        (angleDeg - halfFovDeg * 0.28) / Math.max(4, halfFovDeg * 0.3)
       );
-      if (desiredDir.lengthSq() > 1e-6) {
-        desiredDir.normalize();
-        const dot = Math.max(-1, Math.min(1, curDir.dot(desiredDir)));
-        const angleRad = Math.acos(dot);
-        const angleDeg = (angleRad * 180) / Math.PI;
-        const halfFovDeg = (this.camera.fov || 46) * 0.5;
-        const edgeUrgency = Math.max(
-          0,
-          (angleDeg - halfFovDeg * 0.35) / Math.max(4, halfFovDeg * 0.32)
-        );
-        const trackRate = 14.0 + Math.min(24.0, edgeUrgency * 20.0);
-        const smoothAlpha = 1 - Math.exp(-dt * trackRate);
+      const trackRate = 14.5 + Math.min(24.0, edgeUrgency * 20.0);
+      let alpha = 1 - Math.exp(-dt * trackRate);
+      if (angleDeg > halfFovDeg * 0.68) {
+        const minReq = 1 - (halfFovDeg * 0.68) / Math.max(1e-3, angleDeg);
+        alpha = Math.max(alpha, Math.min(0.95, minReq));
+      }
+      curDir.lerp(desiredDir, alpha).normalize();
+      this.camera.lookAt(
+        this.camera.position.x + curDir.x,
+        this.camera.position.y + curDir.y,
+        this.camera.position.z + curDir.z
+      );
+    }
 
-        // Enforce hard frustum leash on on-table cue ball so angle never exceeds 72% of vertical half-FOV!
-        let alpha = smoothAlpha;
-        if (!isOffTable && angleDeg > halfFovDeg * 0.72) {
-          const minRequiredAlpha = 1 - (halfFovDeg * 0.72) / Math.max(1e-3, angleDeg);
-          alpha = Math.max(alpha, Math.min(0.95, minRequiredAlpha));
-        }
-        curDir.lerp(desiredDir, alpha).normalize();
-        this.camera.lookAt(
-          this.camera.position.x + curDir.x,
-          this.camera.position.y + curDir.y,
-          this.camera.position.z + curDir.z
-        );
+    // Joint Multi-Ball Frustum Envelope Check: if simultaneous moving balls + cue ball span wider than
+    // 78% of the screen frustum, smoothly step back & elevate so ZERO moving balls fall into a blind spot!
+    if (fitCount >= 1) {
+      this.camera.updateMatrixWorld();
+      this.camera.updateProjectionMatrix();
+      const tmpV = new THREE.Vector3();
+      let worstRatio = 0;
+      for (const p of actionPts) {
+        if (!p.mustFit) continue;
+        tmpV.set(p.x, p.y, p.z).project(this.camera);
+        const rx = Math.abs(tmpV.x) / 0.78;
+        const ry = Math.abs(tmpV.y) / 0.76;
+        const r = tmpV.z > 1.0 ? 2.0 : Math.max(rx, ry);
+        if (r > worstRatio) worstRatio = r;
+      }
+      if (worstRatio > 1.0) {
+        const needPull = Math.min(0.32, (worstRatio - 1.0) * 1.45) * (1 - Math.exp(-dt * 14.0));
+        this.camera.position.x = Math.max(-5.8, Math.min(5.8, this.camera.position.x - hDirX * needPull));
+        this.camera.position.z = Math.max(-4.6, Math.min(4.6, this.camera.position.z - hDirZ * needPull));
+        this.camera.position.y = Math.min(1.64, this.camera.position.y + needPull * 0.36);
+        this.camera.lookAt(focusX, focusY, focusZ);
       }
     }
   }

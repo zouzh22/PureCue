@@ -113,28 +113,28 @@ export const CLOTH_COLORS: Record<
   { mainHex: string; railHex: string; labelZh: string }
 > = {
   snooker_green: {
-    mainHex: '#125c2e',
-    railHex: '#0e4a24',
+    mainHex: '#1b7a3d',
+    railHex: '#156331',
     labelZh: '翠绿',
   },
   tv_blue: {
-    mainHex: '#114a73',
-    railHex: '#0d3b5c',
+    mainHex: '#176396',
+    railHex: '#124e78',
     labelZh: '竞技蓝',
   },
   burgundy: {
-    mainHex: '#5c1922',
-    railHex: '#48121a',
+    mainHex: '#72202b',
+    railHex: '#591821',
     labelZh: '酒红',
   },
   tournament_gray: {
-    mainHex: '#38404a',
-    railHex: '#2d343d',
+    mainHex: '#475260',
+    railHex: '#38414d',
     labelZh: '鲨鱼灰',
   },
   royal_purple: {
-    mainHex: '#352259',
-    railHex: '#281945',
+    mainHex: '#462d75',
+    railHex: '#36215c',
     labelZh: '暗紫',
   },
 };

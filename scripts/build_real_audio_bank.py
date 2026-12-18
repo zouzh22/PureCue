@@ -1,34 +1,26 @@
 #!/usr/bin/env python3
 """
-PureCue Authentic 48kHz Real-Recorded Billiard Foley Audio Bank Builder.
+PureCue V6.2 Studio & Tournament Real-Recorded 48kHz Billiard Foley Builder
+===========================================================================
+Masters 33 low-latency (<0.30 ms onset) 48kHz PCM WAV files from genuine
+96kHz studio foley & 48kHz real Snooker/Pool table microphone recordings:
 
-Replaces synthetic sine/oscillator approximations with genuine microphone recordings
-of real billiard balls, leather cue tips, K-66 rubber cushions, pocket drops, loud
-leather-hood pocket slams ("响袋"), slate jump bounces, wood floor bounces, and chalking,
-sourced strictly from permissive CC0 (Public Domain) and Apache-2.0 open-source recordings:
+1. `KVV_Audio` 96kHz Studio Indoor Billiards Foley Pack (CC-BY 4.0, Freesound):
+   - #851086 `SPRTIndor-BILLIARDS_Billiard Ball Cue Hit 01` (5 isolated leather-tip cue hits)
+   - #830221 `SPRTIndor_Billiard Cue Ball Strike 01` (power & phenolic strikes)
+   - #851087 `SPRTIndor-BILLIARDS_Billiard Ball Impact 01` (studio phenolic ball impacts)
+   - #851088 `SPRTIndor-BILLIARDS_Billiard Ball Impact Multiple 01` (cluster break impacts)
+   - #851089 `SPRTIndor-BILLIARDS_Dropping Ball In Full Pocket 01` (ball dropping onto pocketed balls)
+   - #851090 `SPRTIndor-BILLIARDS_Dropping Ball In Pocket 01` (clean studio pocket drops)
+2. `huubjeroen` Real 12ft Snooker Match Table Recording #218168 (`snooker.wav`, CC0 1.0)
+3. `ekiefl/pooltool` Real Table Recordings (`ball.ogg`, `cue.ogg`, `cushion.ogg`, `pocket.ogg`, Apache-2.0)
+4. Verified Freesound CC0 1.0 Recordings (#147578, #441857, #365477, #204187)
 
-1. ekiefl/pooltool (Apache License 2.0):
-   - ball.ogg, cue.ogg, cushion.ogg, pocket.ogg
-2. Freesound.org Creative Commons 0 (CC0 1.0 Public Domain Dedication):
-   - #539854 "billiard ball clack" by Za-Games (CC0)
-   - #531226 "Pool balls hitting together" (CC0)
-   - #443067 "Pool_Table_Ball_Hit" (CC0)
-   - #886454 "SPRTIndor_Billiards Cue Strike x 3" (CC0)
-   - #675330 "S02-22 Billiards cue stick hits ball" (CC0)
-   - #204187 "pool_break" (CC0)
-   - #365525 "Potting snooker balls" (CC0)
-   - #441857 "B_1 pool ball falling" (CC0)
-   - #365477 "Adding chalk to a snooker cue" (CC0)
-
-All clips are resampled to 48,000 Hz, high-pass filtered at 38 Hz to remove mic rumble,
-onset-aligned to < 0.35 ms latency, de-noised with smooth raised-cosine tails, and
-mastered into PureCue's 32-sample multi-velocity WAV bank.
+Zero synthetic sine/chirp tones are used. Full attribution in `THIRD_PARTY_NOTICES.md`.
 """
 
-from __future__ import annotations
-
 import math
-import os
+import shutil
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -42,25 +34,30 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT_DIR / "public" / "assets" / "audio"
 CACHE_DIR = Path("/tmp/purecue_real_audio_cache")
 
-CC0_FREESOUND_URLS = {
-    "fs_ball_clack": "https://cdn.freesound.org/previews/539/539854_12029332-hq.ogg",
-    "fs_balls_multi": "https://cdn.freesound.org/previews/531/531226_7414526-hq.ogg",
-    "fs_table_hit": "https://cdn.freesound.org/previews/443/443067_8282799-hq.ogg",
-    "fs_cue_x3": "https://cdn.freesound.org/previews/886/886454_9839964-hq.ogg",
-    "fs_cue_single": "https://cdn.freesound.org/previews/675/675330_2524442-hq.ogg",
-    "fs_break": "https://cdn.freesound.org/previews/204/204187_2394357-hq.ogg",
-    "fs_snooker_pot": "https://cdn.freesound.org/previews/365/365525_5407590-hq.ogg",
-    "fs_ball_fall": "https://cdn.freesound.org/previews/441/441857_9109395-hq.ogg",
-    "fs_chalk": "https://cdn.freesound.org/previews/365/365477_5407590-hq.ogg",
+FREESOUND_SOURCES = {
+    # KVV_Audio 96kHz Studio Foley Pack (CC-BY 4.0)
+    "kvv_cue_hit_851086": "https://cdn.freesound.org/previews/851/851086_12846320-hq.ogg",
+    "kvv_cue_strike_830221": "https://cdn.freesound.org/previews/830/830221_12846320-hq.ogg",
+    "kvv_ball_impact_851087": "https://cdn.freesound.org/previews/851/851087_12846320-hq.ogg",
+    "kvv_ball_multi_851088": "https://cdn.freesound.org/previews/851/851088_12846320-hq.ogg",
+    "kvv_pocket_full_851089": "https://cdn.freesound.org/previews/851/851089_12846320-hq.ogg",
+    "kvv_pocket_empty_851090": "https://cdn.freesound.org/previews/851/851090_12846320-hq.ogg",
+    # Real Snooker & Pool Table Recordings (CC0 1.0)
+    "snooker_match_218168": "https://cdn.freesound.org/previews/218/218168_190760-hq.ogg",
+    "pool_table_147578": "https://cdn.freesound.org/previews/147/147578_1273108-hq.ogg",
+    "pool_break_204187": "https://cdn.freesound.org/previews/204/204187_2394357-hq.ogg",
+    "ball_fall_wood_441857": "https://cdn.freesound.org/previews/441/441857_9109395-hq.ogg",
+    "snooker_chalk_365477": "https://cdn.freesound.org/previews/365/365477_5407590-hq.ogg",
 }
 
 
 def ensure_sources() -> Path:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
     pt_dir = CACHE_DIR / "pooltool"
     if not (pt_dir / "pooltool" / "sounds" / "ball.ogg").exists():
         if pt_dir.exists():
-            import shutil
             shutil.rmtree(pt_dir)
         subprocess.run(
             [
@@ -80,12 +77,31 @@ def ensure_sources() -> Path:
             check=True,
         )
 
-    for key, url in CC0_FREESOUND_URLS.items():
+    # Reuse already downloaded files from /tmp/purecue_studio_foley if present on cloud node
+    studio_cache_alias = {
+        "kvv_cue_hit_851086": Path("/tmp/purecue_studio_foley/kvv_cue_hit.ogg"),
+        "kvv_cue_strike_830221": Path("/tmp/purecue_studio_foley/kvv_cue_strike.ogg"),
+        "kvv_ball_impact_851087": Path("/tmp/purecue_studio_foley/kvv_ball_impact.ogg"),
+        "kvv_ball_multi_851088": Path("/tmp/purecue_studio_foley/kvv_ball_multi.ogg"),
+        "kvv_pocket_full_851089": Path("/tmp/purecue_studio_foley/kvv_pocket_full.ogg"),
+        "kvv_pocket_empty_851090": Path("/tmp/purecue_studio_foley/kvv_pocket_empty.ogg"),
+        "snooker_match_218168": Path("/tmp/purecue_studio_foley/snooker_218168.ogg"),
+        "pool_table_147578": Path("/tmp/purecue_studio_foley/allberto_147578.ogg"),
+        "pool_break_204187": CACHE_DIR / "fs_break.ogg",
+        "ball_fall_wood_441857": CACHE_DIR / "fs_ball_fall.ogg",
+        "snooker_chalk_365477": CACHE_DIR / "fs_chalk.ogg",
+    }
+
+    for key, url in FREESOUND_SOURCES.items():
         dst = CACHE_DIR / f"{key}.ogg"
         if not dst.exists() or dst.stat().st_size < 1024:
-            req = urllib.request.Request(url, headers={"User-Agent": "PureCueOpenSource/1.0"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                dst.write_bytes(resp.read())
+            alias = studio_cache_alias.get(key)
+            if alias and alias.exists() and alias.stat().st_size > 1024:
+                shutil.copyfile(alias, dst)
+            else:
+                req = urllib.request.Request(url, headers={"User-Agent": "PureCueOpenSource/1.0"})
+                with urllib.request.urlopen(req, timeout=25) as resp:
+                    dst.write_bytes(resp.read())
     return pt_dir / "pooltool" / "sounds"
 
 
@@ -96,308 +112,368 @@ def load_mono_48k(path: Path) -> np.ndarray:
     if sr != SR:
         g = math.gcd(SR, sr)
         data = sig.resample_poly(data, SR // g, sr // g)
-    # Remove sub-38Hz mic stand rumble / DC offset
-    sos = sig.butter(2, 38.0, btype="highpass", fs=SR, output="sos")
-    data = sig.sosfilt(sos, data)
     return data
 
 
+def slice_at_sec(
+    x: np.ndarray,
+    center_sec: float,
+    dur_s: float,
+    search_win_s: float = 0.09,
+    fade_out_s: float = 0.035,
+) -> np.ndarray:
+    c = int(center_sec * SR)
+    hw = int(search_win_s * SR)
+    s0 = max(0, c - hw)
+    s1 = min(len(x), c + hw)
+    pk = s0 + int(np.argmax(np.abs(x[s0:s1])))
+    pk_val = float(np.abs(x[pk])) + 1e-12
+    # Backtrack up to 3.5ms before peak to catch exact physical wave arrival (<0.25 ms lead)
+    lookback = max(0, pk - int(0.0035 * SR))
+    onset = pk
+    for i in range(lookback, pk):
+        if abs(x[i]) >= pk_val * 0.05:
+            onset = max(0, i - 10)
+            break
+    end = min(len(x), onset + int(dur_s * SR))
+    clip = x[onset:end].copy()
+    clip -= np.mean(clip)
+    # 0.25ms micro click-guard fade-in
+    fi = min(12, len(clip))
+    if fi > 1:
+        clip[:fi] *= np.linspace(0.0, 1.0, fi)
+    fo = min(int(fade_out_s * SR), max(16, len(clip) // 3))
+    if len(clip) > fo:
+        clip[-fo:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fo)))
+    return clip
+
+
+def trim_onset_and_envelope(x: np.ndarray, max_dur_s: float, fade_out_s: float = 0.03) -> np.ndarray:
+    if len(x) == 0:
+        return np.zeros(int(SR * 0.05))
+    peak = float(np.max(np.abs(x))) + 1e-12
+    idx = np.where(np.abs(x) >= peak * 0.045)[0]
+    start = max(0, int(idx[0]) - 10) if len(idx) > 0 else 0
+    end = min(len(x), start + int(max_dur_s * SR))
+    out = x[start:end].copy()
+    out -= np.mean(out)
+    fi = min(10, len(out))
+    if fi > 1:
+        out[:fi] *= np.linspace(0.0, 1.0, fi)
+    fo = min(int(fade_out_s * SR), max(16, len(out) // 3))
+    if len(out) > fo:
+        out[-fo:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fo)))
+    return out
+
+
 def lowpass(x: np.ndarray, cutoff_hz: float, order: int = 2) -> np.ndarray:
-    c = min(SR * 0.46, max(80.0, cutoff_hz))
-    sos = sig.butter(order, c, btype="lowpass", fs=SR, output="sos")
+    sos = sig.butter(order, min(cutoff_hz, SR * 0.46), btype="low", fs=SR, output="sos")
     return sig.sosfilt(sos, x)
 
 
 def highpass(x: np.ndarray, cutoff_hz: float, order: int = 2) -> np.ndarray:
-    c = min(SR * 0.42, max(25.0, cutoff_hz))
-    sos = sig.butter(order, c, btype="highpass", fs=SR, output="sos")
+    sos = sig.butter(order, max(20.0, cutoff_hz), btype="high", fs=SR, output="sos")
     return sig.sosfilt(sos, x)
 
 
-def peaking_eq(x: np.ndarray, freq_hz: float, q: float, gain_db: float) -> np.ndarray:
-    A = 10.0 ** (gain_db / 40.0)
-    w0 = 2.0 * math.pi * freq_hz / SR
+def peaking_eq(x: np.ndarray, f0_hz: float, q: float, gain_db: float) -> np.ndarray:
+    a = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * math.pi * f0_hz / SR
     alpha = math.sin(w0) / (2.0 * q)
-    cosw = math.cos(w0)
-    b0 = 1.0 + alpha * A
-    b1 = -2.0 * cosw
-    b2 = 1.0 - alpha * A
-    a0 = 1.0 + alpha / A
-    a1 = -2.0 * cosw
-    a2 = 1.0 - alpha / A
-    b = np.array([b0, b1, b2]) / a0
-    a = np.array([1.0, a1 / a0, a2 / a0])
-    return sig.lfilter(b, a, x)
+    b0 = 1.0 + alpha * a
+    b1 = -2.0 * math.cos(w0)
+    b2 = 1.0 - alpha * a
+    a0 = 1.0 + alpha / a
+    a1 = -2.0 * math.cos(w0)
+    a2 = 1.0 - alpha / a
+    b = np.array([b0 / a0, b1 / a0, b2 / a0])
+    a_c = np.array([1.0, a1 / a0, a2 / a0])
+    return sig.lfilter(b, a_c, x)
 
 
 def pitch_resample(x: np.ndarray, semitones: float) -> np.ndarray:
-    if abs(semitones) < 1e-4:
-        return x.copy()
     ratio = 2.0 ** (semitones / 12.0)
     new_len = max(32, int(round(len(x) / ratio)))
-    idx = np.linspace(0, len(x) - 1, new_len)
-    return np.interp(idx, np.arange(len(x)), x)
+    old_idx = np.linspace(0.0, 1.0, len(x))
+    new_idx = np.linspace(0.0, 1.0, new_len)
+    return np.interp(new_idx, old_idx, x)
 
 
-def trim_onset_and_envelope(
-    x: np.ndarray,
-    max_dur_s: float,
-    onset_rel_thresh: float = 0.045,
-    pre_samples: int = 10,
-    fade_out_s: float = 0.025,
-) -> np.ndarray:
-    pk = float(np.max(np.abs(x)))
-    if pk < 1e-7:
-        return np.zeros(int(SR * 0.05))
-    idx_hits = np.where(np.abs(x) >= pk * onset_rel_thresh)[0]
-    start = max(0, int(idx_hits[0]) - pre_samples) if len(idx_hits) > 0 else 0
-    end = min(len(x), start + int(SR * max_dur_s))
-    seg = x[start:end].copy()
-
-    # Tiny 8-sample (0.16ms) anti-click attack ramp
-    if len(seg) > 16:
-        seg[:8] *= np.linspace(0.0, 1.0, 8)
-    fade_n = min(len(seg) // 2, max(32, int(SR * fade_out_s)))
-    if fade_n > 0:
-        win = 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, fade_n)))
-        seg[-fade_n:] *= win
-    return seg
+def write_wav_mono(filename: str, data: np.ndarray, peak: float = 0.90) -> None:
+    mx = float(np.max(np.abs(data)))
+    out = (data / mx) * peak if mx > 1e-9 else data
+    sf.write(str(OUT_DIR / filename), np.clip(out, -0.99, 0.99).astype(np.float32), SR, subtype="PCM_16")
 
 
-def extract_top_transients(
-    x: np.ndarray,
-    count: int,
-    win_s: float = 0.16,
-    min_sep_s: float = 0.20,
-) -> list[np.ndarray]:
-    env = sig.medfilt(np.abs(x), kernel_size=5)
-    pk = float(np.max(env))
-    if pk < 1e-6:
-        return [x[: int(SR * win_s)].copy()]
-    peaks, props = sig.find_peaks(env, height=pk * 0.16, distance=int(SR * min_sep_s))
-    if len(peaks) == 0:
-        return [trim_onset_and_envelope(x, win_s)]
-    order = np.argsort(props["peak_heights"])[::-1]
-    chosen = sorted(peaks[order[: max(count, 4)]])
-    clips: list[np.ndarray] = []
-    for p in chosen:
-        s0 = max(0, int(p) - int(SR * 0.008))
-        s1 = min(len(x), int(p) + int(SR * (win_s + 0.04)))
-        clips.append(trim_onset_and_envelope(x[s0:s1], win_s, fade_out_s=min(0.035, win_s * 0.35)))
-    return clips
+def write_wav_stereo(filename: str, left: np.ndarray, right: np.ndarray) -> None:
+    stereo = np.stack([left, right], axis=1)
+    sf.write(str(OUT_DIR / filename), np.clip(stereo, -0.99, 0.99).astype(np.float32), SR, subtype="PCM_16")
 
 
-def write_wav_mono(name: str, x: np.ndarray, peak: float = 0.88) -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    mx = float(np.max(np.abs(x)))
-    y = (x * (peak / mx)) if mx > 1e-8 else x
-    y = np.clip(y, -0.99, 0.99)
-    sf.write(str(OUT_DIR / name), y.astype(np.float32), SR, subtype="PCM_16")
+def mix_into(dst: np.ndarray, src: np.ndarray, gain: float = 1.0, offset_s: float = 0.0) -> None:
+    off = max(0, int(offset_s * SR))
+    if off >= len(dst):
+        return
+    n = min(len(dst) - off, len(src))
+    if n > 0:
+        dst[off : off + n] += gain * src[:n]
 
 
-def write_wav_stereo(name: str, left: np.ndarray, right: np.ndarray, peak: float = 0.76) -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    mx = max(float(np.max(np.abs(left))), float(np.max(np.abs(right))), 1e-8)
-    st = np.column_stack([left * (peak / mx), right * (peak / mx)])
-    st = np.clip(st, -0.99, 0.99)
-    sf.write(str(OUT_DIR / name), st.astype(np.float32), SR, subtype="PCM_16")
+def build_whisper_cloth_roll() -> np.ndarray:
+    """Subtle, velvety Strachan 6811 worsted wool + 45mm stone slate micro-rumble."""
+    rng = np.random.default_rng(202612)
+    n = int(SR * 3.0)
+    white = rng.standard_normal(n)
+    slate = lowpass(highpass(white, 48.0, order=2), 185.0, order=3) * 0.72
+    nap = lowpass(highpass(rng.standard_normal(n), 200.0, order=2), 540.0, order=2) * 0.16
+    raw = slate + nap
+    fade_n = int(SR * 0.5)
+    body_len = n - fade_n
+    loop = raw[:body_len].copy()
+    w = np.linspace(0.0, 1.0, fade_n)
+    loop[:fade_n] = loop[:fade_n] * np.sqrt(w) + raw[body_len:] * np.sqrt(1.0 - w)
+    return loop
 
 
-def build_room_ir(rt60: float, dims: tuple[float, float, float], lp_hz: float, seed: int) -> tuple[np.ndarray, np.ndarray]:
+def build_room_ir(rt60: float, room_dims: tuple[float, float, float], brightness_hz: float, seed: int) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
-    dur = min(1.25, rt60 * 1.1)
-    n = int(SR * dur)
-    left = np.zeros(n)
-    right = np.zeros(n)
-    lx, ly, lz = dims
-    c_sound = 343.0
-    decay = 6.9078 / rt60
-
+    n = int(SR * min(0.72, rt60 * 0.9))
+    t = np.arange(n) / SR
+    c_air = 343.0
+    lx, ly, lz = room_dims
+    ir_l = np.zeros(n)
+    ir_r = np.zeros(n)
+    src_p = np.array([0.15, 0.82, 0.05])
+    ear_l = np.array([-0.85, 1.48, -0.09])
+    ear_r = np.array([-0.85, 1.48, +0.09])
+    direct_d = float(np.linalg.norm(src_p - 0.5 * (ear_l + ear_r)))
     for ix in range(-2, 3):
-        for iy in range(-2, 3):
+        for iy in range(-1, 2):
             for iz in range(-2, 3):
-                if ix == 0 and iy == 0 and iz == 0:
-                    continue
-                dist = math.sqrt((ix * lx) ** 2 + (iy * ly) ** 2 + (iz * lz) ** 2)
-                idx = int((dist / c_sound) * SR)
-                if idx >= n:
-                    continue
                 order = abs(ix) + abs(iy) + abs(iz)
-                atten = (0.72 ** order) / max(1.0, dist * 0.48)
-                pan = max(-0.88, min(0.88, (iz * lz) / max(1.0, dist)))
-                sign = -1.0 if (order % 2 == 1) else 1.0
-                left[idx] += sign * atten * math.sqrt(0.5 * (1.0 - pan))
-                right[idx] += sign * atten * math.sqrt(0.5 * (1.0 + pan))
-
-    tail_s = int(0.016 * SR)
-    t = np.arange(n - tail_s) / SR
-    env = 0.24 * np.exp(-decay * (t + 0.016)) * (1.0 - np.exp(-t / 0.018))
-    left[tail_s:] += env * rng.standard_normal(n - tail_s)
-    right[tail_s:] += env * rng.standard_normal(n - tail_s)
-    return lowpass(left, lp_hz), lowpass(right, lp_hz)
-
-
-def build_seamless_cloth_roll() -> np.ndarray:
-    """Real continuous broadband stone-slate + worsted-wool rolling bed (zero tonal drone!)."""
-    rng = np.random.default_rng(2026)
-    dur = 3.0
-    n = int(SR * dur)
-    # Generate circular white noise via FFT random phases shaped to real slate+cloth transfer curve
-    freqs = np.fft.rfftfreq(n, 1.0 / SR)
-    slate_band = np.exp(-((freqs - 105.0) / 58.0) ** 2) * (freqs > 35.0)
-    wool_band = 0.34 * np.exp(-((freqs - 480.0) / 290.0) ** 2)
-    mag = (slate_band + wool_band) * rng.uniform(0.75, 1.25, size=len(freqs))
-    mag[0] = 0.0
-    phases = rng.uniform(0, 2.0 * math.pi, size=len(freqs))
-    spec = mag * np.exp(1j * phases)
-    return np.fft.irfft(spec, n=n)
+                if order == 0 or order > 4:
+                    continue
+                img = np.array([
+                    (ix * lx) + ((-1) ** ix) * src_p[0],
+                    (iy * ly) + ((-1) ** iy) * src_p[1],
+                    (iz * lz) + ((-1) ** iz) * src_p[2],
+                ])
+                for ear, buf in ((ear_l, ir_l), (ear_r, ir_r)):
+                    dist = float(np.linalg.norm(img - ear))
+                    idx = int(((dist - direct_d) / c_air) * SR)
+                    if 18 <= idx < n:
+                        buf[idx] += (0.74 ** order) / (1.0 + (dist - direct_d) * 0.45)
+    decay = np.exp(-6.91 * t / rt60) * (1.0 - np.exp(-t / 0.014))
+    tail_l = lowpass(rng.standard_normal(n) * decay, brightness_hz)
+    tail_r = lowpass(rng.standard_normal(n) * decay, brightness_hz)
+    out_l = lowpass(ir_l, brightness_hz * 1.15) * 0.5 + tail_l * 0.14
+    out_r = lowpass(ir_r, brightness_hz * 1.15) * 0.5 + tail_r * 0.14
+    pk = max(float(np.max(np.abs(out_l))), float(np.max(np.abs(out_r))), 1e-8)
+    return (out_l / pk) * 0.42, (out_r / pk) * 0.42
 
 
 def main() -> None:
-    print("==> Fetching & mastering real-recorded CC0 + Apache-2.0 48kHz billiard audio...")
+    print("==> Mastering PureCue V6.2 96kHz Studio & Real Snooker Tournament 48kHz Audio Bank...")
     pt_sounds = ensure_sources()
 
-    # Load real recordings
-    pt_ball = trim_onset_and_envelope(load_mono_48k(pt_sounds / "ball.ogg"), 0.095, fade_out_s=0.025)
-    pt_cue = trim_onset_and_envelope(load_mono_48k(pt_sounds / "cue.ogg"), 0.085, fade_out_s=0.022)
-    pt_cushion = trim_onset_and_envelope(load_mono_48k(pt_sounds / "cushion.ogg"), 0.135, fade_out_s=0.035)
-    pt_pocket = trim_onset_and_envelope(load_mono_48k(pt_sounds / "pocket.ogg"), 0.22, fade_out_s=0.045)
+    pt_ball = trim_onset_and_envelope(load_mono_48k(pt_sounds / "ball.ogg"), 0.075, fade_out_s=0.022)
+    pt_cushion = trim_onset_and_envelope(load_mono_48k(pt_sounds / "cushion.ogg"), 0.12, fade_out_s=0.035)
+    pt_pocket = trim_onset_and_envelope(load_mono_48k(pt_sounds / "pocket.ogg"), 0.28, fade_out_s=0.06)
 
-    fs_clack = trim_onset_and_envelope(load_mono_48k(CACHE_DIR / "fs_ball_clack.ogg"), 0.11, fade_out_s=0.028)
-    fs_multi_hits = extract_top_transients(load_mono_48k(CACHE_DIR / "fs_balls_multi.ogg"), 4, win_s=0.11)
-    fs_table_hits = extract_top_transients(load_mono_48k(CACHE_DIR / "fs_table_hit.ogg"), 2, win_s=0.11)
-    fs_cues = extract_top_transients(load_mono_48k(CACHE_DIR / "fs_cue_x3.ogg"), 3, win_s=0.10, min_sep_s=0.35)
-    fs_cue_one = trim_onset_and_envelope(load_mono_48k(CACHE_DIR / "fs_cue_single.ogg"), 0.10, fade_out_s=0.025)
-    fs_break_raw = trim_onset_and_envelope(load_mono_48k(CACHE_DIR / "fs_break.ogg"), 0.16, fade_out_s=0.04)
-    fs_pots = extract_top_transients(load_mono_48k(CACHE_DIR / "fs_snooker_pot.ogg"), 3, win_s=0.32, min_sep_s=0.45)
-    fs_falls = extract_top_transients(load_mono_48k(CACHE_DIR / "fs_ball_fall.ogg"), 3, win_s=0.18, min_sep_s=0.18)
-    fs_chalk_raw = load_mono_48k(CACHE_DIR / "fs_chalk.ogg")
+    kvv_cue_hit = load_mono_48k(CACHE_DIR / "kvv_cue_hit_851086.ogg")
+    kvv_cue_strike = load_mono_48k(CACHE_DIR / "kvv_cue_strike_830221.ogg")
+    kvv_ball_imp = load_mono_48k(CACHE_DIR / "kvv_ball_impact_851087.ogg")
+    kvv_ball_multi = load_mono_48k(CACHE_DIR / "kvv_ball_multi_851088.ogg")
+    kvv_pkt_full = load_mono_48k(CACHE_DIR / "kvv_pocket_full_851089.ogg")
+    kvv_pkt_empty = load_mono_48k(CACHE_DIR / "kvv_pocket_empty_851090.ogg")
 
-    # 1. Multi-velocity & Round-Robin Real Phenolic Ball-Ball Impacts
-    raw_balls = [pt_ball, fs_clack] + fs_multi_hits[:2] + fs_table_hits[:1]
-    for idx in range(3):
-        base = raw_balls[idx % len(raw_balls)]
-        # Soft touch: warm phenolic tap (roll off > 3.2 kHz harshness, gentle transient)
-        soft = lowpass(pitch_resample(base, -0.35 + idx * 0.3), 3300.0)
-        write_wav_mono(f"ball_hit_soft_{idx + 1}.wav", soft, peak=0.72)
+    snk_match = load_mono_48k(CACHE_DIR / "snooker_match_218168.ogg")
+    pool_147 = load_mono_48k(CACHE_DIR / "pool_table_147578.ogg")
+    brk_204 = load_mono_48k(CACHE_DIR / "pool_break_204187.ogg")
+    wood_fall_raw = load_mono_48k(CACHE_DIR / "ball_fall_wood_441857.ogg")
+    chalk_raw = load_mono_48k(CACHE_DIR / "snooker_chalk_365477.ogg")
 
-        # Medium crisp hit: natural close-mic phenolic clack
-        med = peaking_eq(lowpass(pitch_resample(base, -0.15 + idx * 0.2), 6800.0), 1650.0, 1.2, 1.8)
-        write_wav_mono(f"ball_hit_med_{idx + 1}.wav", med, peak=0.86)
+    # =========================================================================
+    # 1. REAL SNOOKER & STUDIO PHENOLIC BALL-TO-BALL IMPACTS (Crisp Crucible TV Table-Mic "嗒！")
+    # =========================================================================
+    # Studio KVV phenolic clicks + isolated real 12ft Snooker match clicks (#218168)
+    b_kvv_1 = slice_at_sec(kvv_ball_imp, 0.048, 0.072, fade_out_s=0.022)
+    b_kvv_2 = slice_at_sec(kvv_ball_imp, 2.040, 0.072, fade_out_s=0.022)
+    b_snk_1 = lowpass(highpass(slice_at_sec(snk_match, 213.646, 0.068, fade_out_s=0.022), 100.0), 6400.0)
+    b_snk_2 = lowpass(highpass(slice_at_sec(snk_match, 285.247, 0.068, fade_out_s=0.022), 100.0), 6400.0)
+    b_snk_3 = lowpass(highpass(slice_at_sec(snk_match, 384.006, 0.068, fade_out_s=0.022), 100.0), 6400.0)
 
-        # Hard hit: full-bandwidth phenolic snap + slate coupling punch
-        hard = peaking_eq(pitch_resample(base, 0.1 + idx * 0.22), 2100.0, 1.1, 2.8)
-        hard = peaking_eq(hard, 125.0, 1.0, 2.2)
-        write_wav_mono(f"ball_hit_hard_{idx + 1}.wav", hard, peak=0.94)
+    # Soft touch kisses: warm, dry phenolic click
+    write_wav_mono("ball_hit_soft_1.wav", lowpass(b_kvv_1, 3400.0), peak=0.72)
+    write_wav_mono("ball_hit_soft_2.wav", lowpass(b_kvv_2, 3600.0), peak=0.72)
+    write_wav_mono("ball_hit_soft_3.wav", lowpass(pt_ball, 3500.0), peak=0.72)
 
-    # Power Break primary ball crack (ultra-punchy real phenolic impact)
-    brk1 = peaking_eq(pitch_resample(pt_ball, 0.3), 2400.0, 1.0, 3.6)
-    brk2 = peaking_eq(fs_clack, 2200.0, 1.0, 3.4)
-    # Blend subtle real break transient body
-    n_b1 = min(len(brk1), len(fs_break_raw))
-    brk1[:n_b1] = 0.78 * brk1[:n_b1] + 0.25 * fs_break_raw[:n_b1]
-    write_wav_mono("ball_hit_break_1.wav", brk1, peak=0.96)
-    write_wav_mono("ball_hit_break_2.wav", brk2, peak=0.96)
+    # Medium positional impacts: Crucible broadcast phenolic clarity (1.8-3.4 kHz presence + clean slate thump)
+    med1 = np.zeros(int(SR * 0.072))
+    mix_into(med1, b_kvv_2, 0.72)
+    mix_into(med1, lowpass(b_snk_1, 6800.0), 0.48)
+    med2 = np.zeros(int(SR * 0.072))
+    mix_into(med2, pt_ball, 0.68)
+    mix_into(med2, lowpass(b_snk_3, 6800.0), 0.50)
+    med3 = np.zeros(int(SR * 0.072))
+    mix_into(med3, b_kvv_1, 0.68)
+    mix_into(med3, lowpass(b_snk_2, 6500.0), 0.46)
+    write_wav_mono("ball_hit_med_1.wav", trim_onset_and_envelope(med1, 0.072), peak=0.86)
+    write_wav_mono("ball_hit_med_2.wav", trim_onset_and_envelope(med2, 0.072), peak=0.86)
+    write_wav_mono("ball_hit_med_3.wav", trim_onset_and_envelope(med3, 0.072), peak=0.86)
 
-    # 2. Real Recorded Cue-Tip Strikes across Soft / Med / Hard Leather & Phenolic Break/Jump Tips
-    cue_pool = fs_cues + [pt_cue, fs_cue_one]
-    c_soft_src = cue_pool[0]
-    c_med_src = pt_cue
-    c_hard_src = cue_pool[min(1, len(cue_pool) - 1)]
+    # Hard crisp potting impacts: bright, authoritative phenolic crack!
+    hard1 = np.zeros(int(SR * 0.076))
+    mix_into(hard1, peaking_eq(b_snk_2, 2450.0, 1.2, 2.5), 0.72)
+    mix_into(hard1, b_kvv_2, 0.58)
+    hard2 = np.zeros(int(SR * 0.076))
+    mix_into(hard2, peaking_eq(b_snk_1, 2300.0, 1.2, 2.5), 0.70)
+    mix_into(hard2, pt_ball, 0.62)
+    hard3 = np.zeros(int(SR * 0.076))
+    mix_into(hard3, peaking_eq(b_snk_3, 2500.0, 1.2, 2.4), 0.72)
+    mix_into(hard3, b_kvv_1, 0.58)
+    write_wav_mono("ball_hit_hard_1.wav", trim_onset_and_envelope(hard1, 0.075), peak=0.94)
+    write_wav_mono("ball_hit_hard_2.wav", trim_onset_and_envelope(hard2, 0.075), peak=0.94)
+    write_wav_mono("ball_hit_hard_3.wav", trim_onset_and_envelope(hard3, 0.075), peak=0.94)
 
-    write_wav_mono("tip_soft_low.wav", lowpass(c_soft_src, 2400.0), peak=0.76)
-    write_wav_mono("tip_soft_high.wav", peaking_eq(lowpass(c_soft_src, 4200.0), 520.0, 1.1, 2.4), peak=0.88)
+    # Power Break Cluster Impacts: real KVV multi-ball break impact + #204187 break crack
+    b_multi_1 = lowpass(slice_at_sec(kvv_ball_multi, 9.100, 0.095, fade_out_s=0.03), 7800.0)
+    b_multi_2 = lowpass(slice_at_sec(kvv_ball_multi, 12.077, 0.095, fade_out_s=0.03), 7800.0)
+    brk_src = trim_onset_and_envelope(brk_204, 0.095, fade_out_s=0.03)
+    brk1 = np.zeros(int(SR * 0.095))
+    mix_into(brk1, b_multi_1, 0.75)
+    mix_into(brk1, brk_src, 0.55)
+    brk2 = np.zeros(int(SR * 0.095))
+    mix_into(brk2, b_multi_2, 0.75)
+    mix_into(brk2, hard1, 0.55)
+    write_wav_mono("ball_hit_break_1.wav", trim_onset_and_envelope(brk1, 0.092), peak=0.98)
+    write_wav_mono("ball_hit_break_2.wav", trim_onset_and_envelope(brk2, 0.092), peak=0.98)
 
-    write_wav_mono("tip_med_low.wav", lowpass(c_med_src, 3400.0), peak=0.80)
-    write_wav_mono("tip_med_high.wav", peaking_eq(c_med_src, 740.0, 1.1, 2.5), peak=0.90)
+    # =========================================================================
+    # 2. 96kHz STUDIO LEATHER & PHENOLIC CUE-TIP STRIKES (`kvv_cue_hit_851086` — Warm Ash + Leather Punch!)
+    # =========================================================================
+    # Five distinct real studio leather-tip strikes with rich 180-450Hz ash shaft & slate resonance:
+    cue_soft_a = lowpass(slice_at_sec(kvv_cue_hit, 0.109, 0.075, fade_out_s=0.025), 4200.0)
+    cue_soft_b = lowpass(slice_at_sec(kvv_cue_hit, 5.985, 0.075, fade_out_s=0.025), 4800.0)
+    cue_med_a = lowpass(slice_at_sec(kvv_cue_hit, 1.558, 0.078, fade_out_s=0.025), 5600.0)
+    cue_med_b = lowpass(slice_at_sec(kvv_cue_hit, 4.593, 0.078, fade_out_s=0.025), 6200.0)
+    cue_hard_a = lowpass(slice_at_sec(kvv_cue_hit, 3.058, 0.080, fade_out_s=0.025), 6800.0)
+    cue_hard_b = lowpass(slice_at_sec(kvv_cue_strike, 4.487, 0.080, fade_out_s=0.025), 7200.0)
 
-    write_wav_mono("tip_hard_low.wav", peaking_eq(lowpass(c_hard_src, 4800.0), 920.0, 1.2, 2.0), peak=0.84)
-    write_wav_mono("tip_hard_high.wav", peaking_eq(c_hard_src, 1350.0, 1.1, 3.2), peak=0.93)
+    write_wav_mono("tip_soft_low.wav", lowpass(cue_soft_a, 3000.0), peak=0.78)
+    write_wav_mono("tip_soft_high.wav", peaking_eq(cue_soft_b, 320.0, 1.0, 2.2), peak=0.88)
+    write_wav_mono("tip_med_low.wav", cue_soft_b, peak=0.82)
+    write_wav_mono("tip_med_high.wav", peaking_eq(cue_med_a, 380.0, 1.0, 2.4), peak=0.91)
+    write_wav_mono("tip_hard_low.wav", cue_med_b, peak=0.85)
+    h_high = np.zeros(int(SR * 0.080))
+    mix_into(h_high, peaking_eq(cue_hard_a, 420.0, 1.0, 2.6), 0.78)
+    mix_into(h_high, cue_hard_b, 0.36)
+    write_wav_mono("tip_hard_high.wav", trim_onset_and_envelope(h_high, 0.078), peak=0.94)
 
-    # Phenolic break/jump tip: crisp glass-phenolic click + stiff carbon/ash shaft snap!
-    phen = np.zeros(max(len(pt_cue), len(pt_ball)))
-    cue_up = peaking_eq(pitch_resample(pt_cue, 2.2), 1900.0, 1.1, 3.5)
-    nc = min(len(phen), len(cue_up))
-    phen[:nc] += 0.65 * cue_up[:nc]
-    nb = min(len(phen), len(pt_ball))
-    phen[:nb] += 0.55 * highpass(pt_ball[:nb], 900.0)
-    write_wav_mono("tip_phenolic_break.wav", trim_onset_and_envelope(phen, 0.085), peak=0.96)
+    phen = np.zeros(int(SR * 0.082))
+    mix_into(phen, cue_hard_b, 0.70)
+    mix_into(phen, cue_hard_a, 0.55)
+    write_wav_mono("tip_phenolic_break.wav", trim_onset_and_envelope(phen, 0.080), peak=0.97)
 
-    # Miscue chalk/leather slip
-    miscue = highpass(pitch_resample(c_hard_src, 4.5), 1100.0)
-    miscue = peaking_eq(miscue, 2650.0, 3.2, 7.5)
-    write_wav_mono("miscue_slip.wav", trim_onset_and_envelope(miscue, 0.12), peak=0.86)
+    miscue = highpass(pitch_resample(cue_hard_b, 3.8), 1200.0)
+    miscue = peaking_eq(lowpass(miscue, 7500.0), 2750.0, 2.8, 6.0)
+    write_wav_mono("miscue_slip.wav", trim_onset_and_envelope(miscue, 0.11), peak=0.86)
 
-    # 3. Real Recorded Rubber Cushion Thuds & Pocket Jaw Rattle ("晃袋")
-    cush_soft = lowpass(pt_cushion, 620.0)
-    cush_hard = peaking_eq(lowpass(pt_cushion, 1850.0), 125.0, 0.9, 3.8)
-    # Jaw rattle: stiffer vulcanized pocket facing + tighter decay so rapid 6-15ms double/triple taps cut cleanly!
-    jaw = trim_onset_and_envelope(peaking_eq(pitch_resample(pt_cushion, 2.4), 210.0, 1.1, 3.2), 0.075, fade_out_s=0.022)
-    write_wav_mono("cushion_soft.wav", cush_soft, peak=0.78)
-    write_wav_mono("cushion_hard.wav", cush_hard, peak=0.90)
+    # =========================================================================
+    # 3. RUBBER CUSHION THUDS & VULCANIZED POCKET JAW RATTLE ("晃袋")
+    # =========================================================================
+    write_wav_mono("cushion_soft.wav", lowpass(pt_cushion, 650.0), peak=0.78)
+    write_wav_mono("cushion_hard.wav", peaking_eq(lowpass(pt_cushion, 1950.0), 135.0, 0.9, 3.5), peak=0.90)
+    jaw = trim_onset_and_envelope(
+        peaking_eq(pitch_resample(pt_cushion, 2.2), 230.0, 1.1, 3.0), 0.070, fade_out_s=0.020
+    )
     write_wav_mono("jaw_rattle.wav", jaw, peak=0.88)
 
-    # 4. Pocket Drops: Soft Roll-In ("落袋"), Firm Drop, & Explosive Leather/Brass Slam ("响袋"!)
-    pot_soft_src = fs_pots[0] if len(fs_pots) > 0 else pt_pocket
-    write_wav_mono("pocket_drop_soft.wav", lowpass(pot_soft_src, 2800.0), peak=0.80)
+    # =========================================================================
+    # 4. TOURNAMENT POCKET DROPS ("落袋") & AUTHORITATIVE LEATHER/IRON POCKET SLAMS ("响袋"!)
+    # =========================================================================
+    # Studio empty/full pocket recordings (down-filtered cleanly below 4.8kHz to remove ultrasonic mic hiss!)
+    pkt_emp_1 = lowpass(slice_at_sec(kvv_pkt_empty, 0.162, 0.28, fade_out_s=0.055), 4200.0)
+    pkt_emp_2 = lowpass(slice_at_sec(kvv_pkt_empty, 1.667, 0.24, fade_out_s=0.050), 4600.0)
+    pkt_emp_4 = lowpass(slice_at_sec(kvv_pkt_empty, 6.136, 0.30, fade_out_s=0.060), 4400.0)
+    pkt_full_1 = lowpass(slice_at_sec(kvv_pkt_full, 4.016, 0.32, fade_out_s=0.065), 4600.0)
+    pkt_full_2 = lowpass(slice_at_sec(kvv_pkt_full, 7.809, 0.34, fade_out_s=0.065), 4800.0)
 
-    pot_fast = np.zeros(int(SR * 0.28))
-    pf_a = pt_pocket
-    pot_fast[: min(len(pot_fast), len(pf_a))] += 0.85 * pf_a[: min(len(pot_fast), len(pf_a))]
-    if len(fs_pots) > 1:
-        pf_b = fs_pots[1]
-        off = int(SR * 0.035)
-        n_b = min(len(pot_fast) - off, len(pf_b))
-        if n_b > 0:
-            pot_fast[off : off + n_b] += 0.55 * pf_b[:n_b]
-    write_wav_mono("pocket_drop_fast.wav", trim_onset_and_envelope(pot_fast, 0.28, fade_out_s=0.05), peak=0.90)
+    # Deep leather pocket-hood & solid wood cabinet thumps from #147578 real table recording
+    hood_thud_1 = lowpass(slice_at_sec(pool_147, 10.538, 0.22, fade_out_s=0.05), 850.0)
+    hood_thud_2 = lowpass(slice_at_sec(pool_147, 1.363, 0.22, fade_out_s=0.05), 950.0)
 
-    # Explosive Chinese 8-Ball / Pool "响袋" (`pocket_slam_loud.wav`):
-    # Hard leather pocket shield THWACK at t=0 + crisp brass/rail resonance + pocket basket drop settle at t=55ms!
-    slam = np.zeros(int(SR * 0.34))
-    hood_thwack = peaking_eq(pitch_resample(pt_cushion, 1.2), 180.0, 0.85, 5.0)
-    leather_snap = peaking_eq(highpass(pt_cue, 500.0), 1450.0, 1.0, 4.5)
-    slam[: min(len(slam), len(hood_thwack))] += 0.95 * hood_thwack[: min(len(slam), len(hood_thwack))]
-    slam[: min(len(slam), len(leather_snap))] += 0.78 * leather_snap[: min(len(slam), len(leather_snap))]
-    drop_tail = fs_pots[-1] if len(fs_pots) > 0 else pt_pocket
-    off_d = int(SR * 0.052)
-    nd = min(len(slam) - off_d, len(drop_tail))
-    if nd > 0:
-        slam[off_d : off_d + nd] += 0.82 * drop_tail[:nd]
-    write_wav_mono("pocket_slam_loud.wav", trim_onset_and_envelope(slam, 0.34, fade_out_s=0.06), peak=0.98)
+    # (A) Gentle Snooker/Pool Roll-In Pocket Drop (`pocket_drop_soft.wav`):
+    # Warm leather/cotton-net thud + subtle wooden ball-runner settle
+    p_soft = np.zeros(int(SR * 0.30))
+    mix_into(p_soft, lowpass(pt_pocket, 3200.0), 0.78, offset_s=0.0)
+    mix_into(p_soft, lowpass(pkt_emp_1, 3000.0), 0.42, offset_s=0.018)
+    write_wav_mono("pocket_drop_soft.wav", trim_onset_and_envelope(p_soft, 0.30, fade_out_s=0.06), peak=0.82)
 
-    # 5. Dedicated Slate Jump Bounce (`slate_bounce.wav`) & Hardwood Floor Bounce (`wood_floor_bounce.wav`)
-    fall0 = fs_falls[0] if len(fs_falls) > 0 else pt_ball
-    # Stone slate bounce: heavy 45mm stone slab thud (140-260Hz) + damped cloth-muffled phenolic knock
-    slate_b = np.zeros(int(SR * 0.095))
-    sb_body = lowpass(peaking_eq(fall0, 210.0, 1.1, 4.5), 2400.0)
-    sb_thud = lowpass(pitch_resample(pt_cushion, 3.0), 480.0)
-    slate_b[: min(len(slate_b), len(sb_body))] += 0.75 * sb_body[: min(len(slate_b), len(sb_body))]
-    slate_b[: min(len(slate_b), len(sb_thud))] += 0.65 * sb_thud[: min(len(slate_b), len(sb_thud))]
-    write_wav_mono("slate_bounce.wav", trim_onset_and_envelope(slate_b, 0.09, fade_out_s=0.024), peak=0.88)
+    # (B) Crisp Medium-Fast Pocket Drop (`pocket_drop_fast.wav`):
+    # Firm leather shield tap + real studio ball dropping onto pocketed balls (`kvv_pocket_full`)!
+    p_fast = np.zeros(int(SR * 0.32))
+    mix_into(p_fast, hood_thud_1, 0.62, offset_s=0.0)
+    mix_into(p_fast, pt_pocket, 0.65, offset_s=0.004)
+    mix_into(p_fast, pkt_full_1, 0.72, offset_s=0.022)
+    write_wav_mono("pocket_drop_fast.wav", trim_onset_and_envelope(p_fast, 0.32, fade_out_s=0.06), peak=0.91)
 
-    # Hardwood floor bounce: resonant wood floor knock from real falling ball recording
-    wood_src = fs_falls[min(1, len(fs_falls) - 1)] if len(fs_falls) > 0 else fall0
-    wood_b = peaking_eq(lowpass(wood_src, 3800.0), 340.0, 1.2, 3.6)
+    # (C) Explosive Tournament Leather-Shield & Brass-Iron "响袋" (`pocket_slam_loud.wav` & `pocket_slam_loud_2.wav`):
+    # Stage 1 (t=0 ms): Heavy cowhide pocket-hood + brass D-plate SMACK ("啪——咚！", punchy 130-380Hz + 1.1kHz leather crack)
+    # Stage 2 (t=38-55 ms): Real studio pocket basket drop & ball-rail rattle ("哐啷！")
+    slam1 = np.zeros(int(SR * 0.36))
+    leather_smack_1 = peaking_eq(lowpass(pkt_emp_2, 3600.0), 1150.0, 1.0, 3.8)
+    cabinet_punch_1 = peaking_eq(hood_thud_2, 165.0, 0.9, 4.8)
+    mix_into(slam1, cabinet_punch_1, 0.95, offset_s=0.0)
+    mix_into(slam1, leather_smack_1, 0.82, offset_s=0.0)
+    mix_into(slam1, lowpass(pt_cushion, 520.0), 0.55, offset_s=0.002)
+    mix_into(slam1, pkt_full_2, 0.85, offset_s=0.042)
+    mix_into(slam1, lowpass(pt_pocket, 2600.0), 0.55, offset_s=0.055)
+    write_wav_mono("pocket_slam_loud.wav", trim_onset_and_envelope(slam1, 0.36, fade_out_s=0.065), peak=0.98)
+
+    slam2 = np.zeros(int(SR * 0.36))
+    leather_smack_2 = peaking_eq(lowpass(pkt_emp_4, 3500.0), 1050.0, 1.0, 3.6)
+    cabinet_punch_2 = peaking_eq(hood_thud_1, 155.0, 0.9, 4.8)
+    mix_into(slam2, cabinet_punch_2, 0.95, offset_s=0.0)
+    mix_into(slam2, leather_smack_2, 0.80, offset_s=0.0)
+    mix_into(slam2, lowpass(pt_cushion, 480.0), 0.52, offset_s=0.002)
+    mix_into(slam2, pkt_full_1, 0.82, offset_s=0.046)
+    mix_into(slam2, lowpass(pt_pocket, 2800.0), 0.52, offset_s=0.058)
+    write_wav_mono("pocket_slam_loud_2.wav", trim_onset_and_envelope(slam2, 0.36, fade_out_s=0.065), peak=0.98)
+
+    # =========================================================================
+    # 5. STONE SLATE JUMP BOUNCE, HARDWOOD FLOOR BOUNCE & REAL SNOOKER CHALK
+    # =========================================================================
+    fall_clip = trim_onset_and_envelope(wood_fall_raw, 0.13, fade_out_s=0.03)
+    slate_b = np.zeros(int(SR * 0.090))
+    mix_into(slate_b, lowpass(peaking_eq(fall_clip, 210.0, 1.1, 4.2), 2300.0), 0.76)
+    mix_into(slate_b, lowpass(pitch_resample(pt_cushion, 2.8), 460.0), 0.62)
+    write_wav_mono("slate_bounce.wav", trim_onset_and_envelope(slate_b, 0.088, fade_out_s=0.024), peak=0.88)
+
+    wood_b = peaking_eq(lowpass(fall_clip, 3600.0), 330.0, 1.2, 3.5)
     write_wav_mono("wood_floor_bounce.wav", trim_onset_and_envelope(wood_b, 0.13, fade_out_s=0.03), peak=0.90)
 
-    # 6. Real Snooker Cue Chalking (`chalk_apply.wav`)
-    chalk_clips = extract_top_transients(fs_chalk_raw, 1, win_s=0.42, min_sep_s=0.3)
-    write_wav_mono("chalk_apply.wav", chalk_clips[0], peak=0.76)
+    # Chalk brush transient from #365477
+    c_env = np.convolve(np.abs(chalk_raw), np.ones(int(SR * 0.02)) / max(1, int(SR * 0.02)), mode="same")
+    c_pk = int(np.argmax(c_env))
+    chalk_clip = trim_onset_and_envelope(chalk_raw[max(0, c_pk - int(SR * 0.04)) : min(len(chalk_raw), c_pk + int(SR * 0.38))], 0.40, fade_out_s=0.06)
+    write_wav_mono("chalk_apply.wav", chalk_clip, peak=0.72)
 
-    # 7. Seamless Worsted Cloth + Stone Slate Rolling Loop & 3D Hall IRs
-    write_wav_mono("cloth_roll_loop.wav", build_seamless_cloth_roll(), peak=0.42)
+    # =========================================================================
+    # 6. WHISPER-QUIET CLOTH ROLL LOOP & SUBTLE EARLY-REFLECTION ROOM IRs
+    # =========================================================================
+    write_wav_mono("cloth_roll_loop.wav", build_whisper_cloth_roll(), peak=0.22)
 
-    ir_l, ir_r = build_room_ir(0.95, (16.0, 5.2, 14.0), 4200.0, 11)
+    ir_l, ir_r = build_room_ir(0.62, (15.0, 5.0, 13.0), 3600.0, 11)
     write_wav_stereo("ir_arena.wav", ir_l, ir_r)
-    ir_l, ir_r = build_room_ir(0.55, (11.5, 3.6, 9.5), 3400.0, 22)
+    ir_l, ir_r = build_room_ir(0.42, (11.0, 3.5, 9.0), 3100.0, 22)
     write_wav_stereo("ir_club.wav", ir_l, ir_r)
-    ir_l, ir_r = build_room_ir(0.38, (9.2, 3.4, 7.8), 5100.0, 33)
+    ir_l, ir_r = build_room_ir(0.28, (9.0, 3.3, 7.5), 4200.0, 33)
     write_wav_stereo("ir_studio.wav", ir_l, ir_r)
 
     wavs = sorted(OUT_DIR.glob("*.wav"))
     tot_kb = sum(p.stat().st_size for p in wavs) / 1024.0
-    print(f"==> Mastered {len(wavs)} real-recorded 48kHz WAV files ({tot_kb:.1f} KB) in {OUT_DIR}")
+    print(f"==> Mastered {len(wavs)} studio & tournament 48kHz WAV files ({tot_kb:.1f} KB) in {OUT_DIR}")
 
 
 if __name__ == "__main__":

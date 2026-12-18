@@ -28,8 +28,14 @@ export interface SnookerBreakTallyItem {
 }
 
 export type SnookerTimelineBead =
-  | { kind: 'pot'; ballId: number; colorHex: string; pointValue: number }
-  | { kind: 'turn_switch' };
+  | {
+      kind: 'pot';
+      player: 0 | 1;
+      ballId: number;
+      colorHex: string;
+      pointValue: number;
+    }
+  | { kind: 'turn_switch'; player: 0 | 1 };
 
 export interface ShotOutcomeSummary {
   isLegal: boolean;
@@ -704,10 +710,11 @@ export class CueSportRuleEngine {
     currentBalls: BallState[]
   ): BallState[] {
     if (decision === 'replay_here' && this.pendingFoulOffender !== null) {
+      const prevHolder = this.currentPlayer;
       this.currentPlayer = this.pendingFoulOffender;
       this.currentBreak = 0;
       this.snookerBreakTallies = [];
-      this.snookerFrameTimeline.push({ kind: 'turn_switch' });
+      this.snookerFrameTimeline.push({ kind: 'turn_switch', player: prevHolder });
       this.isFreeBallActive = false;
       this.nominatedFreeBallId = null;
       this.freeBallNominationLocked = false;
@@ -1249,6 +1256,7 @@ export class CueSportRuleEngine {
     }
     this.snookerFrameTimeline.push({
       kind: 'pot',
+      player: this.currentPlayer,
       ballId: ball.id,
       colorHex: ball.spec.primaryColor,
       pointValue: awardedPointValue,
@@ -1415,7 +1423,7 @@ export class CueSportRuleEngine {
       this.scores[opp] += maxFoulVal;
       this.currentBreak = 0;
       this.snookerBreakTallies = [];
-      this.snookerFrameTimeline.push({ kind: 'turn_switch' });
+      this.snookerFrameTimeline.push({ kind: 'turn_switch', player: p });
 
       // Official WPBSA Section 3 Rule 5: When only Black remains, the first score OR FOUL ends the frame
       // (unless scores are tied -> Respotted Black!)
@@ -1600,10 +1608,10 @@ export class CueSportRuleEngine {
       };
     }
 
-    // Legal safety / miss pot -> Turn Switch (insert White Ball bead into hall timeline!)
+    // Legal safety / miss pot -> Turn Switch (insert White Ball bead into player's corner timeline!)
     this.currentBreak = 0;
     this.snookerBreakTallies = [];
-    this.snookerFrameTimeline.push({ kind: 'turn_switch' });
+    this.snookerFrameTimeline.push({ kind: 'turn_switch', player: p });
     this.currentPlayer = opp;
     const redsStillOnTable = postBalls.some((b) => b.spec.group === 'red' && b.phase !== 'potted');
     if (redsStillOnTable) {

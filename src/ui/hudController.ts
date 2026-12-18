@@ -432,6 +432,8 @@ export class StudioHUDController {
   private toastTimer: number | null = null;
   private foulStripEl!: HTMLElement;
   private foulStripTimer: number | null = null;
+  private snkCornerLeftEl!: HTMLElement;
+  private snkCornerRightEl!: HTMLElement;
   private tacticalBtnEl!: HTMLElement;
   private overheadHintEl!: HTMLElement;
 
@@ -475,6 +477,9 @@ export class StudioHUDController {
     ];
 
     this.root.innerHTML = `
+      <div class="snk-corner-history left hidden" id="hud-snk-corner-left"></div>
+      <div class="snk-corner-history right hidden" id="hud-snk-corner-right"></div>
+
       <div class="sp-top-scoreboard" id="hud-ticker"></div>
 
       <button class="hud-tactical-cursor-btn hud-interactive" id="hud-tactical-btn" title="2D俯视鼠标指袋 / 指定目标球 (F)">
@@ -539,6 +544,8 @@ export class StudioHUDController {
     this.toastTitleEl = this.root.querySelector('#hud-toast-title')!;
     this.toastSubEl = this.root.querySelector('#hud-toast-sub')!;
     this.foulStripEl = this.root.querySelector('#hud-foul-strip')!;
+    this.snkCornerLeftEl = this.root.querySelector('#hud-snk-corner-left')!;
+    this.snkCornerRightEl = this.root.querySelector('#hud-snk-corner-right')!;
     this.tacticalBtnEl = this.root.querySelector('#hud-tactical-btn')!;
     this.overheadHintEl = this.root.querySelector('#hud-overhead-hint')!;
 
@@ -773,6 +780,40 @@ export class StudioHUDController {
     }
 
     this.tickerEl.style.opacity = String(ergonomics.hudMinimalOpacity);
+    this.snkCornerLeftEl.style.opacity = String(ergonomics.hudMinimalOpacity);
+    this.snkCornerRightEl.style.opacity = String(ergonomics.hudMinimalOpacity);
+
+    const isSnkDisc = discipline === 'snooker15' || discipline === 'snooker6';
+    if (isSnkDisc && !this.isMenuOpen()) {
+      const timelineSig = `${rules.snookerFrameTimeline.length}_${rules.shotCount}`;
+      if (this.snkCornerLeftEl.dataset.sig !== timelineSig) {
+        this.snkCornerLeftEl.dataset.sig = timelineSig;
+        const p0Beads = rules.snookerFrameTimeline
+          .filter((b) => (b.player ?? 0) === 0)
+          .slice(-36);
+        const p1Beads = rules.snookerFrameTimeline
+          .filter((b) => b.player === 1)
+          .slice(-36);
+        const renderCornerBeads = (
+          list: typeof rules.snookerFrameTimeline,
+          sideTag: string
+        ) =>
+          list
+            .map((bead, idx) =>
+              bead.kind === 'turn_switch'
+                ? `<span class="snk-bead" title="交换球权">${renderSnookerSphereSVG('#f8f6ee', '', `cb_w_${sideTag}_${idx}`)}</span>`
+                : `<span class="snk-bead" title="+${bead.pointValue}">${renderSnookerSphereSVG(bead.colorHex, '', `cb_p_${sideTag}_${idx}`)}</span>`
+            )
+            .join('');
+        this.snkCornerLeftEl.innerHTML = renderCornerBeads(p0Beads, 'L');
+        this.snkCornerRightEl.innerHTML = renderCornerBeads(p1Beads, 'R');
+        this.snkCornerLeftEl.classList.toggle('hidden', p0Beads.length === 0);
+        this.snkCornerRightEl.classList.toggle('hidden', p1Beads.length === 0);
+      }
+    } else {
+      this.snkCornerLeftEl.classList.add('hidden');
+      this.snkCornerRightEl.classList.add('hidden');
+    }
 
     const potMask = balls.map((b) => (b.phase === 'potted' ? '0' : '1')).join('');
     const snkTallySig = rules.snookerBreakTallies.map((t) => `${t.key}:${t.count}`).join(',');
@@ -1087,22 +1128,10 @@ export class StudioHUDController {
             `<span class="sp-break-tag" style="margin-left:3px;">单杆 ${rules.currentBreak}</span>`
           : `<span class="snk-section-tag">单杆 0</span>`;
 
-      const recentBeads = rules.snookerFrameTimeline.slice(-26);
-      const timelineHTML =
-        recentBeads.length > 0
-          ? recentBeads
-              .map((bead, idx) =>
-                bead.kind === 'turn_switch'
-                  ? `<span class="snk-bead" title="交换球权">${renderSnookerSphereSVG('#f8f6ee', '', `bd_w_${idx}`)}</span>`
-                  : `<span class="snk-bead" title="+${bead.pointValue}">${renderSnookerSphereSVG(bead.colorHex, '', `bd_p_${idx}`)}</span>`
-              )
-              .join('')
-          : `<span class="snk-timeline-empty">本局进袋与球权记录（白球 = 交换球权）</span>`;
-
       ballsHTML = `
         <div class="snk-status-row">
           <div class="snk-target-box">
-            <span class="snk-section-tag">目标</span>
+            <span class="snk-section-tag">当前击打</span>
             <span class="snk-target-pill ${rules.isFreeBallActive ? 'free-active' : ''}">
               <span class="snk-tally-ball" style="width:16px;height:16px;">${renderSnookerSphereSVG(targetSphereHex, '', 'tgt_on')}</span>
               <span>${targetLabelZh}</span>
@@ -1113,7 +1142,6 @@ export class StudioHUDController {
             ${breakBallsHTML}
           </div>
         </div>
-        <div class="snk-hall-timeline">${timelineHTML}</div>
       `;
     } else {
       // Carom 3-ball tray (0 = White P1, 2 = Red Center, 1 = Yellow P2)

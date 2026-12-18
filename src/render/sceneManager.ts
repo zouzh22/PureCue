@@ -64,6 +64,7 @@ export class SceneManager {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping; // Handled by ACES_FILMIC ToneMappingEffect!
+    this.renderer.toneMappingExposure = 1.18;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -82,10 +83,10 @@ export class SceneManager {
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.pmremGenerator.compileEquirectangularShader();
 
-    // Focused Multi-Lamp Overhead Billiard Canopy Lighting:
+    // Bright TV-Broadcast Multi-Lamp Overhead Billiard Canopy Lighting:
     // Casts crisp, grounded ball shadows directly ON the table cloth while the solid table slate
     // occludes light from reaching the floor underneath the table!
-    this.canopyKeyLight = new THREE.DirectionalLight(0xfff6e5, 1.85);
+    this.canopyKeyLight = new THREE.DirectionalLight(0xfff8ec, 2.55);
     this.canopyKeyLight.position.set(0.22, 2.28, 0.16);
     this.canopyKeyLight.castShadow = true;
     this.canopyKeyLight.shadow.bias = -0.00012;
@@ -93,35 +94,35 @@ export class SceneManager {
     this.scene.add(this.canopyKeyLight);
     this.scene.add(this.canopyKeyLight.target);
 
-    this.canopyFillLight1 = new THREE.SpotLight(0xffeed4, 2.4, 5.2, Math.PI * 0.43, 0.72, 1.55);
+    this.canopyFillLight1 = new THREE.SpotLight(0xfff2dc, 3.65, 6.4, Math.PI * 0.45, 0.72, 1.35);
     this.canopyFillLight1.position.set(-0.92, 1.48, 0.05);
     this.canopyFillLight1.target.position.set(-0.42, 0, 0);
     this.canopyFillLight1.castShadow = true;
     this.canopyFillLight1.shadow.mapSize.set(1024, 1024);
     this.canopyFillLight1.shadow.camera.near = 0.35;
-    this.canopyFillLight1.shadow.camera.far = 3.2;
+    this.canopyFillLight1.shadow.camera.far = 3.4;
     this.canopyFillLight1.shadow.bias = -0.00015;
     this.canopyFillLight1.shadow.normalBias = 0.0009;
     this.scene.add(this.canopyFillLight1);
     this.scene.add(this.canopyFillLight1.target);
 
-    this.canopyCenterLight = new THREE.PointLight(0xfff2dc, 0.42, 4.4, 1.8);
+    this.canopyCenterLight = new THREE.PointLight(0xfff4e2, 0.95, 5.4, 1.4);
     this.canopyCenterLight.position.set(0, 1.44, 0);
     this.scene.add(this.canopyCenterLight);
 
-    this.canopyFillLight2 = new THREE.SpotLight(0xffeed4, 2.4, 5.2, Math.PI * 0.43, 0.72, 1.55);
+    this.canopyFillLight2 = new THREE.SpotLight(0xfff2dc, 3.65, 6.4, Math.PI * 0.45, 0.72, 1.35);
     this.canopyFillLight2.position.set(0.92, 1.48, -0.05);
     this.canopyFillLight2.target.position.set(0.42, 0, 0);
     this.canopyFillLight2.castShadow = true;
     this.canopyFillLight2.shadow.mapSize.set(1024, 1024);
     this.canopyFillLight2.shadow.camera.near = 0.35;
-    this.canopyFillLight2.shadow.camera.far = 3.2;
+    this.canopyFillLight2.shadow.camera.far = 3.4;
     this.canopyFillLight2.shadow.bias = -0.00015;
     this.canopyFillLight2.shadow.normalBias = 0.0009;
     this.scene.add(this.canopyFillLight2);
     this.scene.add(this.canopyFillLight2.target);
 
-    this.ambientHemi = new THREE.HemisphereLight(0xd4e0f0, 0x121814, 0.14);
+    this.ambientHemi = new THREE.HemisphereLight(0xdce8f8, 0x222a24, 0.38);
     this.scene.add(this.ambientHemi);
 
     this.ballRenderer = new BallRenderer();
@@ -210,12 +211,12 @@ export class SceneManager {
     if (this.envRT) this.envRT.dispose();
     this.envRT = this.pmremGenerator.fromScene(probeScene, 0.02);
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.28;
+    this.scene.environmentIntensity = 0.40;
     this.disposeObject3D(probeScene);
 
     PbrAssetLoader.loadHallHdri(hallTheme, this.pmremGenerator, (hdrEnvTex) => {
       this.scene.environment = hdrEnvTex;
-      this.scene.environmentIntensity = hallTheme === 'classic_club' ? 0.26 : 0.24;
+      this.scene.environmentIntensity = hallTheme === 'classic_club' ? 0.42 : 0.38;
     });
   }
 
@@ -226,17 +227,19 @@ export class SceneManager {
     if (preset === 'competitive_160') {
       this.usePostProcessing = false;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 0.98;
+      this.renderer.toneMappingExposure = 1.18;
       this.renderer.setPixelRatio(Math.min(dpr, 1.35));
       this.canopyKeyLight.shadow.mapSize.set(1024, 1024);
     } else if (preset === 'balanced_high') {
       this.usePostProcessing = true;
       this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.18;
       this.renderer.setPixelRatio(Math.min(dpr, 1.65));
       this.canopyKeyLight.shadow.mapSize.set(2048, 2048);
     } else {
       this.usePostProcessing = true;
       this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.18;
       this.renderer.setPixelRatio(Math.min(dpr, 2.0));
       this.canopyKeyLight.shadow.mapSize.set(4096, 4096);
     }

@@ -54,6 +54,7 @@ export class BilliardAcousticSynth {
     'pocket_drop_soft',
     'pocket_drop_fast',
     'pocket_slam_loud',
+    'pocket_slam_loud_2',
     'slate_bounce',
     'wood_floor_bounce',
     'chalk_apply',
@@ -81,7 +82,7 @@ export class BilliardAcousticSynth {
 
       this.reverbNode = this.ctx.createConvolver();
       this.reverbGain = this.ctx.createGain();
-      this.reverbGain.gain.value = 0.24;
+      this.reverbGain.gain.value = 0.04;
       this.reverbNode.connect(this.reverbGain);
       this.reverbGain.connect(this.masterGain);
 
@@ -164,14 +165,16 @@ export class BilliardAcousticSynth {
     }
 
     const now = this.ctx.currentTime;
-    if (maxSpeed < 0.025) {
-      this.rollGain.gain.setTargetAtTime(0.0, now, 0.035);
+    if (maxSpeed < 0.32) {
+      this.rollGain.gain.setTargetAtTime(0.0, now, 0.03);
       return;
     }
 
-    const targetGain = Math.min(0.28, Math.pow(Math.min(6.0, sumSpeed) / 4.5, 0.78) * 0.22);
-    const targetCutoff = Math.min(1050, 230 + maxSpeed * 145);
-    const targetRate = Math.min(1.26, 0.88 + maxSpeed * 0.065);
+    // Whisper-quiet worsted wool Strachan 6811 roll: practically inaudible on single slow balls,
+    // barely a subtle physical slate murmur during multi-ball break scatter!
+    const targetGain = Math.min(0.011, Math.pow(Math.min(7.5, sumSpeed) / 5.5, 1.35) * 0.0085);
+    const targetCutoff = Math.min(340, 150 + maxSpeed * 32);
+    const targetRate = Math.min(1.15, 0.92 + maxSpeed * 0.04);
 
     this.rollGain.gain.setTargetAtTime(targetGain, now, 0.025);
     this.rollFilter.frequency.setTargetAtTime(targetCutoff, now, 0.03);
@@ -204,10 +207,10 @@ export class BilliardAcousticSynth {
     }
     this.reverbGain.gain.value =
       this.currentHall === 'crucible_arena'
-        ? 0.27
+        ? 0.048
         : this.currentHall === 'classic_club'
-          ? 0.21
-          : 0.15;
+          ? 0.035
+          : 0.022;
   }
 
   public playEvents(
@@ -279,24 +282,30 @@ export class BilliardAcousticSynth {
           );
           break;
         case 'ball_potted': {
-          // 3-tier real pocket acoustics:
-          // - >= 2.35 m/s: explosive leather-hood & brass-iron "响袋" (`pocket_slam_loud`)!
-          // - >= 1.25 m/s: crisp firm drop (`pocket_drop_fast`)
-          // - <  1.25 m/s: gentle roll-in pocket drop (`pocket_drop_soft`)
-          const potKey =
-            ev.impulseSpeed >= 2.35
-              ? 'pocket_slam_loud'
-              : ev.impulseSpeed >= 1.25
-                ? 'pocket_drop_fast'
-                : 'pocket_drop_soft';
+          // 3-tier real tournament pocket acoustics:
+          // - >= 2.00 m/s: authoritative leather-shield & iron-rail "响袋" (`pocket_slam_loud` / `_2`)!
+          // - >= 1.05 m/s: crisp firm Snooker/Pool pocket drop (`pocket_drop_fast`)
+          // - <  1.05 m/s: gentle roll-in leather/net settle (`pocket_drop_soft`)
+          this.roundRobinCounter = (this.roundRobinCounter + 1) % 3;
+          let potKey: string;
+          if (ev.impulseSpeed >= 2.0) {
+            potKey =
+              this.roundRobinCounter % 2 === 0 && this.buffers.has('pocket_slam_loud_2')
+                ? 'pocket_slam_loud_2'
+                : 'pocket_slam_loud';
+          } else if (ev.impulseSpeed >= 1.05) {
+            potKey = 'pocket_drop_fast';
+          } else {
+            potKey = 'pocket_drop_soft';
+          }
           const potGain =
-            ev.impulseSpeed >= 2.35
-              ? Math.min(1.0, 0.72 + (ev.impulseSpeed - 2.35) * 0.08)
-              : Math.min(0.88, 0.42 + ev.impulseSpeed * 0.16);
+            ev.impulseSpeed >= 2.0
+              ? Math.min(1.0, 0.78 + (ev.impulseSpeed - 2.0) * 0.08)
+              : Math.min(0.9, 0.48 + ev.impulseSpeed * 0.18);
           this.triggerBuffer(
             potKey,
             potGain * distAtten,
-            0.97 + Math.random() * 0.05,
+            0.975 + Math.random() * 0.045,
             pan,
             staggerSec
           );

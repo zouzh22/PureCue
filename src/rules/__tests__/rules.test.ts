@@ -464,6 +464,7 @@ describe('PureCue Multi-Discipline Rule Engines & Tactical AI', () => {
     ]);
     expect(rules.snookerBreakTallies).toHaveLength(0);
     expect(rules.snookerFrameTimeline.at(-1)?.kind).toBe('turn_switch');
+    expect(rules.snookerFrameTimeline.at(-1)?.player).toBe(0);
 
     // Final Black only remaining: committing a foul ends the frame immediately (WPBSA Rule 5)
     const finalBalls = cloneBalls(b1);
