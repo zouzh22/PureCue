@@ -26,10 +26,13 @@ export class ShotReplaySystem {
   public currentTime = 0;
   public cameraMode: ReplayCameraMode = 'broadcast';
 
-  // Free orbit camera angles during replay
+  // Free 360° orbit + pan + zoom camera state during replay
+  public orbitPivot = new THREE.Vector3(0, 0.03, 0);
   public orbitAzimuth = -Math.PI * 0.72;
   public orbitElevation = 0.52;
   public orbitDistance = 2.35;
+  public presetZoomScale = 1.0;
+  private lastLookTarget = new THREE.Vector3(0, 0.03, 0);
 
   public startReplay(record: ShotRecord, mode: ReplayCameraMode = 'broadcast'): void {
     if (record.replayFrames.length === 0) return;
@@ -37,12 +40,105 @@ export class ShotReplaySystem {
     this.cameraMode = mode;
     this.currentTime = 0;
     this.isPaused = false;
+    this.presetZoomScale = 1.0;
+    this.orbitPivot.set(0, 0.03, 0);
+    this.orbitAzimuth = -Math.PI * 0.72;
+    this.orbitElevation = 0.52;
+    this.orbitDistance = 2.35;
     this.isReplaying = true;
   }
 
   public stopReplay(): void {
     this.isReplaying = false;
     this.isPaused = false;
+  }
+
+  public setCameraMode(mode: ReplayCameraMode, table?: TableBlueprint): void {
+    this.cameraMode = mode;
+    this.presetZoomScale = 1.0;
+    if (mode === 'free_orbit') {
+      this.orbitPivot.set(0, 0.03, 0);
+      this.orbitAzimuth = -Math.PI * 0.72;
+      this.orbitElevation = 0.52;
+      this.orbitDistance = Math.max(2.1, (table?.playLength ?? 2.54) * 0.82);
+    }
+  }
+
+  /**
+   * Seamlessly captures the exact active preset camera pose into `free_orbit` with ZERO 1-frame jump,
+   * so dragging or WASD-moving from ANY replay camera angle immediately grants 360° freedom!
+   */
+  public captureCurrentCameraIntoFreeOrbit(camera: THREE.PerspectiveCamera): void {
+    if (this.cameraMode === 'free_orbit') return;
+    this.orbitPivot.copy(this.lastLookTarget);
+    const offset = camera.position.clone().sub(this.orbitPivot);
+    const dist = Math.max(0.24, Math.min(6.2, offset.length() || 2.1));
+    this.orbitDistance = dist;
+    const sinElev = Math.max(-0.985, Math.min(0.985, offset.y / dist));
+    this.orbitElevation = Math.max(0.05, Math.min(1.45, Math.asin(sinElev)));
+    this.orbitAzimuth = Math.atan2(offset.z, offset.x);
+    this.cameraMode = 'free_orbit';
+  }
+
+  public orbitByPixels(camera: THREE.PerspectiveCamera, dx: number, dy: number): void {
+    if (!this.isReplaying) return;
+    this.captureCurrentCameraIntoFreeOrbit(camera);
+    this.orbitAzimuth += dx * 0.0052;
+    this.orbitElevation = Math.max(0.05, Math.min(1.45, this.orbitElevation + dy * 0.0046));
+  }
+
+  public panByPixels(
+    camera: THREE.PerspectiveCamera,
+    dx: number,
+    dy: number,
+    table?: TableBlueprint
+  ): void {
+    if (!this.isReplaying) return;
+    this.captureCurrentCameraIntoFreeOrbit(camera);
+    const fx = -Math.cos(this.orbitAzimuth);
+    const fz = -Math.sin(this.orbitAzimuth);
+    const rx = Math.sin(this.orbitAzimuth);
+    const rz = -Math.cos(this.orbitAzimuth);
+    const scale = 0.00145 * Math.max(0.55, this.orbitDistance);
+    this.orbitPivot.x += (-rx * dx + fx * dy) * scale;
+    this.orbitPivot.z += (-rz * dx + fz * dy) * scale;
+    this.clampOrbitPivot(table);
+  }
+
+  public panByKeyboard(
+    camera: THREE.PerspectiveCamera,
+    forwardInput: number,
+    rightInput: number,
+    dt: number,
+    table?: TableBlueprint
+  ): void {
+    if (!this.isReplaying || (forwardInput === 0 && rightInput === 0)) return;
+    this.captureCurrentCameraIntoFreeOrbit(camera);
+    const fx = -Math.cos(this.orbitAzimuth);
+    const fz = -Math.sin(this.orbitAzimuth);
+    const rx = Math.sin(this.orbitAzimuth);
+    const rz = -Math.cos(this.orbitAzimuth);
+    const speed = Math.max(0.85, this.orbitDistance * 0.85) * dt;
+    this.orbitPivot.x += (fx * forwardInput + rx * rightInput) * speed;
+    this.orbitPivot.z += (fz * forwardInput + rz * rightInput) * speed;
+    this.clampOrbitPivot(table);
+  }
+
+  public zoomByWheel(deltaY: number): void {
+    if (!this.isReplaying) return;
+    const factor = Math.exp(Math.max(-0.32, Math.min(0.32, deltaY * 0.0014)));
+    if (this.cameraMode === 'free_orbit') {
+      this.orbitDistance = Math.max(0.24, Math.min(6.2, this.orbitDistance * factor));
+    } else {
+      this.presetZoomScale = Math.max(0.35, Math.min(2.4, this.presetZoomScale * factor));
+    }
+  }
+
+  private clampOrbitPivot(table?: TableBlueprint): void {
+    const maxX = (table ? table.playLength * 0.65 : 1.9) + 0.85;
+    const maxZ = (table ? table.playWidth * 0.65 : 1.0) + 0.85;
+    this.orbitPivot.x = Math.max(-maxX, Math.min(maxX, this.orbitPivot.x));
+    this.orbitPivot.z = Math.max(-maxZ, Math.min(maxZ, this.orbitPivot.z));
   }
 
   public seekTo(timeSec: number): void {
@@ -132,15 +228,39 @@ export class ShotReplaySystem {
     const cb = balls.find((b) => b.id === cbId) ?? balls[0];
     const preCb = record.preShotBalls.find((b) => b.id === cbId) ?? record.preShotBalls[0];
 
+    const placePresetCam = (
+      camX: number,
+      camY: number,
+      camZ: number,
+      lookX: number,
+      lookY: number,
+      lookZ: number
+    ) => {
+      this.lastLookTarget.set(lookX, lookY, lookZ);
+      const z = this.presetZoomScale;
+      camera.position.set(
+        lookX + (camX - lookX) * z,
+        Math.max(0.08, lookY + (camY - lookY) * z),
+        lookZ + (camZ - lookZ) * z
+      );
+      camera.lookAt(lookX, lookY, lookZ);
+    };
+
     switch (this.cameraMode) {
       case 'pov': {
-        camera.fov = 43;
+        camera.fov = 41;
         camera.updateProjectionMatrix();
         const az = record.strike.aimAzimuthRad;
         const fx = Math.cos(az);
         const fz = Math.sin(az);
-        camera.position.set(preCb.pos.x - fx * 0.64, preCb.pos.y + 0.12, preCb.pos.z - fz * 0.64);
-        camera.lookAt(preCb.pos.x + fx * 1.45, preCb.pos.y * 1.1, preCb.pos.z + fz * 1.45);
+        placePresetCam(
+          preCb.pos.x - fx * 0.7,
+          preCb.pos.y + 0.11,
+          preCb.pos.z - fz * 0.7,
+          preCb.pos.x + fx * 1.35,
+          preCb.pos.y * 1.05,
+          preCb.pos.z + fz * 1.35
+        );
         break;
       }
 
@@ -149,8 +269,7 @@ export class ShotReplaySystem {
         camera.fov = 44;
         camera.updateProjectionMatrix();
         const endX = table.playLength * 0.5 + 1.45;
-        camera.position.set(endX, 1.36, 0.0);
-        camera.lookAt(-table.playLength * 0.08, 0.02, 0);
+        placePresetCam(endX, 1.36, 0.0, -table.playLength * 0.08, 0.02, 0);
         break;
       }
 
@@ -160,8 +279,14 @@ export class ShotReplaySystem {
         const az = record.strike.aimAzimuthRad;
         const fx = Math.cos(az);
         const fz = Math.sin(az);
-        camera.position.set(cb.x - fx * 0.72, Math.max(0.24, cb.y + 0.22), cb.z - fz * 0.72);
-        camera.lookAt(cb.x + fx * 0.35, cb.y, cb.z + fz * 0.35);
+        placePresetCam(
+          cb.x - fx * 0.72,
+          Math.max(0.24, cb.y + 0.22),
+          cb.z - fz * 0.72,
+          cb.x + fx * 0.35,
+          cb.y,
+          cb.z + fz * 0.35
+        );
         break;
       }
 
@@ -184,23 +309,33 @@ export class ShotReplaySystem {
         const dirToCenterX = -tx;
         const dirToCenterZ = -tz;
         const len = Math.hypot(dirToCenterX, dirToCenterZ) || 1;
-        camera.position.set(
+        placePresetCam(
           tx - (dirToCenterX / len) * 0.52,
           0.34,
-          tz - (dirToCenterZ / len) * 0.52
+          tz - (dirToCenterZ / len) * 0.52,
+          tx + (dirToCenterX / len) * 0.18,
+          0.03,
+          tz + (dirToCenterZ / len) * 0.18
         );
-        camera.lookAt(tx + (dirToCenterX / len) * 0.18, 0.03, tz + (dirToCenterZ / len) * 0.18);
         break;
       }
 
       case 'free_orbit': {
-        camera.fov = 45;
+        camera.fov = 44;
         camera.updateProjectionMatrix();
-        const cx = Math.cos(this.orbitElevation) * Math.cos(this.orbitAzimuth) * this.orbitDistance;
-        const cy = Math.max(0.15, Math.sin(this.orbitElevation) * this.orbitDistance);
-        const cz = Math.cos(this.orbitElevation) * Math.sin(this.orbitAzimuth) * this.orbitDistance;
+        this.lastLookTarget.copy(this.orbitPivot);
+        const cx =
+          this.orbitPivot.x +
+          Math.cos(this.orbitElevation) * Math.cos(this.orbitAzimuth) * this.orbitDistance;
+        const cy = Math.max(
+          0.09,
+          this.orbitPivot.y + Math.sin(this.orbitElevation) * this.orbitDistance
+        );
+        const cz =
+          this.orbitPivot.z +
+          Math.cos(this.orbitElevation) * Math.sin(this.orbitAzimuth) * this.orbitDistance;
         camera.position.set(cx, cy, cz);
-        camera.lookAt(0, 0.03, 0);
+        camera.lookAt(this.orbitPivot);
         break;
       }
     }

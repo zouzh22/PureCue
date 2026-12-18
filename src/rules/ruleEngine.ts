@@ -90,7 +90,7 @@ export class CueSportRuleEngine {
   public config: CustomRuleConfig;
   public table: TableBlueprint;
 
-  public playerNames: [string, string] = ['玩家 1 (邹卓恒)', 'AI 对手'];
+  public playerNames: [string, string] = ['Alice', 'Bob'];
   public currentPlayer: 0 | 1 = 0;
   public scores: [number, number] = [0, 0]; // Points in Snooker/Carom/Pyramid, balls pocketed display in Pool
   public framesWon: [number, number] = [0, 0];
@@ -337,9 +337,139 @@ export class CueSportRuleEngine {
 
       case 'carom3':
       case 'carom1': {
+        // Official UMB Article 13: Opening break MUST contact the Red ball (#2) first!
+        if (this.isBreakShot) {
+          return active.some((b) => b.id === 2) ? [2] : active.map((b) => b.id);
+        }
         return active.map((b) => b.id);
       }
     }
+  }
+
+  /**
+   * Computes WPBSA-exact Snooker broadcast scoreboard metrics:
+   * - `remaining`: Exact maximum points remaining on the table (conserving `8*reds + 27` on Red,
+   *   `8*reds + 34` when shooting a nominated colour after potting a Red, exact sum of remaining
+   *   colours during clearance, plus Free Ball value when Free Ball is active).
+   * - `diff`: Absolute score difference `|scores[0] - scores[1]|`.
+   * - `isOver` / `overPoints`: Whether the leading player has passed the clinch line (`diff > remaining`)
+   *   and by how many points (`diff - remaining`).
+   * - `snookersRequired`: Minimum foul snookers required by the trailing player (`ceil(overPoints / minFoul)`
+   *   where `minFoul = max(4, lowestActiveBallPoints)` -> 4, 5, 6, or 7).
+   * - `pointsToClinch`: Exact discrete minimum points the current leader (or breaker at 0:0) needs to score
+   *   along the legal table sequence so `newLead > opponentMaxRemainingAfterTurn`.
+   */
+  public computeSnookerScoreMetrics(balls: BallState[]): {
+    remaining: number;
+    diff: number;
+    leaderIndex: 0 | 1 | null;
+    isOver: boolean;
+    overPoints: number;
+    snookersRequired: number;
+    minFoulPoints: number;
+    pointsToClinch: number;
+  } {
+    const active = balls.filter(
+      (b) => b.id !== 0 && b.phase !== 'potted' && b.phase !== 'off_table'
+    );
+    const redsLeft = active.filter((b) => b.spec.group === 'red').length;
+    const activeColors = active
+      .filter((b) => b.spec.group === 'color')
+      .sort((a, b) => a.spec.pointValue - b.spec.pointValue);
+    const colorsSum = activeColors.reduce((acc, b) => acc + b.spec.pointValue, 0);
+
+    const inClearance = this.isInClearancePhase || (redsLeft === 0 && this.snookerOnRed);
+
+    let remaining = 0;
+    if (active.length === 0) {
+      remaining = 0;
+    } else if (inClearance) {
+      const freeBonus =
+        this.isFreeBallActive && activeColors.length > 0 ? activeColors[0].spec.pointValue : 0;
+      remaining = colorsSum + freeBonus;
+    } else if (this.snookerOnRed) {
+      remaining = redsLeft * 8 + colorsSum + (this.isFreeBallActive ? 8 : 0);
+    } else {
+      // Currently shooting nominated colour after potting a red (7 max for this colour + 8*redsLeft + 27)!
+      remaining = 7 + redsLeft * 8 + colorsSum;
+    }
+
+    const s0 = this.scores[0];
+    const s1 = this.scores[1];
+    const diff = Math.abs(s0 - s1);
+    const leaderIndex: 0 | 1 | null = s0 > s1 ? 0 : s1 > s0 ? 1 : null;
+
+    let lowestBallVal = 7;
+    if (redsLeft > 0) {
+      lowestBallVal = 1;
+    } else if (activeColors.length > 0) {
+      lowestBallVal = activeColors[0].spec.pointValue;
+    }
+    const minFoulPoints = Math.max(4, lowestBallVal);
+
+    const isOver = diff > remaining;
+    const overPoints = isOver ? diff - remaining : 0;
+    const snookersRequired = isOver ? Math.ceil(overPoints / minFoulPoints) : 0;
+
+    // Simulate exact discrete WPBSA maximum-efficiency scoring steps for the leader (or tied shooter)
+    // until `simLead > opponentMaxRemainingIfTurnEndsNow`!
+    let pointsToClinch = 0;
+    if (!isOver && remaining > 0) {
+      const steps: Array<{ gain: number; oppRemAfter: number }> = [];
+      let simReds = redsLeft;
+      if (!inClearance) {
+        if (this.isFreeBallActive && this.snookerOnRed) {
+          steps.push({ gain: 1, oppRemAfter: simReds * 8 + colorsSum });
+          steps.push({ gain: 7, oppRemAfter: simReds * 8 + colorsSum });
+        } else if (!this.snookerOnRed) {
+          // Finish current nominated colour (max 7 = Black)
+          steps.push({ gain: 7, oppRemAfter: simReds * 8 + colorsSum });
+        }
+        while (simReds > 0) {
+          simReds--;
+          const remAfterRed = simReds * 8 + colorsSum;
+          steps.push({ gain: 1, oppRemAfter: remAfterRed });
+          steps.push({ gain: 7, oppRemAfter: remAfterRed });
+        }
+        let remColors = colorsSum;
+        for (const c of activeColors) {
+          remColors -= c.spec.pointValue;
+          steps.push({ gain: c.spec.pointValue, oppRemAfter: remColors });
+        }
+      } else {
+        let remColors = colorsSum;
+        if (this.isFreeBallActive && activeColors.length > 0) {
+          steps.push({ gain: activeColors[0].spec.pointValue, oppRemAfter: remColors });
+        }
+        for (const c of activeColors) {
+          remColors -= c.spec.pointValue;
+          steps.push({ gain: c.spec.pointValue, oppRemAfter: remColors });
+        }
+      }
+
+      let accGain = 0;
+      for (const st of steps) {
+        accGain += st.gain;
+        if (diff + accGain > st.oppRemAfter) {
+          pointsToClinch = accGain;
+          break;
+        }
+      }
+      if (pointsToClinch === 0) {
+        pointsToClinch = Math.max(1, remaining - diff + 1);
+      }
+    }
+
+    return {
+      remaining,
+      diff,
+      leaderIndex,
+      isOver,
+      overPoints,
+      snookersRequired,
+      minFoulPoints,
+      pointsToClinch,
+    };
   }
 
   /**
@@ -591,47 +721,118 @@ export class CueSportRuleEngine {
   }
 
   /**
-   * Auto-infers Snooker nominated color (or Free Ball target) from aim direction ONLY when the player
-   * has NOT manually locked a nomination (`snookerNominationLocked === false`).
+   * Auto-infers Snooker nominated color (or Free Ball target) from physical trajectory & swept-sphere (`2R`)
+   * collision geometry ONLY when the player has NOT manually locked a nomination (`snookerNominationLocked === false`):
+   * 1. If `predictedFirstHitBallId` (from 1000Hz physics trajectory rollout including cut angle, squirt, swerve & cushion banks)
+   *    hits a legal colour (or any ball during Free Ball), immediately nominate that exact ball!
+   * 2. Otherwise, compute exact 2D swept-sphere (`radius = 2R`) earliest impact distance `t_hit` across ALL active balls
+   *    so closer balls properly occlude distant colours behind them (e.g., aiming a cut on Blue #25 can NEVER nominate
+   *    Pink #26 sitting behind Blue!).
+   * 3. If the aim ray currently passes between balls without touching any ball, pick the unoccluded colour with the
+   *    smallest physical edge-miss gap `(perp - 2R) * (1 + 0.45 * along)` within a 110mm alignment corridor.
    */
-  public autoDetectSnookerNomination(balls: BallState[], aimAzimuthRad: number): number {
+  public autoDetectSnookerNomination(
+    balls: BallState[],
+    aimAzimuthRad: number,
+    predictedFirstHitBallId?: number | null
+  ): number {
     if (this.discipline !== 'snooker15' && this.discipline !== 'snooker6') {
       return this.nominatedColorId;
     }
     const cb = balls.find((b) => b.id === 0 && b.phase !== 'potted' && b.phase !== 'off_table');
     if (!cb) return this.nominatedColorId;
 
+    const activeObjects = balls.filter(
+      (b) => b.id !== 0 && b.phase !== 'potted' && b.phase !== 'off_table'
+    );
     const fx = Math.cos(aimAzimuthRad);
     const fz = Math.sin(aimAzimuthRad);
+    const hitDiam = cb.radius * 2;
+
+    // Helper: finds earliest physical swept-sphere collision (`t_hit`) across ALL active object balls
+    const findEarliestRayCollision = (): BallState | null => {
+      let earliestBall: BallState | null = null;
+      let earliestT = Infinity;
+      for (const b of activeObjects) {
+        const dx = b.pos.x - cb.pos.x;
+        const dz = b.pos.z - cb.pos.z;
+        const along = dx * fx + dz * fz;
+        if (along <= 0) continue;
+        const sumR = cb.radius + b.radius;
+        const perp = Math.abs(dx * fz - dz * fx);
+        if (perp <= sumR) {
+          const tHit = along - Math.sqrt(Math.max(0, sumR * sumR - perp * perp));
+          if (tHit < earliestT) {
+            earliestT = tHit;
+            earliestBall = b;
+          }
+        }
+      }
+      return earliestBall;
+    };
+
+    // Helper: checks if ball `cand` is physically shadowed along cue->cand segment by any closer ball
+    const isShadowedByCloserBall = (cand: BallState): boolean => {
+      const tx = cand.pos.x - cb.pos.x;
+      const tz = cand.pos.z - cb.pos.z;
+      const dist = Math.hypot(tx, tz);
+      if (dist < 1e-4) return false;
+      const ux = tx / dist;
+      const uz = tz / dist;
+      const blockR = (cb.radius + cand.radius) * 0.92;
+      for (const ob of activeObjects) {
+        if (ob.id === cand.id) continue;
+        const ox = ob.pos.x - cb.pos.x;
+        const oz = ob.pos.z - cb.pos.z;
+        const proj = ox * ux + oz * uz;
+        if (proj <= 0 || proj >= dist - 0.002) continue;
+        const perp = Math.abs(ox * uz - oz * ux);
+        if (perp < blockR) return true;
+      }
+      return false;
+    };
 
     if (this.isFreeBallActive) {
       if (
         this.freeBallNominationLocked &&
         this.nominatedFreeBallId !== null &&
-        balls.some((b) => b.id === this.nominatedFreeBallId && b.phase !== 'potted')
+        activeObjects.some((b) => b.id === this.nominatedFreeBallId)
       ) {
         return this.nominatedFreeBallId;
       }
+
+      if (
+        predictedFirstHitBallId !== undefined &&
+        predictedFirstHitBallId !== null &&
+        activeObjects.some((b) => b.id === predictedFirstHitBallId)
+      ) {
+        this.nominatedFreeBallId = predictedFirstHitBallId;
+        return predictedFirstHitBallId;
+      }
+
+      const directHit = findEarliestRayCollision();
+      if (directHit) {
+        this.nominatedFreeBallId = directHit.id;
+        return directHit.id;
+      }
+
       let bestId = this.nominatedFreeBallId;
-      let bestSin = 0.25;
-      for (const b of balls) {
-        if (b.id === 0 || b.phase === 'potted' || b.phase === 'off_table') continue;
+      let bestScore = 0.14;
+      for (const b of activeObjects) {
         const dx = b.pos.x - cb.pos.x;
         const dz = b.pos.z - cb.pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 1e-4) continue;
-        const dot = (dx * fx + dz * fz) / dist;
-        if (dot > 0.9) {
-          const perp = Math.abs(dx * fz - dz * fx) / dist;
-          if (perp < bestSin) {
-            bestSin = perp;
-            bestId = b.id;
-          }
+        const along = dx * fx + dz * fz;
+        if (along <= 0 || isShadowedByCloserBall(b)) continue;
+        const perp = Math.abs(dx * fz - dz * fx);
+        const edgeGap = Math.max(0, perp - hitDiam);
+        const score = edgeGap * (1 + 0.4 * along);
+        if (score < bestScore) {
+          bestScore = score;
+          bestId = b.id;
         }
       }
-      if (bestId === null || !balls.some((b) => b.id === bestId && b.phase !== 'potted')) {
-        const firstCand = balls.find((b) => b.id !== 0 && b.phase !== 'potted');
-        bestId = firstCand ? firstCand.id : null;
+      if (bestId === null || !activeObjects.some((b) => b.id === bestId)) {
+        bestId = activeObjects[0]?.id ?? null;
       }
       this.nominatedFreeBallId = bestId;
       return bestId ?? this.nominatedColorId;
@@ -641,22 +842,40 @@ export class CueSportRuleEngine {
       return this.nominatedColorId;
     }
 
-    let bestColor = this.nominatedColorId;
-    let bestSin = 0.175; // Tight ~10° sightline cone so explicit nomination stays stable
+    // 1. Exact physics trajectory first-contact colour (handles thin cuts, English squirt, swerve & cushion kicks!)
+    if (predictedFirstHitBallId !== undefined && predictedFirstHitBallId !== null) {
+      const hitObj = activeObjects.find(
+        (b) => b.id === predictedFirstHitBallId && b.spec.group === 'color'
+      );
+      if (hitObj) {
+        this.nominatedColorId = hitObj.id;
+        return hitObj.id;
+      }
+    }
 
-    for (const b of balls) {
-      if (b.phase === 'potted' || b.spec.group !== 'color') continue;
+    // 2. Earliest swept-sphere (`2R`) ray collision (if ray hits Blue first, Pink behind Blue can NEVER win!)
+    const directHit = findEarliestRayCollision();
+    if (directHit && directHit.spec.group === 'color') {
+      this.nominatedColorId = directHit.id;
+      return directHit.id;
+    }
+
+    // 3. Nearest unoccluded colour within a 110mm physical edge corridor (while player is sweeping aim onto a colour)
+    let bestColor = this.nominatedColorId;
+    let bestScore = 0.125;
+    for (const b of activeObjects) {
+      if (b.spec.group !== 'color') continue;
       const dx = b.pos.x - cb.pos.x;
       const dz = b.pos.z - cb.pos.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist < 1e-4) continue;
-      const dot = (dx * fx + dz * fz) / dist;
-      if (dot > 0.96) {
-        const perp = Math.abs(dx * fz - dz * fx) / dist;
-        if (perp < bestSin) {
-          bestSin = perp;
-          bestColor = b.id;
-        }
+      const along = dx * fx + dz * fz;
+      if (along <= 0 || isShadowedByCloserBall(b)) continue;
+      const perp = Math.abs(dx * fz - dz * fx);
+      const edgeGap = Math.max(0, perp - hitDiam);
+      if (edgeGap > 0.11) continue;
+      const score = edgeGap * (1 + 0.45 * along);
+      if (score < bestScore) {
+        bestScore = score;
+        bestColor = b.id;
       }
     }
     this.nominatedColorId = bestColor;
@@ -1031,7 +1250,9 @@ export class CueSportRuleEngine {
     let newlyAssignedText = '';
 
     if (!wasBreak && this.poolOpenTable) {
-      if (pottedSolids.length > 0 && pottedStripes.length === 0) {
+      if (pottedSolids.length > 0 && pottedStripes.length > 0) {
+        newlyAssignedText = ' · 双色同进继续开放球台';
+      } else if (pottedSolids.length > 0 && pottedStripes.length === 0) {
         this.poolOpenTable = false;
         this.playerGroups[p] = 'solids';
         this.playerGroups[opp] = 'stripes';
@@ -1046,11 +1267,14 @@ export class CueSportRuleEngine {
 
     // Determine if player legally potted an eligible ball to continue turn
     let scoredOwnBall = false;
+    let ownPottedCount = 0;
     if (wasBreak || this.poolOpenTable) {
-      scoredOwnBall = pottedSolids.length > 0 || pottedStripes.length > 0;
+      ownPottedCount = pottedSolids.length + pottedStripes.length;
+      scoredOwnBall = ownPottedCount > 0;
     } else {
       const myGrp = this.playerGroups[p];
-      scoredOwnBall = myGrp === 'solids' ? pottedSolids.length > 0 : pottedStripes.length > 0;
+      ownPottedCount = myGrp === 'solids' ? pottedSolids.length : pottedStripes.length;
+      scoredOwnBall = ownPottedCount > 0;
     }
 
     // Call pocket check for all_shots mode
@@ -1060,16 +1284,19 @@ export class CueSportRuleEngine {
       this.config.callPocket === 'all_shots' &&
       activeCalledPocket !== null
     ) {
-      const hitCalled = pottedEvents.some(
-        (e) => e.ballA !== 0 && e.pocketIndex === activeCalledPocket
-      );
+      const myGrp = this.playerGroups[p];
+      const hitCalled = pottedEvents.some((e) => {
+        if (e.ballA === 0 || e.pocketIndex !== activeCalledPocket) return false;
+        if (this.poolOpenTable || !myGrp) return e.ballA >= 1 && e.ballA <= 15 && e.ballA !== 8;
+        return myGrp === 'solids' ? e.ballA >= 1 && e.ballA <= 7 : e.ballA >= 9 && e.ballA <= 15;
+      });
       if (!hitCalled) scoredOwnBall = false;
     }
 
     this.updateEightBallCounts(postBalls);
 
     if (scoredOwnBall) {
-      const count = pottedSolids.length + pottedStripes.length;
+      const count = Math.max(1, ownPottedCount);
       this.currentBreak += count;
       this.highestBreaks[p] = Math.max(this.highestBreaks[p], this.currentBreak);
       return {
@@ -1148,7 +1375,16 @@ export class CueSportRuleEngine {
     else if (jumpedObjects.length > 0) foulReason = '目标球跳出球台犯规';
     else if (firstHit === null) foulReason = '空杆未碰球犯规';
     else if (firstHit !== lowestId) foulReason = `未先触碰台面最小号球 (${lowestId} 号球) 犯规`;
-    else if (!railAfterContact && pottedIds.length === 0) foulReason = '撞击后无球落袋且无球吃库犯规';
+    else if (wasBreak && this.config.breakFourBallsRail && pottedIds.length === 0) {
+      const distinctCushionBalls = new Set(
+        events
+          .filter((e) => (e.type === 'ball_cushion' || e.type === 'ball_jaw') && e.ballA !== 0)
+          .map((e) => e.ballA)
+      );
+      if (distinctCushionBalls.size < 4) {
+        foulReason = `九球开球违例 (无球落袋且仅有 ${distinctCushionBalls.size} 颗目标球碰库，不足 4 颗)`;
+      }
+    } else if (!railAfterContact && pottedIds.length === 0) foulReason = '撞击后无球落袋且无球吃库犯规';
 
     if (cueScratched) {
       const cb = postBalls.find((b) => b.id === 0)!;
@@ -1684,6 +1920,14 @@ export class CueSportRuleEngine {
     }
 
     if (foulReason) {
+      // Official ICP Russian Pyramid Rule: any balls pocketed on a foul shot are respotted onto the foot spot!
+      for (const pid of pottedIds) {
+        if (pid === 0 && !this.config.pyramidAnyCueBall) continue;
+        const pb = postBalls.find((b) => b.id === pid);
+        if (pb) {
+          this.respotBallSafely(pb, postBalls, { x: this.table.footSpotX, z: 0 });
+        }
+      }
       this.scores[opp] += 1; // ICP Russian Pyramid penalty point to opponent!
       this.currentBreak = 0;
       this.currentPlayer = opp;
@@ -1779,6 +2023,7 @@ export class CueSportRuleEngine {
   ): ShotOutcomeSummary {
     const p = this.currentPlayer;
     const opp = (1 - p) as 0 | 1;
+    const wasBreak = this.isBreakShot;
     this.isBreakShot = false;
 
     const cbId = p === 0 ? 0 : 1;
@@ -1793,8 +2038,8 @@ export class CueSportRuleEngine {
             jid === 2
               ? { x: this.table.footSpotX, z: 0 }
               : jid === 0
-                ? { x: this.table.headStringX, z: 0 }
-                : { x: 0, z: 0 };
+                ? { x: this.table.headStringX, z: 0.1825 }
+                : { x: this.table.headStringX, z: 0 };
           this.respotBallSafely(jb, postBalls, spot);
         }
       }
@@ -1812,23 +2057,41 @@ export class CueSportRuleEngine {
         matchOver: false,
         frameWinnerIndex: null,
         bannerTitleZh: `台球出界违例 · 轮到 ${this.playerNames[opp]}`,
-        bannerDetailZh: '出界球已置回置球点并交换出杆权',
+        bannerDetailZh: '出界球已置回开伦置球点并交换出杆权',
       };
     }
 
     const hitObjects = new Set<number>();
+    let firstObjectHit: number | null = null;
     let cushionsBeforeSecondBall = 0;
     let totalCueCushions = 0;
+    let lastCushionBank: number | undefined;
+    let lastCushionTime = -1;
     let completedCarom = false;
 
     for (const ev of events) {
       if (ev.type === 'ball_cushion' && ev.ballA === cbId) {
+        // Ignore microscopic rail-sliding chatter (< 0.035 m/s within 45ms on the identical cushion bank without an intervening ball hit)
+        if (
+          ev.cushionBankIndex !== undefined &&
+          ev.cushionBankIndex === lastCushionBank &&
+          ev.time - lastCushionTime < 0.045 &&
+          ev.impulseSpeed < 0.035
+        ) {
+          continue;
+        }
+        lastCushionBank = ev.cushionBankIndex;
+        lastCushionTime = ev.time;
         totalCueCushions++;
         if (hitObjects.size < 2) {
           cushionsBeforeSecondBall++;
         }
       } else if (ev.type === 'ball_ball' && (ev.ballA === cbId || ev.ballB === cbId)) {
         const other = ev.ballA === cbId ? ev.ballB! : ev.ballA;
+        if (firstObjectHit === null) {
+          firstObjectHit = other;
+        }
+        lastCushionBank = undefined; // Intervening ball contact resets same-cushion state
         hitObjects.add(other);
         if (hitObjects.size === 2 && !completedCarom) {
           if (cushionsBeforeSecondBall >= reqCushions) {
@@ -1836,6 +2099,26 @@ export class CueSportRuleEngine {
           }
         }
       }
+    }
+
+    // Official UMB Article 13: Opening break shot MUST contact the Red ball (#2) first!
+    if (wasBreak && firstObjectHit !== null && firstObjectHit !== 2) {
+      this.currentBreak = 0;
+      this.currentPlayer = opp;
+      this.activeCueBallId = opp === 0 ? 0 : 1;
+      return {
+        isLegal: false,
+        isFoul: true,
+        foulReasonZh: '开伦开球违例（开球须首碰红球）',
+        pointsAwarded: 0,
+        foulPointsToOpponent: 0,
+        turnContinues: false,
+        frameOver: false,
+        matchOver: false,
+        frameWinnerIndex: null,
+        bannerTitleZh: `开球违例 · 轮到 ${this.playerNames[opp]} (${opp === 0 ? '白球' : '黄球'})`,
+        bannerDetailZh: '国际开伦规则：开球必须首先撞击远端置球点红球',
+      };
     }
 
     if (miscued) {

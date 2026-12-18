@@ -1,26 +1,33 @@
-# Third-Party Open-Source & Creative Commons Asset Notices
+# Third-Party Open-Source Asset Notices
 
-PureCue Simulator is released under the **MIT License**. Its bundled 3D models, PBR materials, HDRIs, and real-recorded acoustic samples are derived from the following permissive open-source, CC-BY 4.0, and CC0 / Public-Domain works:
+`PureCue Simulator` is licensed under the MIT License. Its real-recorded multi-velocity 48kHz audio bank (`scripts/build_real_audio_bank.py` → `public/assets/audio/*.wav`) and 3D environment/hall assets incorporate open-source recordings under the permissive licenses below:
 
-## 1. Studio & Tournament Acoustic Recordings (`public/assets/audio/*.wav`)
-- **`KVV_Audio` 96 kHz Indoor Billiards Studio Foley Pack** (Freesound.org, licensed under **CC BY 4.0** — https://creativecommons.org/licenses/by/4.0/)
-  - `851086` (*SPRTIndor-BILLIARDS_Billiard Ball Cue Hit 01_KVV AUDIO_FREE* by KVV_Audio — https://freesound.org/s/851086/)
-  - `830221` (*SPRTIndor_Billiard Cue Ball Strike 01_KVV AUDIO_FREE* by KVV_Audio — https://freesound.org/s/830221/)
-  - `851087` (*SPRTIndor-BILLIARDS_Billiard Ball Impact 01_KVV AUDIO_FREE* by KVV_Audio — https://freesound.org/s/851087/)
-  - `851088` (*SPRTIndor-BILLIARDS_Billiard Ball Impact Multiple 01_KVV AUDIO_FREE* by KVV_Audio — https://freesound.org/s/851088/)
-  - `851089` (*SPRTIndor-BILLIARDS_Dropping Ball In Full Pocket 01_KVV AUDIO_FREE* by KVV_Audio — https://freesound.org/s/851089/)
-  - `851090` (*SPRTIndor-BILLIARDS_Dropping Ball In Pocket 01_KVV AUDIO_FREE* by KVV_Audio — https://freesound.org/s/851090/)
-  - Modifications: Downsampled to 48 kHz, onset-trimmed (< 0.30 ms), and dynamically mastered into multi-velocity cue, ball, and pocket WAV layers via `scripts/build_real_audio_bank.py`.
-- **`ekiefl/pooltool` Table Recordings** (`ball.ogg`, `cue.ogg`, `cushion.ogg`, `pocket.ogg`)
-  - Repository: https://github.com/ekiefl/pooltool
-  - Author: Evan Kiefl & contributors
-  - License: **Apache License, Version 2.0** (https://www.apache.org/licenses/LICENSE-2.0)
-- **Freesound.org CC0 1.0 Public Domain Recordings**:
-  - `218168` (*snooker.wav* real 12ft Snooker match recording by huubjeroen) — CC0 1.0 Universal
-  - `147578` (*8 ball - billiard.wav* by allberto) — CC0 1.0 Universal
-  - `204187` (*pool_break.wav*) — CC0 1.0 Universal
-  - `441857` (*B_1 pool ball falling.wav*) — CC0 1.0 Universal
-  - `365477` (*Adding chalk to a snooker cue*) — CC0 1.0 Universal
+## 1. Real Studio & Tournament Billiard / Snooker Audio Recordings
 
-## 2. 3D Hall Furniture, 4K PBR Textures & 32-bit HDRIs (`public/assets/`)
-- **Poly Haven** (https://polyhaven.com) — All 3D furniture models, 4K wood/leather/plaster/fabric PBR texture maps, and 32-bit `.hdr` environment lighting maps are licensed under **CC0 1.0 Universal (Public Domain)**.
+1. **`ekiefl/pooltool` Real Table Sound Recordings (`ball.ogg`, `cue.ogg`, `cushion.ogg`, `pocket.ogg`)**
+   - **Author**: Evan Kiefl and `pooltool` contributors (https://github.com/ekiefl/pooltool)
+   - **License**: Apache License 2.0
+
+2. **Freesound CC0 1.0 Public Domain Recordings** (https://creativecommons.org/publicdomain/zero/1.0/)
+   - `#675330` (`S02-22 Billiards cue stick hits ball.wav`) by `craigsmith` — CC0 1.0
+   - `#886454` (`SPRTIndor_Billiards Cue Strike x 3`) by `harrisonlace` — CC0 1.0
+   - `#218168` (`snooker.wav`, 12ft Snooker match recording) by `huubjeroen` — CC0 1.0
+   - `#365525` (`Potting snooker balls.mp3`) & `#365477` (`Adding chalk to a snooker cue`) by `Caitlin_100` — CC0 1.0
+   - `#539854` (`billiard ball clack`) by `Za-Games` — CC0 1.0
+   - `#655629` (`pool ball hits pool ball.wav`) by `Hankof` — CC0 1.0
+   - `#147578` (`Pool Table Sounds`) by `allberto` — CC0 1.0
+   - `#441857` (`Ball falling onto hardwood floor`) — CC0 1.0
+
+3. **Freesound Creative Commons Attribution (CC-BY 3.0 / 4.0) Studio Recordings**
+   - `#138405` (`pool break.wav`) by `cameronmusic` (https://freesound.org/people/cameronmusic/sounds/138405/) — CC-BY 3.0
+   - `#467048` (`Pool Ball Hit 2.wav`) & `#467053` (`Pool Ball Hit 3.wav`) by `kelsey_w` (https://freesound.org/people/kelsey_w/) — CC-BY 4.0
+   - **`KVV_Audio` 96kHz Indoor Billiards Foley Pack** (https://freesound.org/people/KVV_Audio/, CC-BY 4.0):
+     - `#851086` `SPRTIndor-BILLIARDS_Billiard Ball Cue Hit 01_KVV AUDIO_FREE`
+     - `#830221` `SPRTIndor_Billiard Cue Ball Strike 01_KVV AUDIO_FREE`
+     - `#851087` `SPRTIndor-BILLIARDS_Billiard Ball Impact 01_KVV AUDIO_FREE`
+     - `#851088` `SPRTIndor-BILLIARDS_Billiard Ball Impact Multiple 01_KVV AUDIO_FREE`
+     - `#851089` `SPRTIndor-BILLIARDS_Dropping Ball In Full Pocket 01_KVV AUDIO_FREE`
+     - `#851090` `SPRTIndor-BILLIARDS_Dropping Ball In Pocket 01_KVV AUDIO_FREE`
+
+## 2. PolyHaven 3D Furniture `.glb` & 4K PBR / HDRI Assets
+- All hall furniture models (`scripts/fetch_hall_models.py`) and studio/hall HDRIs & wood/leather PBR textures (`scripts/fetch_hd_assets.mjs`) are sourced from **PolyHaven** (https://polyhaven.com) under **CC0 1.0 Universal (Public Domain)**.

@@ -171,30 +171,35 @@ function createChampionshipTableMaterials(
     discipline
   );
 
-  // Zero `sheen` eliminates the unnatural milky white grazing haze across the cloth!
+  // Matte porous wool baize (Strachan 6811 / Simonis 860): near-zero dielectric Fresnel bounce
+  // (`ior: 1.03, specularIntensity: 0.025, roughness: 0.98`) eliminates plastic-like grazing white glare!
   const slateMat = new THREE.MeshPhysicalMaterial({
     map: slateClothTex,
     normalMap: baizeNormal,
-    normalScale: new THREE.Vector2(0.54, 0.54),
+    normalScale: new THREE.Vector2(0.56, 0.56),
     roughnessMap: baizeRough,
-    roughness: 0.93,
+    roughness: 0.98,
     metalness: 0.0,
+    ior: 1.03,
+    specularIntensity: 0.025,
     sheen: 0.0,
-    envMapIntensity: 0.14,
+    envMapIntensity: 0.02,
     shadowSide: THREE.BackSide,
   });
 
-  // Same bolt of worsted wool cloth stretched over the K-66 rubber cushions (shaded naturally by 3D normals!)
-  const cushionTint = new THREE.Color(mainClothHex).multiplyScalar(0.94);
+  // Same bolt of matte worsted wool cloth stretched over the K-66 rubber cushions
+  const cushionTint = new THREE.Color(mainClothHex).multiplyScalar(0.93);
   const cushionClothMat = new THREE.MeshPhysicalMaterial({
     color: cushionTint,
     normalMap: baizeNormal,
-    normalScale: new THREE.Vector2(0.5, 0.5),
+    normalScale: new THREE.Vector2(0.52, 0.52),
     roughnessMap: baizeRough,
-    roughness: 0.91,
+    roughness: 0.97,
     metalness: 0.0,
+    ior: 1.03,
+    specularIntensity: 0.03,
     sheen: 0.0,
-    envMapIntensity: 0.16,
+    envMapIntensity: 0.025,
   });
 
   const isModernChrome =
@@ -210,11 +215,11 @@ function createChampionshipTableMaterials(
     map: fineWoodTex,
     normalMap: woodPoreNormal,
     normalScale: new THREE.Vector2(0.28, 0.28),
-    roughness: 0.3,
+    roughness: 0.35,
     metalness: 0.02,
-    clearcoat: 0.62,
-    clearcoatRoughness: 0.2,
-    envMapIntensity: 1.85,
+    clearcoat: 0.42,
+    clearcoatRoughness: 0.24,
+    envMapIntensity: 1.05,
   });
 
   const darkTrimWoodMat = new THREE.MeshPhysicalMaterial({

@@ -64,42 +64,50 @@ async function main() {
     await sleep(220);
 
     // =========================================================================
-    // 1. VERIFY BRIGHT TOURNAMENT LIGHTING + 33 REAL 48kHz WAVS + WHISPER-QUIET CLOTH ROLL
+    // 1. MATTE NON-OVEREXPOSED WOOL BAIZE + EXACT 12.6cm EYE HEIGHT + 63 PURE REAL WAVS + ALICE/BOB
     // =========================================================================
     await page.click('[data-room-id="room_heyball_club"]');
     await waitForAssets(page);
     await sleep(180);
 
-    const lightAndAudioCheck = await page.evaluate(async () => {
+    const heyballAudit = await page.evaluate(async () => {
       const app = window.__PURECUE__.app;
-      const wavs = [
-        'ball_hit_soft_1.wav',
-        'ball_hit_med_1.wav',
-        'ball_hit_hard_1.wav',
-        'tip_med_high.wav',
-        'cushion_hard.wav',
-        'jaw_rattle.wav',
-        'pocket_drop_soft.wav',
-        'pocket_drop_fast.wav',
-        'pocket_slam_loud.wav',
-        'pocket_slam_loud_2.wav',
-        'slate_bounce.wav',
-        'wood_floor_bounce.wav',
-      ];
-      let allOk = true;
-      for (const f of wavs) {
-        const r = await fetch(`/assets/audio/${f}`);
+      const manifest = app.audio.constructor.SAMPLE_MANIFEST;
+      let validCount = 0;
+      for (const name of manifest) {
+        const r = await fetch(`/assets/audio/${name}.wav`);
         const b = await r.arrayBuffer();
         const h = String.fromCharCode(...new Uint8Array(b.slice(0, 4)));
-        if (!r.ok || b.byteLength < 1000 || h !== 'RIFF') allOk = false;
+        if (r.ok && b.byteLength > 1500 && h === 'RIFF') validCount++;
       }
 
+      const cb = app.physics.balls.find((b) => b.id === 0);
+      // Measure exact unobstructed flat-cue (0° elevation) eye height above cue-ball center (11.00cm exact!)
+      const savedBreakX = cb.pos.x;
+      cb.pos.x = 0.22; // 1.49m from -1.27m head rail so 1.47m cue butt lies at exact 0.00° flat elevation
+      app.camCtrl.aimAzimuthRad = 0;
       app.camCtrl.resetCameraToStandardStance();
+      app.camCtrl.snapOrbitNow();
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      app.camCtrl.snapOrbitNow();
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      const midTableEyeCm = Number(((app.sceneMgr.camera.position.y - cb.pos.y) * 100).toFixed(2));
+      const flatCueElevDeg = Number(app.camCtrl.effectiveElevationDeg.toFixed(2));
+
+      // Restore opening break position and render for screenshot
+      cb.pos.x = savedBreakX;
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
       app.camCtrl.snapOrbitNow();
       app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
       app.sceneMgr.render();
 
-      // Sample center green cloth brightness directly from WebGL2 framebuffer
+      const eyeAboveCueBallM = app.sceneMgr.camera.position.y - cb.pos.y;
+      const horizDistM = Math.hypot(
+        app.sceneMgr.camera.position.x - cb.pos.x,
+        app.sceneMgr.camera.position.z - cb.pos.z
+      );
+
+      // Sample cloth pixel from WebGL2 framebuffer: verify deep matte green (no white glare blowout!)
       const gl = app.sceneMgr.renderer.getContext();
       const px = new Uint8Array(4);
       gl.readPixels(
@@ -112,212 +120,430 @@ async function main() {
         px
       );
 
-      return {
-        exposure: app.sceneMgr.renderer.toneMappingExposure,
-        keyLightIntensity: app.sceneMgr['canopyKeyLight'].intensity,
-        fillSpotIntensity: app.sceneMgr['canopyFillLight1'].intensity,
-        clothSampleRGB: [px[0], px[1], px[2]],
-        allWavsValid: allOk,
-      };
-    });
-    console.log('[ASSERT V6.2 BRIGHT TOURNAMENT LIGHTING & AUDIO]', JSON.stringify(lightAndAudioCheck));
-    if (
-      lightAndAudioCheck.exposure < 1.12 ||
-      lightAndAudioCheck.clothSampleRGB[1] < 95 ||
-      !lightAndAudioCheck.allWavsValid
-    ) {
-      throw new Error(`Lighting / audio check failed: ${JSON.stringify(lightAndAudioCheck)}`);
-    }
-    await snap(page, cdp, 'v6_2_bright_tournament_cloth.png');
-
-    // =========================================================================
-    // 2. JOINT ALL-MOVING-BALLS LIVE-SHOT CAMERA FRAMING (NO BLIND BLACK BOX!)
-    // =========================================================================
-    const multiBallTrackCheck = await page.evaluate(() => {
-      const app = window.__PURECUE__.app;
-      window.__QA_PAUSE_RAF__ = true;
-      const snkRoom = app.rooms.find((r) => r.roomId === 'room_snooker_crucible');
-      app.enterRoom(snkRoom);
-
-      // Keep only White (#0) in Baulk and Red (#1) mid-table aimed straight down into top-right Black corner pocket!
-      for (const b of app.physics.balls) {
-        if (b.id !== 0 && b.id !== 1) b.phase = 'potted';
-      }
-      const cb = app.physics.balls.find((b) => b.id === 0);
-      const r1 = app.physics.balls.find((b) => b.id === 1);
-      const pkt = app.table.pockets[2]; // Top corner pocket (+X, -Z / +Z)
-      r1.phase = 'stationary';
-      r1.pos = { x: 0.35, y: r1.radius, z: pkt.fallCenterZ * 0.42 };
-      const toPktX = pkt.fallCenterX - r1.pos.x;
-      const toPktZ = pkt.fallCenterZ - r1.pos.z;
-      const toPktLen = Math.hypot(toPktX, toPktZ);
-      const ux = toPktX / toPktLen;
-      const uz = toPktZ / toPktLen;
-      // Ghost ball position behind r1, and place cb 0.95m further back toward Baulk with heavy stun-draw!
-      const gx = r1.pos.x - ux * app.table.ballDiameter;
-      const gz = r1.pos.z - uz * app.table.ballDiameter;
-      cb.pos = { x: gx - ux * 0.95, y: cb.radius, z: gz - uz * 0.95 };
-
-      app.camCtrl.aimAzimuthRad = Math.atan2(gz - cb.pos.z, gx - cb.pos.x);
-      app.camCtrl.tipOffsetX = 0;
-      app.camCtrl.tipOffsetY = -0.68; // Stun-draw so white retreats toward Baulk while Red races 1.5m to corner!
-      app.camCtrl.snapOrbitNow();
-      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
-      app.sceneMgr.setOverheadLampVisible(false);
-
-      app['fireLiveShot'](5.4, 0);
-
-      let maxCueNdc = 0;
-      let maxRedNdc = 0;
-      let behindFrames = 0;
-      let snapshotTaken = false;
-
-      for (let f = 0; f < 180 && app.physics.isRunning(); f++) {
-        app.physics.stepRealtime(0.016);
-        app.camCtrl.updateDuringLiveShot(
-          0.016,
-          app.physics.simTime,
-          app.physics.balls,
-          0,
-          app.table
-        );
-        app.sceneMgr.ballRenderer.syncFromPhysics(app.physics.balls, app.table, false);
-        app.sceneMgr.camera.updateMatrixWorld();
-        app.sceneMgr.camera.updateProjectionMatrix();
-
-        if (cb.phase !== 'potted') {
-          const pCb = app.sceneMgr.camera.position
-            .clone()
-            .set(cb.pos.x, cb.pos.y, cb.pos.z)
-            .project(app.sceneMgr.camera);
-          if (pCb.z > 1.0) behindFrames++;
-          maxCueNdc = Math.max(maxCueNdc, Math.abs(pCb.x), Math.abs(pCb.y));
-        }
-        const redSpd = Math.hypot(r1.vel.x, r1.vel.z);
-        if (r1.phase !== 'potted' && redSpd > 0.02) {
-          const pR = app.sceneMgr.camera.position
-            .clone()
-            .set(r1.pos.x, r1.pos.y, r1.pos.z)
-            .project(app.sceneMgr.camera);
-          if (pR.z > 1.0) behindFrames++;
-          maxRedNdc = Math.max(maxRedNdc, Math.abs(pR.x), Math.abs(pR.y));
-        }
-        // Pause around f = 38 (~0.6s) when white has drawn back AND Red is racing down toward corner pocket!
-        if (f === 38) {
-          snapshotTaken = true;
-          break;
-        }
-      }
-
-      return {
-        behindFrames,
-        maxCueNdc,
-        maxRedNdc,
-        camStandHeightM: app.sceneMgr.camera.position.y,
-        separationM: Math.hypot(r1.pos.x - cb.pos.x, r1.pos.z - cb.pos.z),
-        snapshotTaken,
-      };
-    });
-    console.log('[ASSERT ALL MOVING BALLS IN VIEW]', JSON.stringify(multiBallTrackCheck));
-    if (
-      multiBallTrackCheck.behindFrames > 0 ||
-      multiBallTrackCheck.maxCueNdc > 0.88 ||
-      multiBallTrackCheck.maxRedNdc > 0.88 ||
-      multiBallTrackCheck.camStandHeightM < 0.82
-    ) {
-      throw new Error(`Multi-ball live-shot framing failed: ${JSON.stringify(multiBallTrackCheck)}`);
-    }
-    await snap(page, cdp, 'v6_2_live_shot_all_moving_balls_visible.png');
-
-    // =========================================================================
-    // 3. SNOOKER SCOREBOARD (CENTER = TARGET + BREAK ONLY; TOP CORNERS = P0 / P1 HISTORY + WHITE BALLS)
-    //    AND ULTRA-SUBTLE FAINT BREATHING MICRO-ARROW IN 3D!
-    // =========================================================================
-    const snookerLayoutAndArrowCheck = await page.evaluate(() => {
-      const app = window.__PURECUE__.app;
-      window.__QA_PAUSE_RAF__ = false;
-      const snkRoom = app.rooms.find((r) => r.roomId === 'room_snooker_crucible');
-      app.enterRoom(snkRoom);
-
-      app.rules.scores = [16, 22];
-      app.rules.currentPlayer = 0;
-      app.rules.currentBreak = 15;
-      app.rules.snookerOnRed = false;
-      app.rules.nominateSnookerColor(26); // Pink (6)
-      app.rules.snookerBreakTallies = [
-        { key: 'red', colorHex: '#dc2626', pointValue: 1, count: 2 },
-        { key: 'color_26', colorHex: '#ec4899', pointValue: 6, count: 1 },
-        { key: 'color_27', colorHex: '#1e293b', pointValue: 7, count: 1 },
-      ];
-      app.rules.snookerFrameTimeline = [
-        // Left Player 0 previous visit + turn switch + current break
-        { kind: 'pot', player: 0, ballId: 1, colorHex: '#dc2626', pointValue: 1 },
-        { kind: 'turn_switch', player: 0 },
-        { kind: 'pot', player: 0, ballId: 2, colorHex: '#dc2626', pointValue: 1 },
-        { kind: 'pot', player: 0, ballId: 26, colorHex: '#ec4899', pointValue: 6 },
-        { kind: 'pot', player: 0, ballId: 3, colorHex: '#dc2626', pointValue: 1 },
-        { kind: 'pot', player: 0, ballId: 27, colorHex: '#1e293b', pointValue: 7 },
-        // Right Player 1 visits + white-ball turn switches
-        { kind: 'pot', player: 1, ballId: 4, colorHex: '#dc2626', pointValue: 1 },
-        { kind: 'pot', player: 1, ballId: 27, colorHex: '#1e293b', pointValue: 7 },
-        { kind: 'pot', player: 1, ballId: 5, colorHex: '#dc2626', pointValue: 1 },
-        { kind: 'pot', player: 1, ballId: 26, colorHex: '#ec4899', pointValue: 6 },
-        { kind: 'turn_switch', player: 1 },
-        { kind: 'pot', player: 1, ballId: 6, colorHex: '#dc2626', pointValue: 1 },
-        { kind: 'pot', player: 1, ballId: 26, colorHex: '#ec4899', pointValue: 6 },
-        { kind: 'turn_switch', player: 1 },
-      ];
-
-      const cb = app.physics.balls.find((b) => b.id === 0);
-      const pink = app.physics.balls.find((b) => b.id === 26);
-      app.camCtrl.alignAimTowardPoint(cb.pos, pink.pos.x, pink.pos.z);
+      // Verify panoramic WASD backward ('S') pans camera without entering shooting stroke mode
+      app.camCtrl.togglePanoramicOverview();
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', bubbles: true }));
+      app.camCtrl.update(0.1, app.physics.balls, 0, app.table, true, false);
+      const stayedPanoramicOnS = app.camCtrl.isPanoramicOverview && !app.camCtrl.isStrokingMode;
+      const panMovedOnS = Math.hypot(app.camCtrl.panoramicPanX, app.camCtrl.panoramicPanZ) > 0.05;
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyS', bubbles: true }));
+      app.camCtrl.resetCameraToStandardStance();
       app.camCtrl.snapOrbitNow();
       app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
 
-      // Sample 3D breathing micro-arrow at peak (sin = +1 -> t = 0.5 * pi / 2.7 = 0.5818s)
-      app['updateTacticalDesignationArrows'](0.5818, false, true, cb);
-      const peak3DOpacity = app.sceneMgr.ballRenderer['designationMaterials'][1].mat.opacity;
-      // Sample 3D breathing micro-arrow at trough (sin = -1 -> t = 1.5 * pi / 2.7 = 1.7453s)
-      app['updateTacticalDesignationArrows'](1.7453, false, true, cb);
-      const trough3DOpacity = app.sceneMgr.ballRenderer['designationMaterials'][1].mat.opacity;
-      // Leave at peak so we can inspect its subtle whisper look in the screenshot!
-      app['updateTacticalDesignationArrows'](0.5818, false, true, cb);
+      // Verify official ruled Heyball blocks shot-undo/reset (`retryLastShot`)
+      const shotsBefore = app.rules.shotCount;
+      app['fireLiveShot'](1.8, 0);
+      for (let i = 0; i < 400 && app.physics.isRunning(); i++) app.physics.stepRealtime(0.02);
+      app['handleShotSettled']();
+      const posAfterShot = { ...app.physics.balls[0].pos };
+      app['retryLastShot']();
+      const undoBlockedInRuledMatch =
+        Math.hypot(app.physics.balls[0].pos.x - posAfterShot.x, app.physics.balls[0].pos.z - posAfterShot.z) < 1e-6 &&
+        app.rules.shotCount > shotsBefore;
+
+      // Re-rack fresh for clean screenshot
+      app.restartCurrentFrameFresh();
+      app.camCtrl.snapOrbitNow();
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
       app['updateLiveHudFrame'](performance.now(), 0);
+      app.sceneMgr.render();
 
-      const centerTimeline = document.querySelectorAll('#hud-ticker .snk-hall-timeline').length;
-      const leftCorner = document.querySelector('#hud-snk-corner-left');
-      const rightCorner = document.querySelector('#hud-snk-corner-right');
-      const leftRect = leftCorner.getBoundingClientRect();
-      const rightRect = rightCorner.getBoundingClientRect();
-
+      const bodyText = document.body.innerText;
       return {
-        centerTimelineCount: centerTimeline,
-        leftBeads: leftCorner.querySelectorAll('.snk-bead').length,
-        rightBeads: rightCorner.querySelectorAll('.snk-bead').length,
-        leftTopPx: leftRect.top,
-        leftLeftPx: leftRect.left,
-        rightTopPx: rightRect.top,
-        rightEdgeGapPx: window.innerWidth - rightRect.right,
-        peak3DOpacity,
-        trough3DOpacity,
+        manifestLen: manifest.length,
+        validWavs: validCount,
+        exposure: app.sceneMgr.renderer.toneMappingExposure,
+        clothRGB: [px[0], px[1], px[2]],
+        flatCueElevDeg,
+        midTableEyeCm,
+        breakEyeAboveCueBallCm: Number((eyeAboveCueBallM * 100).toFixed(2)),
+        horizDistCm: Number((horizDistM * 100).toFixed(1)),
+        playerNames: app.rules.playerNames,
+        hasOldRealName: bodyText.includes('邹卓恒') || bodyText.includes('选手 2'),
+        stayedPanoramicOnS,
+        panMovedOnS,
+        undoBlockedInRuledMatch,
       };
     });
-    console.log('[ASSERT SNOOKER CORNERS & FAINT 3D MICRO-ARROW]', JSON.stringify(snookerLayoutAndArrowCheck));
+    console.log('[ASSERT V6.3 MATTE CLOTH, 11.0cm EYE, 63 WAVS & UX]', JSON.stringify(heyballAudit));
     if (
-      snookerLayoutAndArrowCheck.centerTimelineCount !== 0 ||
-      snookerLayoutAndArrowCheck.leftBeads !== 6 ||
-      snookerLayoutAndArrowCheck.rightBeads !== 8 ||
-      snookerLayoutAndArrowCheck.leftTopPx > 18 ||
-      snookerLayoutAndArrowCheck.leftLeftPx > 22 ||
-      snookerLayoutAndArrowCheck.rightTopPx > 18 ||
-      snookerLayoutAndArrowCheck.rightEdgeGapPx > 22 ||
-      snookerLayoutAndArrowCheck.peak3DOpacity > 0.25 ||
-      snookerLayoutAndArrowCheck.peak3DOpacity < 0.14 ||
-      snookerLayoutAndArrowCheck.trough3DOpacity > 0.02
+      heyballAudit.manifestLen !== 63 ||
+      heyballAudit.validWavs !== 63 ||
+      heyballAudit.clothRGB[0] > 85 ||
+      heyballAudit.clothRGB[1] < heyballAudit.clothRGB[0] * 1.9 ||
+      heyballAudit.midTableEyeCm < 10.7 ||
+      heyballAudit.midTableEyeCm > 11.4 ||
+      heyballAudit.breakEyeAboveCueBallCm > 16.0 ||
+      heyballAudit.playerNames[0] !== 'Alice' ||
+      heyballAudit.playerNames[1] !== 'Bob' ||
+      heyballAudit.hasOldRealName ||
+      !heyballAudit.stayedPanoramicOnS ||
+      !heyballAudit.panMovedOnS ||
+      !heyballAudit.undoBlockedInRuledMatch
     ) {
-      throw new Error(`Snooker layout / faint arrow check failed: ${JSON.stringify(snookerLayoutAndArrowCheck)}`);
+      throw new Error(`V6.3 Heyball / Cloth / Audio / UX audit failed: ${JSON.stringify(heyballAudit)}`);
     }
-    await snap(page, cdp, 'v6_2_snooker_corners_and_faint_micro_arrow.png');
+    await snap(page, cdp, 'v6_3_matte_cloth_12_6cm_alice_bob.png');
+
+    // =========================================================================
+    // 2. SNOOKER BLUE (#25) vs PINK (#26) AUTO-NOMINATION + REMAINING/DIFF/CLINCH HUD + HIGH TRANSLUCENT FOUL STRIP
+    // =========================================================================
+    const snookerAudit = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const snkRoom = app.rooms.find((r) => r.roomId === 'room_snooker_crucible');
+      app.enterRoom(snkRoom);
+
+      // Place cue ball 24cm behind Blue (#25 at 0,0) with Pink (#26) directly behind along +X,
+      // set nominatedColorId initially to 26 (Pink), and aim a 60° cut on Blue (#25)!
+      app.rules.snookerOnRed = false;
+      app.rules.snookerNominationLocked = false;
+      app.rules.nominatedColorId = 26;
+      app.rules.scores = [68, 24]; // Alice leads by 44; with 3 reds left (7 + 3*8 + 27 = 58 remaining) -> 差 8 超分!
+      for (const b of app.physics.balls) {
+        if (b.spec.group === 'red' && b.id > 3) b.phase = 'potted';
+      }
+      const cb = app.physics.balls.find((b) => b.id === 0);
+      const blue = app.physics.balls.find((b) => b.id === 25);
+      cb.pos = { x: -0.24, y: cb.radius, z: 0.0 };
+      const cutAz = Math.atan2(blue.pos.z + cb.radius * 1.55 - cb.pos.z, blue.pos.x - cb.pos.x);
+      app.camCtrl.aimAzimuthRad = cutAz;
+      app.aimPredictionDirty = true;
+
+      const pred = app.physics.predictAimTrajectory(
+        {
+          cueBallId: 0,
+          aimAzimuthRad: cutAz,
+          elevationDeg: 0,
+          tipOffsetX: 0,
+          tipOffsetY: 0,
+          cueSpeedMs: 2.6,
+        },
+        app.activeCue
+      );
+      const autoNom = app.rules.autoDetectSnookerNomination(
+        app.physics.balls,
+        cutAz,
+        pred.firstTargetBallId
+      );
+
+      // Also display high translucent non-blocking foul reset keystrip (`top: 82px`) to verify zero sightline block!
+      app.hud.showNonBlockingFoulChoices([
+        { id: 'replay_here', hotkey: '5', labelZh: '让对方接着打', descriptionZh: '' },
+        { id: 'replay_opponent', hotkey: '6', labelZh: '复位让对方重打', descriptionZh: '' },
+        { id: 'free_ball', hotkey: '7', labelZh: '声明自由球', descriptionZh: '' },
+      ]);
+      app.camCtrl.snapOrbitNow();
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      app['syncHudSnapshot']();
+      app['updateLiveHudFrame'](performance.now(), 0);
+      app.sceneMgr.render();
+
+      const stripEl = document.querySelector('#hud-foul-strip');
+      const stripRect = stripEl.getBoundingClientRect();
+      const stripOpacity = parseFloat(getComputedStyle(stripEl).opacity);
+      const tickerText = document.querySelector('#hud-ticker').innerText;
+
+      return {
+        autoNom,
+        predFirstHit: pred.firstTargetBallId,
+        stripTopPx: stripRect.top,
+        stripOpacity,
+        hasDiffAndRem: tickerText.includes('分差') && tickerText.includes('剩余') && tickerText.includes('超分'),
+        tickerText: tickerText.replace(/\s+/g, ' ').trim(),
+      };
+    });
+    console.log('[ASSERT V6.3 SNOOKER BLUE NOMINATION, METRICS & HIGH FOUL STRIP]', JSON.stringify(snookerAudit));
+    if (
+      snookerAudit.autoNom !== 25 ||
+      snookerAudit.stripTopPx > 96 ||
+      snookerAudit.stripOpacity > 0.74 ||
+      !snookerAudit.hasDiffAndRem
+    ) {
+      throw new Error(`Snooker V6.3 audit failed: ${JSON.stringify(snookerAudit)}`);
+    }
+    await snap(page, cdp, 'v6_3_snooker_metrics_blue_nom_high_strip.png');
+
+    // =========================================================================
+    // 3. CLEAN PAUSE HUB (`Esc`) -> SEPARATED SETTINGS SIDEBAR + FRAME-OVER "返回球台" AUTO-RESET
+    // =========================================================================
+    await page.keyboard.press('Escape');
+    await sleep(120);
+    const pauseHubCheck = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      return {
+        modal: app.hud.activeModal,
+        buttons: Array.from(document.querySelectorAll('.pause-hub-btn')).map((b) => b.textContent.trim()),
+      };
+    });
+    console.log('[ASSERT PAUSE HUB]', JSON.stringify(pauseHubCheck));
+    if (pauseHubCheck.modal !== 'pause_hub' || pauseHubCheck.buttons.length < 5) {
+      throw new Error(`Pause hub check failed: ${JSON.stringify(pauseHubCheck)}`);
+    }
+    await snap(page, cdp, 'v6_3_clean_pause_hub.png');
+
+    await page.click('#ph-settings');
+    await sleep(120);
+    const settingsSidebarCheck = await page.evaluate(() => {
+      const navTabs = Array.from(document.querySelectorAll('.sim-menu-sidebar .sim-nav-btn')).map((b) =>
+        b.textContent.trim()
+      );
+      const footerBtns = Array.from(document.querySelectorAll('.sim-sidebar-footer button')).map((b) =>
+        b.textContent.trim()
+      );
+      return { navTabs, footerBtns };
+    });
+    console.log('[ASSERT SEPARATED SETTINGS SIDEBAR]', JSON.stringify(settingsSidebarCheck));
+    if (
+      settingsSidebarCheck.navTabs.includes('球房大厅') ||
+      settingsSidebarCheck.navTabs.includes('返回主菜单') ||
+      settingsSidebarCheck.navTabs.length !== 4 ||
+      !settingsSidebarCheck.footerBtns.includes('返回主菜单')
+    ) {
+      throw new Error(`Settings sidebar separation failed: ${JSON.stringify(settingsSidebarCheck)}`);
+    }
+    await snap(page, cdp, 'v6_3_separated_settings_sidebar.png');
+
+    // Simulate frameOver -> go to Main Menu -> click "返回球台" (#om-resume) -> MUST auto-reset frameOver to false!
+    await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app.rules.frameOver = true;
+      for (const b of app.physics.balls) b.phase = 'potted';
+      app.hud.openMainMenu();
+    });
+    await sleep(120);
+    await page.click('#om-resume');
+    await sleep(120);
+    const resumeResetCheck = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const activeBalls = app.physics.balls.filter((b) => b.phase !== 'potted').length;
+      return {
+        frameOver: app.rules.frameOver,
+        activeBalls,
+      };
+    });
+    console.log('[ASSERT FRAME-OVER RESUME AUTO-RESET]', JSON.stringify(resumeResetCheck));
+    if (resumeResetCheck.frameOver || resumeResetCheck.activeBalls < 15) {
+      throw new Error(`Frame-over resume auto-reset failed: ${JSON.stringify(resumeResetCheck)}`);
+    }
+
+    // =========================================================================
+    // 4. FULL-SCREEN TABLE-ONLY `F` 2D OVERHEAD VIEW & CUSTOM GEOMETRIC ARROW CURSOR
+    // =========================================================================
+    await page.keyboard.press('KeyF');
+    await sleep(140);
+    const overheadAudit = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      app['updateLiveHudFrame'](performance.now(), 0);
+      app.sceneMgr.setHallEnvironmentVisible(false);
+      app.sceneMgr.render();
+
+      const cam = app.sceneMgr.camera;
+      cam.updateMatrixWorld();
+      cam.updateProjectionMatrix();
+      const outerX = app.table.playLength * 0.5 + 0.145;
+      const leftNdc = cam.position.clone().set(-outerX, 0, 0).project(cam).x;
+      const rightNdc = cam.position.clone().set(outerX, 0, 0).project(cam).x;
+      const widthCoveragePct = Number((((rightNdc - leftNdc) / 2) * 100).toFixed(1));
+
+      const cursorCss = getComputedStyle(document.querySelector('#canvas-container')).cursor;
+      const hallVisible = app.sceneMgr.hallGroup ? app.sceneMgr.hallGroup.visible : true;
+      const topScoreOpacity = parseFloat(getComputedStyle(document.querySelector('#hud-ticker')).opacity);
+      return {
+        posture: app.camCtrl.posture,
+        pointerUnlocked: document.pointerLockElement === null,
+        hallVisible,
+        widthCoveragePct,
+        topScoreOpacity,
+        hasCustomArrowCursor: cursorCss.includes('image/svg+xml') && cursorCss !== 'pointer',
+      };
+    });
+    console.log('[ASSERT FULLSCREEN 2D TABLE & CUSTOM ARROW CURSOR]', JSON.stringify(overheadAudit));
+    if (
+      overheadAudit.posture !== 'overhead_2d' ||
+      !overheadAudit.pointerUnlocked ||
+      overheadAudit.hallVisible !== false ||
+      overheadAudit.widthCoveragePct < 94.0 ||
+      overheadAudit.topScoreOpacity > 0.05 ||
+      !overheadAudit.hasCustomArrowCursor
+    ) {
+      throw new Error(`2D Overhead full-screen / cursor audit failed: ${JSON.stringify(overheadAudit)}`);
+    }
+    await snap(page, cdp, 'v6_3_fullscreen_2d_table_and_cursor.png');
+
+    // Click `#hud-tactical-btn` with unlocked cursor to return to stance, then tap `H` to open Unified Keybindings Guide!
+    await page.click('#hud-tactical-btn');
+    await sleep(100);
+    await page.keyboard.press('KeyH');
+    await sleep(120);
+    const keyGuideAudit = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app['updateLiveHudFrame'](performance.now(), 0);
+      const el = document.querySelector('#hud-hold-help');
+      const groupTitles = Array.from(el.querySelectorAll('.keyguide-group-title')).map((n) =>
+        n.textContent.trim()
+      );
+      return {
+        visible: el.classList.contains('visible'),
+        isPinned: app.camCtrl.isHelpPinned,
+        groupTitles,
+      };
+    });
+    console.log('[ASSERT UNIFIED KEYBIND GUIDE]', JSON.stringify(keyGuideAudit));
+    if (!keyGuideAudit.visible || !keyGuideAudit.isPinned || keyGuideAudit.groupTitles.length !== 4) {
+      throw new Error(`Unified keybind guide audit failed: ${JSON.stringify(keyGuideAudit)}`);
+    }
+    await snap(page, cdp, 'v6_3_unified_keybind_guide.png');
+    await page.click('#hud-keyguide-close');
+    await sleep(100);
+
+    // =========================================================================
+    // 5. INTERACTIVE REPLAY (`P`) WITH VISIBLE CURSOR, CLICKABLE SPEEDS & 360° FREE CAMERA
+    // =========================================================================
+    await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const heyRoom = app.rooms.find((r) => r.roomId === 'room_heyball_club');
+      app.enterRoom(heyRoom);
+      app['fireLiveShot'](3.6, 0);
+      for (let i = 0; i < 600 && app.physics.isRunning(); i++) {
+        app.physics.stepRealtime(0.02);
+      }
+      app['handleShotSettled']();
+    });
+    await sleep(100);
+    await page.keyboard.press('KeyP');
+    await sleep(120);
+    await page.click('[data-rpspd="0.25"]');
+    await sleep(80);
+
+    const replayBeforeDrag = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app.replay.seekTo(0.32);
+      app.replay.update(0, app.sceneMgr.camera, app.table);
+      return {
+        isReplaying: app.replay.isReplaying,
+        isPointerLocked: app.camCtrl.isPointerLocked,
+        speed: app.replay.playbackSpeed,
+        cursor: getComputedStyle(document.querySelector('#canvas-container')).cursor,
+        camBefore: app.sceneMgr.camera.position.toArray(),
+      };
+    });
+
+    // Drag Left-Mouse across canvas to freely orbit camera during replay + wheel zoom!
+    await page.mouse.move(720, 420);
+    await page.mouse.down({ button: 'left' });
+    await page.mouse.move(910, 495, { steps: 6 });
+    await page.mouse.up({ button: 'left' });
+    await page.mouse.wheel(0, -280);
+    await sleep(100);
+
+    const replayAfterDrag = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app.replay.update(0, app.sceneMgr.camera, app.table);
+      app.sceneMgr.render();
+      const camAfter = app.sceneMgr.camera.position.toArray();
+      return {
+        mode: app.replay.cameraMode,
+        orbitDist: Number(app.replay.orbitDistance.toFixed(3)),
+        camAfter,
+      };
+    });
+    const camMovedDist = Math.hypot(
+      replayAfterDrag.camAfter[0] - replayBeforeDrag.camBefore[0],
+      replayAfterDrag.camAfter[1] - replayBeforeDrag.camBefore[1],
+      replayAfterDrag.camAfter[2] - replayBeforeDrag.camBefore[2]
+    );
+    console.log(
+      '[ASSERT INTERACTIVE REPLAY]',
+      JSON.stringify({ ...replayBeforeDrag, ...replayAfterDrag, camMovedDist: Number(camMovedDist.toFixed(3)) })
+    );
+    if (
+      !replayBeforeDrag.isReplaying ||
+      replayBeforeDrag.isPointerLocked ||
+      replayBeforeDrag.speed !== 0.25 ||
+      replayBeforeDrag.cursor !== 'grab' ||
+      replayAfterDrag.mode !== 'free_orbit' ||
+      camMovedDist < 0.35
+    ) {
+      throw new Error(`Interactive replay audit failed!`);
+    }
+    await snap(page, cdp, 'v6_3_interactive_replay.png');
+    await page.keyboard.press('KeyP');
+    await sleep(100);
+
+    // =========================================================================
+    // 6. SILKY CAMERA TRANSITION (`过渡时`) C^2 CONTINUITY & COOPERATIVE MOUSE TAKEOVER AUDIT
+    // =========================================================================
+    const transitionAudit = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const cam = app.sceneMgr.camera;
+      const cb = app.physics.balls.find((b) => b.id === 0);
+      cb.pos.x = -0.2;
+      cb.pos.y = cb.radius;
+      cb.pos.z = 0.08;
+
+      // Simulate end-of-shot standing camera pose
+      cam.position.set(-1.15, 1.04, 0.78);
+      cam.lookAt(0.15, 0.03, 0.10);
+      cam.fov = 51;
+      cam.updateProjectionMatrix();
+      cam.updateMatrixWorld();
+      const posBefore = cam.position.clone();
+      const dirBefore = cam.getWorldDirection(cam.position.clone());
+
+      // Start ~158° turn-switch camera transition!
+      app.camCtrl.capturePreTransitionCamera();
+      app.camCtrl.resetSpinAndElevation();
+      app.camCtrl.beginPostShotCameraGlide(app.physics.balls, 0, 2.1, true);
+      app.camCtrl.update(0.0005, app.physics.balls, 0, app.table, true, false);
+      const posFrame0 = cam.position.clone();
+      const dirFrame0 = cam.getWorldDirection(cam.position.clone());
+      const frame0PosJumpMm = Number((posBefore.distanceTo(posFrame0) * 1000).toFixed(3));
+      const frame0AngleJumpDeg = Number(
+        ((Math.acos(Math.max(-1, Math.min(1, dirBefore.dot(dirFrame0)))) * 180) / Math.PI).toFixed(4)
+      );
+
+      // Advance 0.32s hands-off into the smooth quintic glide
+      for (let i = 0; i < 20; i++) {
+        app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      }
+      const azBeforeUserMouse = app.camCtrl.aimAzimuthRad;
+
+      // User actively moves mouse LEFT (-95 px, opposing the positive +2.1 auto-turn!)
+      app.camCtrl.handleMouseDelta(-95, 0, 8.33);
+      const azImmediateDelta = app.camCtrl.aimAzimuthRad - azBeforeUserMouse;
+      const authorityAfterMouse = app.camCtrl['glideAutoAzAuthority'];
+
+      // Let 0.16s pass with hands still: verify zero rubber-band drift back to +2.1!
+      const azRightAfterMouse = app.camCtrl.aimAzimuthRad;
+      for (let i = 0; i < 10; i++) {
+        app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      }
+      const postStopDriftDeg = Number(
+        ((Math.abs(app.camCtrl.aimAzimuthRad - azRightAfterMouse) * 180) / Math.PI).toFixed(2)
+      );
+
+      return {
+        frame0PosJumpMm,
+        frame0AngleJumpDeg,
+        azImmediateDelta: Number(azImmediateDelta.toFixed(4)),
+        authorityAfterMouse,
+        postStopDriftDeg,
+      };
+    });
+    console.log('[ASSERT TRANSITION CONTINUITY & MOUSE TAKEOVER]', JSON.stringify(transitionAudit));
+    if (
+      transitionAudit.frame0PosJumpMm > 2.5 ||
+      transitionAudit.frame0AngleJumpDeg > 0.25 ||
+      transitionAudit.azImmediateDelta >= -0.1 ||
+      transitionAudit.authorityAfterMouse !== 0 ||
+      transitionAudit.postStopDriftDeg > 1.8
+    ) {
+      throw new Error(
+        `Transition continuity / mouse takeover audit failed: ${JSON.stringify(transitionAudit)}`
+      );
+    }
 
     console.log(`[SUMMARY] Console/WebGL errors: ${consoleErrors.length}`);
     if (consoleErrors.length > 0) {

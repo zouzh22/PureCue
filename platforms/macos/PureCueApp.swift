@@ -101,9 +101,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var cursorHidden = false
 
     // Coalesced 120Hz mouse delta accumulator: prevents high-polling (500-1000Hz) NSEvent storms
-    // from queuing asynchronous WebKit IPC messages ("mouse stopped but ball still moving" bug).
+    // from queuing asynchronous WebKit IPC messages ("mouse stopped but ball still moving" bug),
+    // while recording exact native monotonic elapsed `dtMs` for jitter-free stroke velocity!
     private var pendingDx: CGFloat = 0
     private var pendingDy: CGFloat = 0
+    private var pendingBatchStartUptime: TimeInterval = 0
+    private var lastFlushUptime: TimeInterval = 0
     private var flushTimer: Timer?
     private var evalInFlight = false
 
@@ -203,29 +206,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private func setMouseCapture(_ capture: Bool) {
         pendingDx = 0
         pendingDy = 0
-        guard capture != mouseCaptured else { return }
-        mouseCaptured = capture
-        if capture {
-            let contentInWin = webView.convert(webView.bounds, to: nil)
-            let contentOnScreen = window.convertToScreen(contentInWin)
-            if let screen = window.screen ?? NSScreen.main {
-                let cgY = screen.frame.height - contentOnScreen.midY
-                CGWarpMouseCursorPosition(CGPoint(x: contentOnScreen.midX, y: cgY))
-            }
-            CGAssociateMouseAndMouseCursorPosition(0)
-            if !cursorHidden {
-                NSCursor.hide()
-                cursorHidden = true
-            }
-            webView.evaluateJavaScript("window.__NATIVE_POINTER_LOCKED__ = true; document.body && document.body.classList.add('pointer-locked'); if (window.__PURECUE__) window.__PURECUE__.app.camCtrl.isPointerLocked = true;", completionHandler: nil)
-        } else {
+        if !capture {
+            // Unconditionally restore OS cursor association & visibility even if state was already false!
             CGAssociateMouseAndMouseCursorPosition(1)
             if cursorHidden {
                 NSCursor.unhide()
                 cursorHidden = false
             }
-            webView.evaluateJavaScript("window.__NATIVE_POINTER_LOCKED__ = false; document.body && document.body.classList.remove('pointer-locked'); if (window.__PURECUE__) window.__PURECUE__.app.camCtrl.isPointerLocked = false;", completionHandler: nil)
+            mouseCaptured = false
+            webView?.evaluateJavaScript("window.__NATIVE_POINTER_LOCKED__ = false; document.body && document.body.classList.remove('pointer-locked'); if (window.__PURECUE__) window.__PURECUE__.app.camCtrl.isPointerLocked = false;", completionHandler: nil)
+            return
         }
+        guard !mouseCaptured else { return }
+        mouseCaptured = true
+        let contentInWin = webView.convert(webView.bounds, to: nil)
+        let contentOnScreen = window.convertToScreen(contentInWin)
+        if let screen = window.screen ?? NSScreen.main {
+            let cgY = screen.frame.height - contentOnScreen.midY
+            CGWarpMouseCursorPosition(CGPoint(x: contentOnScreen.midX, y: cgY))
+        }
+        CGAssociateMouseAndMouseCursorPosition(0)
+        if !cursorHidden {
+            NSCursor.hide()
+            cursorHidden = true
+        }
+        webView.evaluateJavaScript("window.__NATIVE_POINTER_LOCKED__ = true; document.body && document.body.classList.add('pointer-locked'); if (window.__PURECUE__) window.__PURECUE__.app.camCtrl.isPointerLocked = true;", completionHandler: nil)
     }
 
     private func startCoalescedMouseFlushTimer() {
@@ -253,9 +258,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
         pendingDx = 0
         pendingDy = 0
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        let sinceFlushMs = lastFlushUptime > 0 ? (nowUp - lastFlushUptime) * 1000.0 : 8.33
+        let batchSpanMs = pendingBatchStartUptime > 0 ? (nowUp - pendingBatchStartUptime) * 1000.0 : 8.33
+        // If user paused stationary (>60ms since last flush), measure over active movement span (>= 8.33ms);
+        // otherwise measure exact wall-clock inter-flush interval so 120Hz coalesced batches never spike!
+        let dtMs = sinceFlushMs > 60.0 ? max(8.33, batchSpanMs) : max(4.0, sinceFlushMs)
+        pendingBatchStartUptime = 0
+        lastFlushUptime = nowUp
         evalInFlight = true
         webView.evaluateJavaScript(
-            "window.__NATIVE_MOUSE_DELTA__ && window.__NATIVE_MOUSE_DELTA__(\(dx), \(dy));"
+            "window.__NATIVE_MOUSE_DELTA__ && window.__NATIVE_MOUSE_DELTA__(\(dx), \(dy), \(dtMs));"
         ) { [weak self] _, _ in
             Task { @MainActor in
                 self?.evalInFlight = false
@@ -266,12 +279,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private func installRawMouseMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .keyDown]) { [weak self] event in
             guard let self = self else { return event }
-            if self.mouseCaptured && event.type == .keyDown && (event.keyCode == 53 || event.keyCode == 40) {
-                // Escape (53) or K (40, Cue Armory) while playing immediately releases cursor lock
+            if self.mouseCaptured && event.type == .keyDown && (event.keyCode == 53 || event.keyCode == 40 || event.keyCode == 35 || event.keyCode == 3 || event.keyCode == 4) {
+                // Escape (53), K (40, Armory), P (35, Replay), F (3, 2D Tactical), or H (4, Key Guide) immediately unlocks OS cursor
                 self.setMouseCapture(false)
                 return event
             }
             if self.mouseCaptured && (event.type == .mouseMoved || event.type == .leftMouseDragged || event.type == .rightMouseDragged || event.type == .otherMouseDragged) {
+                if self.pendingDx == 0 && self.pendingDy == 0 {
+                    self.pendingBatchStartUptime = ProcessInfo.processInfo.systemUptime
+                }
                 self.pendingDx += event.deltaX
                 self.pendingDy += event.deltaY
             }

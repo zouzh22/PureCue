@@ -329,44 +329,49 @@ body.menu-open .micro-watermark {
   margin-top: 2px;
 }
 
-/* ShootersPool Center-Screen Bold Crimson Foul Banner */
+/* ShootersPool Upper-Screen Translucent Crimson Foul Banner (never blocks table sightline!) */
 .minimal-toast.foul-alert {
-  top: 21%;
-  padding: 10px 26px 11px;
-  border-radius: 10px;
-  background: linear-gradient(180deg, rgba(136, 19, 32, 0.92) 0%, rgba(58, 9, 16, 0.95) 100%);
-  border: 1.5px solid rgba(252, 129, 129, 0.72);
-  box-shadow: 0 12px 34px rgba(185, 28, 28, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  top: 116px;
+  padding: 7px 22px 8px;
+  border-radius: 9px;
+  background: linear-gradient(180deg, rgba(136, 19, 32, 0.68) 0%, rgba(58, 9, 16, 0.72) 100%);
+  border: 1px solid rgba(252, 129, 129, 0.52);
+  box-shadow: 0 8px 24px rgba(185, 28, 28, 0.30);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
 .minimal-toast.foul-alert .minimal-toast-title {
-  font-size: 19px;
+  font-size: 17px;
   font-weight: 900;
-  color: #ff6b6b;
-  letter-spacing: 1.1px;
-  text-shadow: 0 2px 12px rgba(239, 68, 68, 0.65);
+  color: #ff7878;
+  letter-spacing: 1px;
+  text-shadow: 0 2px 10px rgba(239, 68, 68, 0.55);
 }
 
 .minimal-toast.foul-alert .minimal-toast-sub {
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: #ffe4e6;
-  margin-top: 4px;
+  color: rgba(255, 228, 230, 0.9);
+  margin-top: 3px;
 }
 
-/* Non-Blocking Snooker Foul Keybind Strip (Default = immediate Play On!) */
+/* High, Ultra-Translucent Non-Blocking Snooker Foul Keybind Strip tucked right under top scoreboard */
 .sp-foul-keystrip {
   position: absolute;
-  top: calc(21% + 74px);
+  top: 82px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   z-index: 23;
-  transition: opacity 0.2s ease;
+  opacity: 0.68;
+  transition: opacity 0.18s ease;
+}
+
+.sp-foul-keystrip:hover {
+  opacity: 0.98;
 }
 
 .sp-foul-keystrip.hidden {
@@ -376,22 +381,25 @@ body.menu-open .micro-watermark {
 .sp-foul-key-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: 8px;
-  background: rgba(12, 17, 26, 0.88);
-  border: 1px solid rgba(248, 113, 113, 0.42);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
-  color: #f8fafc;
-  font-size: 12px;
+  gap: 5px;
+  padding: 3.5px 9.5px;
+  border-radius: 7px;
+  background: rgba(12, 17, 26, 0.42);
+  border: 1px solid rgba(248, 113, 113, 0.32);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  color: rgba(248, 250, 252, 0.92);
+  font-size: 11px;
   font-weight: 700;
   cursor: pointer;
   transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
 }
 
 .sp-foul-key-pill:hover {
-  border-color: #f87171;
-  background: rgba(34, 16, 24, 0.94);
+  border-color: rgba(248, 113, 113, 0.78);
+  background: rgba(34, 16, 24, 0.84);
+  color: #ffffff;
   transform: translateY(-1px);
 }
 
@@ -455,11 +463,18 @@ body.menu-open .micro-watermark {
   display: none;
 }
 
-/* Mouse-Cursor Tactical Designation Button (`F`) & 2D Overhead Hint */
-.hud-tactical-cursor-btn {
+/* Corner Tactical & Key-Guide Buttons (`H` + `F`) & Full-Screen 2D Overhead View */
+.hud-corner-tools {
   position: absolute;
-  bottom: 36px;
+  bottom: 34px;
   right: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  z-index: 18;
+}
+
+.hud-tactical-cursor-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -472,7 +487,6 @@ body.menu-open .micro-watermark {
   font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
-  z-index: 18;
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
@@ -490,30 +504,49 @@ body.menu-open .micro-watermark {
   box-shadow: 0 0 16px rgba(56, 189, 248, 0.48);
 }
 
-body.menu-open .hud-tactical-cursor-btn,
+body.menu-open .hud-corner-tools,
 body.menu-open .overhead-tactical-hint,
 body.menu-open .sp-foul-keystrip,
-body.menu-open .snk-corner-history {
+body.menu-open .snk-corner-history,
+body.replay-active .hud-corner-tools,
+body.replay-active .sp-foul-keystrip {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Full-screen table-only 2D overhead mode: hide top scoreboards so top-center pocket & rails are 100% unobstructed,
+   and use a custom geometric tactical stealth-arrow SVG cursor (NEVER the OS hand-finger pointer!) */
+body.overhead-2d-mode .sp-top-scoreboard,
+body.overhead-2d-mode .snk-corner-history,
+body.overhead-2d-mode .sp-foul-keystrip {
   opacity: 0 !important;
   pointer-events: none !important;
 }
 
 body.overhead-2d-mode #canvas-container {
-  cursor: pointer !important;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M3 3 L23 10.2 L14.4 13.4 L11.2 22 Z' fill='%230b1220' stroke='%2338bdf8' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='M4.6 4.6 L19.6 10.1 L13.4 12.4 Z' fill='%237dd3fc' fill-opacity='0.85'/%3E%3Ccircle cx='3' cy='3' r='1.7' fill='%23fde047'/%3E%3C/svg%3E") 3 3, crosshair !important;
+}
+
+body.replay-active #canvas-container {
+  cursor: grab !important;
+}
+
+body.replay-active.replay-dragging #canvas-container {
+  cursor: grabbing !important;
 }
 
 .overhead-tactical-hint {
   position: absolute;
-  bottom: 24px;
+  bottom: 10px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 6px 16px;
+  padding: 4px 15px;
   border-radius: 99px;
-  background: rgba(9, 14, 23, 0.88);
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.65);
+  background: rgba(8, 13, 22, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
   color: #e0f2fe;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.3px;
   pointer-events: none;
@@ -529,9 +562,49 @@ body.overhead-2d-mode #canvas-container {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
   padding-top: 4px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.snk-metrics-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.snk-metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7.5px;
+  border-radius: 99px;
+  background: rgba(15, 23, 38, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.snk-metric-chip b {
+  color: #f8fafc;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.snk-metric-chip.over {
+  background: rgba(120, 53, 15, 0.55);
+  border-color: rgba(251, 191, 36, 0.58);
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.snk-metric-chip.warn {
+  background: rgba(30, 58, 138, 0.5);
+  border-color: rgba(96, 165, 250, 0.52);
+  color: #bfdbfe;
 }
 
 .snk-target-box {
@@ -782,20 +855,101 @@ body.overhead-2d-mode #canvas-container {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  background: rgba(9, 13, 20, 0.88);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 12px;
-  padding: 16px 20px;
-  width: min(420px, 90vw);
+  background: rgba(9, 13, 21, 0.93);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72);
+  border-radius: 14px;
+  padding: 16px 18px;
+  width: min(650px, 92vw);
   opacity: 0;
   pointer-events: none;
+  z-index: 32;
   transition: opacity 0.15s ease;
 }
 
 .hold-help-overlay.visible {
   opacity: 1;
+  pointer-events: auto;
+}
+
+.keyguide-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 11px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.keyguide-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #f8fafc;
+  letter-spacing: 0.6px;
+}
+
+.keyguide-close-btn {
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.keyguide-close-btn:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #ffffff;
+}
+
+.keyguide-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.keyguide-group-card {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.keyguide-group-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #7dd3fc;
+  margin-bottom: 2px;
+  letter-spacing: 0.3px;
+}
+
+.keyguide-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.keyguide-desc {
+  color: #cbd5e1;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.replay-cam-tip {
+  font-size: 11px;
+  font-weight: 600;
+  color: #7dd3fc;
+  white-space: nowrap;
+  margin-left: 8px;
 }
 
 /* =========================================================================
@@ -1262,12 +1416,112 @@ body.overhead-2d-mode #canvas-container {
 }
 
 .sim-brand-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 800;
-  letter-spacing: 2.2px;
-  padding: 0 10px 14px;
+  letter-spacing: 1.4px;
+  padding: 0 10px 12px;
   border-bottom: 1px solid var(--border-subtle);
   margin-bottom: 10px;
+  color: #ffffff;
+}
+
+.sim-sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sim-exit-main-btn {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.sim-exit-main-btn:hover {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #ffffff;
+}
+
+.pause-hub-card {
+  width: min(330px, 90vw);
+  padding: 24px 22px 22px;
+  border-radius: 14px;
+  background: rgba(9, 13, 21, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.8);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.pause-hub-title {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  color: #ffffff;
+}
+
+.pause-hub-sub {
+  font-size: 11.5px;
+  color: #94a3b8;
+  margin-top: 4px;
+  margin-bottom: 18px;
+}
+
+.pause-hub-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pause-hub-btn {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f1f5f9;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.pause-hub-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.pause-hub-btn.primary {
+  background: linear-gradient(180deg, #0284c7, #0369a1);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.pause-hub-btn.primary:hover {
+  background: linear-gradient(180deg, #0ea5e9, #0284c7);
+}
+
+.pause-hub-btn.exit {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+.pause-hub-btn.exit:hover {
+  background: rgba(185, 28, 28, 0.24);
+  border-color: rgba(248, 113, 113, 0.55);
   color: #ffffff;
 }
 

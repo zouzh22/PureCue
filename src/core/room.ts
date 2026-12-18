@@ -60,15 +60,40 @@ export function cloneRoomConfig(room: BilliardRoomConfig): BilliardRoomConfig {
   };
 }
 
+export function sanitizePlayerDisplayName(rawName: string, seatIndex: 0 | 1): string {
+  const trimmed = (rawName ?? '').trim();
+  const defaultName = seatIndex === 0 ? 'Alice' : 'Bob';
+  if (!trimmed) return defaultName;
+  if (
+    trimmed === '邹卓恒' ||
+    trimmed === '玩家 1 (邹卓恒)' ||
+    trimmed === '选手 1' ||
+    trimmed === '选手1' ||
+    trimmed === '玩家 1'
+  ) {
+    return 'Alice';
+  }
+  if (trimmed === '选手 2' || trimmed === '选手2' || trimmed === '玩家 2') {
+    return 'Bob';
+  }
+  return trimmed;
+}
+
 export function formatSeatDisplayName(seat: RoomSeatConfig): string {
   if (seat.occupantType === 'ai_bot') {
     const trimmed = seat.playerName.trim();
-    if (trimmed && !trimmed.startsWith('选手') && trimmed !== '邹卓恒') {
+    if (
+      trimmed &&
+      !trimmed.startsWith('选手') &&
+      trimmed !== '邹卓恒' &&
+      trimmed !== 'Alice' &&
+      trimmed !== 'Bob'
+    ) {
       return trimmed;
     }
     return `AI · ${AI_DIFFICULTY_ZH[seat.aiDifficulty]}`;
   }
-  return seat.playerName.trim() || (seat.seatIndex === 0 ? '邹卓恒' : '选手 2');
+  return sanitizePlayerDisplayName(seat.playerName, seat.seatIndex);
 }
 
 export function deriveRuleEngineMode(room: BilliardRoomConfig): GameMode {
@@ -124,7 +149,7 @@ export function createRoomForDiscipline(
   const s0: RoomSeatConfig = {
     seatIndex: 0,
     occupantType: 'local_human',
-    playerName: '邹卓恒',
+    playerName: 'Alice',
     aiDifficulty: 'semipro',
     avatarHex: '#38bdf8',
     ...opts.seat0,
@@ -132,7 +157,7 @@ export function createRoomForDiscipline(
   const s1: RoomSeatConfig = {
     seatIndex: 1,
     occupantType: 'local_human',
-    playerName: '选手 2',
+    playerName: 'Bob',
     aiDifficulty: 'semipro',
     avatarHex: '#f59e0b',
     ...opts.seat1,

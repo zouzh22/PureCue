@@ -113,28 +113,28 @@ export const CLOTH_COLORS: Record<
   { mainHex: string; railHex: string; labelZh: string }
 > = {
   snooker_green: {
-    mainHex: '#1b7a3d',
-    railHex: '#156331',
+    mainHex: '#136130',
+    railHex: '#0f4e26',
     labelZh: '翠绿',
   },
   tv_blue: {
-    mainHex: '#176396',
-    railHex: '#124e78',
+    mainHex: '#135480',
+    railHex: '#0e4266',
     labelZh: '竞技蓝',
   },
   burgundy: {
-    mainHex: '#72202b',
-    railHex: '#591821',
+    mainHex: '#631b25',
+    railHex: '#4d141c',
     labelZh: '酒红',
   },
   tournament_gray: {
-    mainHex: '#475260',
-    railHex: '#38414d',
+    mainHex: '#3d4754',
+    railHex: '#303842',
     labelZh: '鲨鱼灰',
   },
   royal_purple: {
-    mainHex: '#462d75',
-    railHex: '#36215c',
+    mainHex: '#3c2666',
+    railHex: '#2e1c4f',
     labelZh: '暗紫',
   },
 };
@@ -422,7 +422,7 @@ export function getDefaultRulesForDiscipline(discipline: DisciplineId): CustomRu
   switch (discipline) {
     case 'heyball':
       return {
-        callPocket: 'none',
+        callPocket: 'eight_only',
         breakFourBallsRail: true,
         eightOnBreak: 'rerack',
         foulBallInHand: 'anywhere',
@@ -437,7 +437,7 @@ export function getDefaultRulesForDiscipline(discipline: DisciplineId): CustomRu
       };
     case 'american8':
       return {
-        callPocket: 'eight_only',
+        callPocket: 'all_shots',
         breakFourBallsRail: true,
         eightOnBreak: 'rerack',
         foulBallInHand: 'anywhere',
@@ -530,7 +530,7 @@ export function getDefaultRulesForDiscipline(discipline: DisciplineId): CustomRu
 }
 
 export const DEFAULT_CAMERA_ERGONOMICS: CameraErgonomicsConfig = {
-  chinHeightCm: 13.2,
+  chinHeightCm: 11.0,
   dominantEyeOffsetMm: 0,
   stanceFovDeg: 41,
   surveyFovDeg: 50,
@@ -541,7 +541,7 @@ export const DEFAULT_CAMERA_ERGONOMICS: CameraErgonomicsConfig = {
   spinAdjustSensitivity: 1.0,
   elevationAdjustSensitivity: 1.0,
   strokeSpeedSensitivity: 1.0,
-  strokePowerCurveGamma: 1.0,
+  strokePowerCurveGamma: 0.66,
   freeLookSensitivity: 1.0,
   zoomSensitivity: 1.0,
   invertAimY: false,

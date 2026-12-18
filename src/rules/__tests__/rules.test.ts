@@ -478,4 +478,109 @@ describe('PureCue Multi-Discipline Rule Engines & Tactical AI', () => {
     expect(finalFoul.isFoul).toBe(true);
     expect(finalFoul.frameOver).toBe(true);
   });
+
+  it('11. Snooker auto-nomination & remaining/clinch metrics: cutting Blue (#25) with Pink (#26) behind it ALWAYS nominates Blue, and points remaining conserves 147 -> 146 -> 139', () => {
+    const table = buildTableBlueprint('snooker15');
+    const rules = new CueSportRuleEngine(
+      'snooker15',
+      'solo_match',
+      getDefaultRulesForDiscipline('snooker15'),
+      table
+    );
+    const balls = rules.startNewFrame(0);
+
+    // At 0:0 with 15 reds on table: remaining === 147, diff === 0, not over
+    const m0 = rules.computeSnookerScoreMetrics(balls);
+    expect(m0.remaining).toBe(147);
+    expect(m0.diff).toBe(0);
+    expect(m0.isOver).toBe(false);
+    expect(m0.pointsToClinch).toBe(73);
+
+    // Pot 1 Red (+1 pt) -> now shooting nominated colour with 14 reds left: remaining MUST be 14*8 + 34 = 146!
+    const afterRed = cloneBalls(balls);
+    afterRed[0].pos = { x: -0.22, y: afterRed[0].radius, z: 0.0 }; // Cue ball 22cm behind Blue (0,0), with Pink (+0.89,0) directly behind Blue!
+    afterRed.find((b) => b.id === 1)!.phase = 'potted';
+    rules.evaluateCompletedShot(balls, afterRed, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2.0, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.25, type: 'ball_potted', ballA: 1, pocketIndex: 2, impulseSpeed: 1.2, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+
+    const mAfterRed = rules.computeSnookerScoreMetrics(afterRed);
+    expect(rules.scores[0]).toBe(1);
+    expect(mAfterRed.remaining).toBe(146);
+
+    // Even if nominatedColorId started on Pink (26) and player aims a 68° thin cut on Blue (25) from 22cm away
+    // (where angular perp/dist = 0.22 > old 0.175 cone AND Pink sits directly behind along +X!),
+    // swept-sphere collision MUST auto-nominate Blue (25), NEVER Pink (26)!
+    rules.nominatedColorId = 26;
+    const blue = afterRed.find((b) => b.id === 25)!;
+    const thinCutOffset = afterRed[0].radius * 1.82; // 91% of 2R -> ~66° thin cut on Blue!
+    const thinCutAzimuth = Math.atan2(
+      blue.pos.z + thinCutOffset - afterRed[0].pos.z,
+      blue.pos.x - afterRed[0].pos.x
+    );
+    const detected = rules.autoDetectSnookerNomination(afterRed, thinCutAzimuth);
+    expect(detected).toBe(25);
+    expect(rules.nominatedColorId).toBe(25);
+
+    // Verify snookers-required calculation in clearance when only Blue(5), Pink(6), Black(7) remain (= 18 pts, minFoul = 5)
+    const endBalls = cloneBalls(afterRed);
+    for (const b of endBalls) {
+      if (b.id !== 0 && b.id < 25) b.phase = 'potted';
+    }
+    rules.isInClearancePhase = true;
+    rules.snookerOnRed = false;
+    rules.scores = [72, 43]; // Diff = 29, Remaining = 18 -> Over by 11 pts, minFoul = 5 -> 3 snookers required!
+    const mOver = rules.computeSnookerScoreMetrics(endBalls);
+    expect(mOver.remaining).toBe(18);
+    expect(mOver.diff).toBe(29);
+    expect(mOver.isOver).toBe(true);
+    expect(mOver.overPoints).toBe(11);
+    expect(mOver.minFoulPoints).toBe(5);
+    expect(mOver.snookersRequired).toBe(3);
+  });
+
+  it('12. UMB Three-Cushion Carom & ICP Free Pyramid international rules: Carom break must hit Red (#2) first; Pyramid fouls respot pocketed balls', () => {
+    // (A) UMB 3-Cushion Carom opening break hitting Yellow (#1) first is an illegal break foul!
+    const caromTable = buildTableBlueprint('carom3');
+    const caromRules = new CueSportRuleEngine(
+      'carom3',
+      'solo_match',
+      getDefaultRulesForDiscipline('carom3'),
+      caromTable
+    );
+    const cBalls = caromRules.startNewFrame(0);
+    expect(caromRules.getLegalTargetBallIds(cBalls)).toEqual([2]);
+
+    const badBreak = caromRules.evaluateCompletedShot(cBalls, cloneBalls(cBalls), [
+      { time: 0.05, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2.4, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.2, type: 'ball_cushion', ballA: 0, cushionBankIndex: 0, impulseSpeed: 2.0, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.4, type: 'ball_cushion', ballA: 0, cushionBankIndex: 1, impulseSpeed: 1.7, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.6, type: 'ball_cushion', ballA: 0, cushionBankIndex: 2, impulseSpeed: 1.4, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.8, type: 'ball_ball', ballA: 0, ballB: 2, impulseSpeed: 1.1, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(badBreak.isFoul).toBe(true);
+    expect(caromRules.scores[0]).toBe(0);
+    expect(caromRules.currentPlayer).toBe(1);
+    expect(caromRules.activeCueBallId).toBe(1);
+
+    // (B) ICP Free Pyramid: balls pocketed on a foul shot (e.g. jump/miscue) are respotted onto the table
+    const pyrTable = buildTableBlueprint('pyramid');
+    const pyrRules = new CueSportRuleEngine(
+      'pyramid',
+      'solo_match',
+      getDefaultRulesForDiscipline('pyramid'),
+      pyrTable
+    );
+    const pBalls = pyrRules.startNewFrame(0);
+    const pPost = cloneBalls(pBalls);
+    pPost.find((b) => b.id === 3)!.phase = 'potted';
+    const pFoul = pyrRules.evaluateCompletedShot(pBalls, pPost, [
+      { time: 0.01, type: 'miscue', ballA: 0, impulseSpeed: 1.8, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.2, type: 'ball_potted', ballA: 3, pocketIndex: 0, impulseSpeed: 1.2, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(pFoul.isFoul).toBe(true);
+    expect(pPost.find((b) => b.id === 3)!.phase).toBe('stationary');
+    expect(pyrRules.scores[1]).toBe(1);
+  });
 });

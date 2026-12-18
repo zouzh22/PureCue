@@ -56,6 +56,7 @@ export type MenuTabId = 'cue_armory' | 'aim_aids' | 'rules_venue' | 'controls';
 export type SpecialModalId =
   | null
   | 'main_menu'
+  | 'pause_hub'
   | 'pause_menu'
   | 'foul_decision'
   | 'frame_over';
@@ -101,10 +102,12 @@ export interface HUDActions {
   onNominateSnookerColor: (colorId: number) => void;
   onCallPoolPocket: (pocketIdx: number) => void;
   onToggleOverheadTactical: () => void;
+  onToggleKeyGuide?: () => void;
   onSnookerFoulDecision: (
     decision: 'play_on' | 'replay_here' | 'replay_opponent' | 'free_ball'
   ) => void;
   onNextFrameOrRematch: () => void;
+  onRestartCurrentFrame: () => void;
   onUndoLastShotFromModal?: () => void;
   onOpenReplay: (shotIndex?: number) => void;
   onCloseReplay: () => void;
@@ -415,6 +418,67 @@ function renderVenuePosterSVG(id: HallThemeId): string {
   </svg>`;
 }
 
+const UNIFIED_KEYBIND_GROUPS: Array<{
+  titleZh: string;
+  items: Array<[string, string]>;
+}> = [
+  {
+    titleZh: '瞄准与出杆',
+    items: [
+      ['移动鼠标 / Shift', '360° 瞄准俯仰 / 慢速微调'],
+      ['按住 S + 鼠标', '拉杆蓄力并前推出杆'],
+      ['S + 左/右键', '趴杆时微微抬头观察'],
+    ],
+  },
+  {
+    titleZh: '视角与移动',
+    items: [
+      ['按住左键', '前后推拉瞄准距离'],
+      ['点击右键', '俯视全景 (WASD 四向平移)'],
+      ['C / Space', '复位标准瞄准 / 高低视角'],
+      ['AI回合 / V', '左键缩放 · 右键/WASD 漫步'],
+    ],
+  },
+  {
+    titleZh: '杆法与装备',
+    items: [
+      ['按住 E + 鼠标', '高低左右打点 (双击归零)'],
+      ['按住 B + 鼠标', '抬杆跳球/扎杆 (双击归零)'],
+      ['G / X', '切换辅助线 / 擦巧克'],
+      ['K / 1-4', '打开球杆库 / 快速切杆'],
+    ],
+  },
+  {
+    titleZh: '指袋、回放与裁决',
+    items: [
+      ['F / 右下箭头', '全屏球台指袋 / 指定目标球'],
+      ['按住 M + 鼠标', '放置自由球'],
+      ['5 / 6 / 7', '斯诺克犯规重打 / 自由球'],
+      ['P / Esc', '自由视角回放 / 暂停菜单'],
+    ],
+  },
+];
+
+function renderUnifiedKeybindGridHTML(): string {
+  return `<div class="keyguide-grid">
+    ${UNIFIED_KEYBIND_GROUPS.map(
+      (grp) => `
+      <div class="keyguide-group-card">
+        <div class="keyguide-group-title">${grp.titleZh}</div>
+        ${grp.items
+          .map(
+            ([k, desc]) => `
+          <div class="keyguide-row">
+            <span class="kbd-tag">${k}</span>
+            <span class="keyguide-desc">${desc}</span>
+          </div>`
+          )
+          .join('')}
+      </div>`
+    ).join('')}
+  </div>`;
+}
+
 export class StudioHUDController {
   private root: HTMLElement;
   private actions: HUDActions;
@@ -435,6 +499,7 @@ export class StudioHUDController {
   private snkCornerLeftEl!: HTMLElement;
   private snkCornerRightEl!: HTMLElement;
   private tacticalBtnEl!: HTMLElement;
+  private keyGuideBtnEl!: HTMLElement;
   private overheadHintEl!: HTMLElement;
 
   private spinReticleEl!: HTMLElement;
@@ -454,6 +519,7 @@ export class StudioHUDController {
   private frameSummaryTitle = '';
   private frameSummaryDetail = '';
   private hasEnteredTableOnce = false;
+  private settingsOpenedFromMainMenu = false;
   private editingRoomDraft: BilliardRoomConfig | null = null;
   private editingIsNewRoom = false;
 
@@ -464,32 +530,27 @@ export class StudioHUDController {
   }
 
   private buildMinimalLiveDOM(): void {
-    const keyRows = [
-      ['移动鼠标 / Shift', '360° 瞄准与球面俯仰 / 慢速精瞄'],
-      ['按住左键 / 点击右键', '前后推拉距离 / 俯视全景'],
-      ['按住 S (+左/右键)', '线性出杆击球 (击球微调视角)'],
-      ['按住 E / B + 鼠标', '高低左右打点 / 抬杆仰角'],
-      ['F / 右上鼠标图标', '2D俯视鼠标指袋 / 指定目标球'],
-      ['AI回合 / 自由视角', '左键缩放距离 / 右键移动位置'],
-      ['按住 M + 鼠标', '放置自由球'],
-      ['G / K / 1-4 / C', '辅助线 / 球杆库 / 切杆 / 复位'],
-      ['Space / R / P', '高低视角 / 重打 / 回放'],
-    ];
-
     this.root.innerHTML = `
       <div class="snk-corner-history left hidden" id="hud-snk-corner-left"></div>
       <div class="snk-corner-history right hidden" id="hud-snk-corner-right"></div>
 
       <div class="sp-top-scoreboard" id="hud-ticker"></div>
 
-      <button class="hud-tactical-cursor-btn hud-interactive" id="hud-tactical-btn" title="2D俯视鼠标指袋 / 指定目标球 (F)">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 3l7.2 17 2.6-6.3L20 11.1 4 3z"/>
-          <path d="M14.2 14.2L20 20"/>
-        </svg>
-        <span>指球/指袋</span>
-        <span class="kbd-tag" style="padding:1px 5px;font-size:10px;">F</span>
-      </button>
+      <div class="hud-corner-tools hud-interactive">
+        <button class="hud-tactical-cursor-btn" id="hud-keyguide-btn" title="打开/关闭统一键位指南 (H)">
+          <span>键位</span>
+          <span class="kbd-tag" style="padding:1px 5px;font-size:10px;">H</span>
+        </button>
+        <button class="hud-tactical-cursor-btn" id="hud-tactical-btn" title="全屏球台指袋 / 指定目标球 (F)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+            <circle cx="15.5" cy="15.5" r="5.5" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.5 2"/>
+            <path d="M3.2 3.2L14.6 7.8L10.3 10.3L7.8 14.6L3.2 3.2Z" fill="rgba(56,189,248,0.28)" stroke="#38bdf8" stroke-width="1.8" stroke-linejoin="round"/>
+            <circle cx="15.5" cy="15.5" r="1.6" fill="#38bdf8"/>
+          </svg>
+          <span>指球/指袋</span>
+          <span class="kbd-tag" style="padding:1px 5px;font-size:10px;">F</span>
+        </button>
+      </div>
 
       <div class="minimal-toast hidden" id="hud-toast">
         <div class="minimal-toast-title" id="hud-toast-title"></div>
@@ -521,17 +582,11 @@ export class StudioHUDController {
       <div class="micro-watermark" id="hud-watermark"></div>
 
       <div class="hold-help-overlay" id="hud-hold-help">
-        <div style="display:flex;flex-direction:column;gap:5px;">
-          ${keyRows
-            .map(
-              ([k, d]) => `
-            <div style="display:flex;justify-content:space-between;gap:12px;font-size:12px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
-              <span class="kbd-tag">${k}</span>
-              <span style="color:#cbd5e1;">${d}</span>
-            </div>`
-            )
-            .join('')}
+        <div class="keyguide-header">
+          <span class="keyguide-title">键位指南</span>
+          <button class="keyguide-close-btn" id="hud-keyguide-close" title="关闭 (H / Esc)">关闭 (H / Esc)</button>
         </div>
+        ${renderUnifiedKeybindGridHTML()}
       </div>
 
       <div class="replay-bar hud-interactive" id="hud-replay-bar" style="display:none;"></div>
@@ -547,12 +602,19 @@ export class StudioHUDController {
     this.snkCornerLeftEl = this.root.querySelector('#hud-snk-corner-left')!;
     this.snkCornerRightEl = this.root.querySelector('#hud-snk-corner-right')!;
     this.tacticalBtnEl = this.root.querySelector('#hud-tactical-btn')!;
+    this.keyGuideBtnEl = this.root.querySelector('#hud-keyguide-btn')!;
     this.overheadHintEl = this.root.querySelector('#hud-overhead-hint')!;
 
     this.tacticalBtnEl.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       this.actions.onToggleOverheadTactical();
+    });
+
+    this.keyGuideBtnEl.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.actions.onToggleKeyGuide?.();
     });
 
     this.spinReticleEl = this.root.querySelector('#hud-spin-reticle')!;
@@ -564,6 +626,11 @@ export class StudioHUDController {
     this.strokeHairlineEl = this.root.querySelector('#hud-stroke-hairline')!;
     this.strokeFillEl = this.root.querySelector('#hud-stroke-fill')!;
     this.holdHelpEl = this.root.querySelector('#hud-hold-help')!;
+    this.root.querySelector('#hud-keyguide-close')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.actions.onToggleKeyGuide?.();
+    });
 
     this.replayBarEl = this.root.querySelector('#hud-replay-bar')!;
     this.modalHostEl = this.root.querySelector('#hud-modal-host')!;
@@ -647,6 +714,7 @@ export class StudioHUDController {
   public togglePauseMenu(defaultTab?: MenuTabId): void {
     if (this.activeModal === 'main_menu') {
       if (defaultTab) {
+        this.settingsOpenedFromMainMenu = true;
         this.activeTab = defaultTab;
         this.activeModal = 'pause_menu';
         this.renderActiveModal();
@@ -659,17 +727,41 @@ export class StudioHUDController {
       return;
     }
 
+    if (this.activeModal === 'pause_hub') {
+      if (defaultTab) {
+        this.settingsOpenedFromMainMenu = false;
+        this.activeTab = defaultTab;
+        this.activeModal = 'pause_menu';
+        this.renderActiveModal();
+        return;
+      }
+      this.closeModal();
+      this.actions.onResumePlay();
+      return;
+    }
+
     if (this.activeModal === 'pause_menu') {
       if (defaultTab && this.activeTab !== defaultTab) {
         this.activeTab = defaultTab;
         this.renderActiveModal();
         return;
       }
+      if (this.settingsOpenedFromMainMenu) {
+        this.editingRoomDraft = null;
+        this.editingIsNewRoom = false;
+        this.openMainMenu();
+        return;
+      }
       this.closeModal();
       this.actions.onResumePlay();
     } else if (this.activeModal === null) {
-      if (defaultTab) this.activeTab = defaultTab;
-      this.activeModal = 'pause_menu';
+      this.settingsOpenedFromMainMenu = false;
+      if (defaultTab) {
+        this.activeTab = defaultTab;
+        this.activeModal = 'pause_menu';
+      } else {
+        this.activeModal = 'pause_hub';
+      }
       document.body.classList.add('menu-open');
       try {
         if (document.pointerLockElement || (window as unknown as Record<string, unknown>).__NATIVE_POINTER_LOCKED__) {
@@ -920,8 +1012,10 @@ export class StudioHUDController {
 
     if (params.isHoldingHelp && !this.isMenuOpen()) {
       this.holdHelpEl.classList.add('visible');
+      this.keyGuideBtnEl.classList.add('active');
     } else {
       this.holdHelpEl.classList.remove('visible');
+      this.keyGuideBtnEl.classList.remove('active');
     }
 
     if (replay.isReplaying && replay.activeRecord) {
@@ -984,8 +1078,8 @@ export class StudioHUDController {
 
     const p0Name = rules.playerNames[0];
     const p1Name = rules.playerNames[1];
-    const p0Initial = room.seats[0].occupantType === 'ai_bot' ? 'AI' : (p0Name[0] ?? '1');
-    const p1Initial = room.seats[1].occupantType === 'ai_bot' ? 'AI' : (p1Name[0] ?? '2');
+    const p0Initial = room.seats[0].occupantType === 'ai_bot' ? 'AI' : (p0Name[0]?.toUpperCase() ?? 'A');
+    const p1Initial = room.seats[1].occupantType === 'ai_bot' ? 'AI' : (p1Name[0]?.toUpperCase() ?? 'B');
     const p0Hex = room.seats[0].avatarHex || '#38bdf8';
     const p1Hex = room.seats[1].avatarHex || '#f59e0b';
 
@@ -993,6 +1087,9 @@ export class StudioHUDController {
     const bih1 = !isFreeOrDrill && rules.ballInHand && rules.currentPlayer === 1;
     const brk0 = isPointsGame && rules.currentPlayer === 0 && rules.currentBreak > 0;
     const brk1 = isPointsGame && rules.currentPlayer === 1 && rules.currentBreak > 0;
+
+    const isSingleRaceToPoints =
+      discipline === 'carom3' || discipline === 'carom1' || discipline === 'pyramid';
 
     const upperHTML = isFreeOrDrill
       ? `<div class="sp-upper-bar" style="grid-template-columns:1fr auto;">
@@ -1014,9 +1111,13 @@ export class StudioHUDController {
             ${brk0 ? `<span class="sp-break-tag">+${rules.currentBreak}</span>` : ''}
           </div>
           <div class="sp-center-frames">
-            <span class="sp-frame-num">${rules.framesWon[0]}</span>
-            <span class="sp-race-target">(${rules.config.raceTo})</span>
-            <span class="sp-frame-num">${rules.framesWon[1]}</span>
+            ${
+              isSingleRaceToPoints
+                ? `<span class="sp-race-target">抢 ${rules.config.raceTo} 分</span>`
+                : `<span class="sp-frame-num">${rules.framesWon[0]}</span>
+                   <span class="sp-race-target">(${rules.config.raceTo})</span>
+                   <span class="sp-frame-num">${rules.framesWon[1]}</span>`
+            }
           </div>
           <div class="sp-player-wing right ${rules.currentPlayer === 1 ? 'active' : ''}">
             ${brk1 ? `<span class="sp-break-tag">+${rules.currentBreak}</span>` : ''}
@@ -1128,16 +1229,35 @@ export class StudioHUDController {
             `<span class="sp-break-tag" style="margin-left:3px;">单杆 ${rules.currentBreak}</span>`
           : `<span class="snk-section-tag">单杆 0</span>`;
 
+      const metrics = rules.computeSnookerScoreMetrics(balls);
+      let clinchBadgeHTML = '';
+      if (metrics.isOver) {
+        clinchBadgeHTML = `<span class="snk-metric-chip over">已超 ${metrics.overPoints} · 需${metrics.snookersRequired}杆</span>`;
+      } else if (metrics.diff === metrics.remaining && metrics.remaining > 0) {
+        clinchBadgeHTML = `<span class="snk-metric-chip warn">平超分线 · 差1超分</span>`;
+      } else if (metrics.remaining > 0) {
+        clinchBadgeHTML = `<span class="snk-metric-chip">差 ${metrics.pointsToClinch} 超分</span>`;
+      }
+
+      const snookerMetricsHTML = `
+        <div class="snk-metrics-box" title="分差 | 台面最高剩余分 | 超分状态">
+          <span class="snk-metric-chip">分差 <b>${metrics.diff}</b></span>
+          <span class="snk-metric-chip">剩余 <b>${metrics.remaining}</b></span>
+          ${clinchBadgeHTML}
+        </div>
+      `;
+
       ballsHTML = `
         <div class="snk-status-row">
           <div class="snk-target-box">
-            <span class="snk-section-tag">当前击打</span>
+            <span class="snk-section-tag">击打</span>
             <span class="snk-target-pill ${rules.isFreeBallActive ? 'free-active' : ''}">
               <span class="snk-tally-ball" style="width:16px;height:16px;">${renderSnookerSphereSVG(targetSphereHex, '', 'tgt_on')}</span>
               <span>${targetLabelZh}</span>
             </span>
             ${inlinePickerHTML}
           </div>
+          ${snookerMetricsHTML}
           <div class="snk-break-box">
             ${breakBallsHTML}
           </div>
@@ -1158,10 +1278,10 @@ export class StudioHUDController {
   private syncReplayBarDOM(replay: ShotReplaySystem): void {
     const rec = replay.activeRecord!;
     const cams: Array<[ReplayCameraMode, string]> = [
+      ['free_orbit', '自由视角'],
       ['broadcast', '转播'],
       ['follow_cue', '跟球'],
       ['pocket_closeup', '袋口'],
-      ['free_orbit', '环绕'],
       ['pov', '第一视角'],
     ];
     const speeds = [0.15, 0.25, 0.5, 1.0];
@@ -1172,7 +1292,7 @@ export class StudioHUDController {
       this.replayBarEl.innerHTML = `
         <div class="replay-row">
           <div style="display:flex;gap:5px;align-items:center;">
-            <button class="hud-btn primary" id="rp-play">${replay.isPaused ? '▶' : '⏸'}</button>
+            <button class="hud-btn primary" id="rp-play" title="播放 / 暂停 (Space)">${replay.isPaused ? '▶' : '⏸'}</button>
             ${speeds
               .map(
                 (sp) =>
@@ -1195,7 +1315,8 @@ export class StudioHUDController {
         </div>
         <div class="replay-row">
           <span id="rp-clock" style="font-size:11px;color:#94a3b8;min-width:85px;"></span>
-          <input type="range" id="rp-scrub" min="0" max="${Math.max(0.1, rec.duration).toFixed(3)}" step="0.005" value="${replay.currentTime.toFixed(3)}" style="flex:1;accent-color:#38bdf8;" />
+          <input type="range" id="rp-scrub" min="0" max="${Math.max(0.1, rec.duration).toFixed(3)}" step="0.005" value="${replay.currentTime.toFixed(3)}" style="flex:1;accent-color:#38bdf8;cursor:pointer;" />
+          <span class="replay-cam-tip">左键拖拽旋转 · 右键/WASD平移 · 滚轮缩放</span>
         </div>
       `;
 
@@ -1243,6 +1364,12 @@ export class StudioHUDController {
       return;
     }
 
+    if (this.activeModal === 'pause_hub') {
+      this.cueShowcase.unmount();
+      this.renderPauseHubModal(this.stateSnapshot);
+      return;
+    }
+
     if (this.activeModal === 'foul_decision') {
       this.cueShowcase.unmount();
       this.renderFoulModal();
@@ -1261,10 +1388,10 @@ export class StudioHUDController {
 
     const s = this.stateSnapshot;
     const tabs: Array<{ id: MenuTabId; label: string }> = [
-      { id: 'rules_venue', label: '球房设定' },
-      { id: 'cue_armory', label: '球杆库' },
-      { id: 'aim_aids', label: '辅助线' },
       { id: 'controls', label: '操控' },
+      { id: 'aim_aids', label: '辅助线' },
+      { id: 'cue_armory', label: '球杆库' },
+      { id: 'rules_venue', label: '球房设定' },
     ];
 
     this.modalHostEl.innerHTML = `
@@ -1272,8 +1399,7 @@ export class StudioHUDController {
         <div class="sim-menu-shell">
           <div class="sim-menu-sidebar">
             <div>
-              <div class="sim-brand-title">PURECUE</div>
-              <button class="sim-nav-btn" id="btn-goto-mainmenu">球房大厅</button>
+              <div class="sim-brand-title">游戏设置</div>
               ${tabs
                 .map(
                   (t) =>
@@ -1281,7 +1407,14 @@ export class StudioHUDController {
                 )
                 .join('')}
             </div>
-            <button class="sim-resume-btn" id="btn-sim-resume">继续 (Esc)</button>
+            <div class="sim-sidebar-footer">
+              ${
+                this.settingsOpenedFromMainMenu
+                  ? `<button class="sim-resume-btn" id="btn-goto-mainmenu">返回主菜单</button>`
+                  : `<button class="sim-exit-main-btn" id="btn-goto-mainmenu">返回主菜单</button>
+                     <button class="sim-resume-btn" id="btn-sim-resume">继续游戏</button>`
+              }
+            </div>
           </div>
           <div class="sim-menu-content" id="sim-tab-body"></div>
         </div>
@@ -1291,11 +1424,13 @@ export class StudioHUDController {
     this.modalHostEl.querySelector('#btn-goto-mainmenu')!.addEventListener('click', () => {
       this.editingRoomDraft = null;
       this.editingIsNewRoom = false;
+      this.settingsOpenedFromMainMenu = false;
       this.openMainMenu();
     });
-    this.modalHostEl.querySelector('#btn-sim-resume')!.addEventListener('click', () => {
+    this.modalHostEl.querySelector('#btn-sim-resume')?.addEventListener('click', () => {
       this.editingRoomDraft = null;
       this.editingIsNewRoom = false;
+      this.settingsOpenedFromMainMenu = false;
       this.closeModal();
       this.actions.onResumePlay();
     });
@@ -1340,6 +1475,7 @@ export class StudioHUDController {
           <div class="opening-nav-actions">
             <button class="glass-action-btn primary" id="om-new-room">+ 新建球房</button>
             <button class="glass-action-btn" id="om-armory">球杆库</button>
+            <button class="glass-action-btn" id="om-keyguide">键位指南</button>
             <button class="glass-action-btn" id="om-settings">设置</button>
             ${
               this.hasEnteredTableOnce
@@ -1409,6 +1545,7 @@ export class StudioHUDController {
         const rid = (btn as HTMLElement).dataset.roomEdit!;
         const found = s.rooms.find((r) => r.roomId === rid);
         if (found) {
+          this.settingsOpenedFromMainMenu = true;
           this.editingRoomDraft = cloneRoomConfig(found);
           this.editingIsNewRoom = false;
           this.activeTab = 'rules_venue';
@@ -1434,6 +1571,7 @@ export class StudioHUDController {
 
     this.modalHostEl.querySelector('#om-new-room')!.addEventListener('click', () => {
       const nextNum = s.rooms.length + 1;
+      this.settingsOpenedFromMainMenu = true;
       this.editingRoomDraft = createRoomForDiscipline({
         roomId: `custom_room_${Date.now()}`,
         roomName: `${nextNum}号厅 · 自定义球房`,
@@ -1460,13 +1598,23 @@ export class StudioHUDController {
     );
 
     this.modalHostEl.querySelector('#om-armory')!.addEventListener('click', () => {
+      this.settingsOpenedFromMainMenu = true;
       this.editingRoomDraft = null;
       this.activeTab = 'cue_armory';
       this.activeModal = 'pause_menu';
       this.renderActiveModal();
     });
 
+    this.modalHostEl.querySelector('#om-keyguide')!.addEventListener('click', () => {
+      this.settingsOpenedFromMainMenu = true;
+      this.editingRoomDraft = null;
+      this.activeTab = 'controls';
+      this.activeModal = 'pause_menu';
+      this.renderActiveModal();
+    });
+
     this.modalHostEl.querySelector('#om-settings')!.addEventListener('click', () => {
+      this.settingsOpenedFromMainMenu = true;
       this.editingRoomDraft = null;
       this.activeTab = 'controls';
       this.activeModal = 'pause_menu';
@@ -1477,6 +1625,57 @@ export class StudioHUDController {
       this.editingRoomDraft = null;
       this.closeModal();
       this.actions.onResumePlay();
+    });
+  }
+
+  private renderPauseHubModal(
+    s: NonNullable<StudioHUDController['stateSnapshot']>
+  ): void {
+    const roomTitle = s.activeRoom.roomName;
+    const hasReplay = s.shotHistory.length > 0;
+    this.modalHostEl.innerHTML = `
+      <div class="sim-menu-backdrop hud-interactive">
+        <div class="pause-hub-card">
+          <div class="pause-hub-title">游戏暂停</div>
+          <div class="pause-hub-sub">${roomTitle}</div>
+          <div class="pause-hub-actions">
+            <button class="pause-hub-btn primary" id="ph-resume">继续游戏 (Esc)</button>
+            <button class="pause-hub-btn" id="ph-restart">重新开局</button>
+            ${hasReplay ? `<button class="pause-hub-btn" id="ph-replay">上一杆回放 (P)</button>` : ''}
+            <button class="pause-hub-btn" id="ph-keyguide">键位指南 (H)</button>
+            <button class="pause-hub-btn" id="ph-settings">游戏设置</button>
+            <button class="pause-hub-btn exit" id="ph-mainmenu">返回主菜单</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalHostEl.querySelector('#ph-resume')!.addEventListener('click', () => {
+      this.closeModal();
+      this.actions.onResumePlay();
+    });
+    this.modalHostEl.querySelector('#ph-restart')!.addEventListener('click', () => {
+      this.closeModal();
+      this.actions.onRestartCurrentFrame();
+      this.actions.onResumePlay();
+    });
+    this.modalHostEl.querySelector('#ph-replay')?.addEventListener('click', () => {
+      this.closeModal();
+      this.actions.onOpenReplay();
+    });
+    this.modalHostEl.querySelector('#ph-keyguide')!.addEventListener('click', () => {
+      this.closeModal();
+      this.actions.onToggleKeyGuide?.();
+    });
+    this.modalHostEl.querySelector('#ph-settings')!.addEventListener('click', () => {
+      this.settingsOpenedFromMainMenu = false;
+      this.activeModal = 'pause_menu';
+      this.renderActiveModal();
+    });
+    this.modalHostEl.querySelector('#ph-mainmenu')!.addEventListener('click', () => {
+      this.editingRoomDraft = null;
+      this.editingIsNewRoom = false;
+      this.openMainMenu();
     });
   }
 
@@ -2009,7 +2208,7 @@ export class StudioHUDController {
         <div class="room-seat-card">
           <div class="room-seat-header">
             <span class="room-seat-dot" style="width:12px;height:12px;background:${seat.avatarHex};"></span>
-            <input type="text" class="seat-name-input" data-seat-name="${idx}" maxlength="16" value="${seat.playerName}" placeholder="${isAi ? AI_DIFFICULTY_ZH[seat.aiDifficulty] : idx === 0 ? '邹卓恒' : '选手 2'}" />
+            <input type="text" class="seat-name-input" data-seat-name="${idx}" maxlength="16" value="${seat.playerName}" placeholder="${isAi ? AI_DIFFICULTY_ZH[seat.aiDifficulty] : idx === 0 ? 'Alice' : 'Bob'}" />
             <button class="seg-pill ${room.firstBreaker === idx ? 'active' : ''}" data-first-brk="${idx}">先开球</button>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
@@ -2237,7 +2436,7 @@ export class StudioHUDController {
           room.seats[idx].playerName = `AI · ${AI_DIFFICULTY_ZH[room.seats[idx].aiDifficulty]}`;
           room.seats[idx].avatarHex = '#ef4444';
         } else {
-          room.seats[idx].playerName = idx === 0 ? '邹卓恒' : '选手 2';
+          room.seats[idx].playerName = idx === 0 ? 'Alice' : 'Bob';
           room.seats[idx].avatarHex = idx === 0 ? '#38bdf8' : '#f59e0b';
         }
         this.renderActiveModal();
@@ -2401,24 +2600,6 @@ export class StudioHUDController {
       { cap: 8.2, label: '8.2 m/s' },
     ];
 
-    const keys: Array<[string, string]> = [
-      ['S', '出杆'],
-      ['左键', '前后远近'],
-      ['右键', '俯视全景'],
-      ['S+左/右键', '击球微调'],
-      ['C', '视角复位'],
-      ['F', '指球/指袋'],
-      ['E', '打点'],
-      ['B', '抬杆'],
-      ['V', '移动'],
-      ['M', '摆球'],
-      ['Shift', '微调'],
-      ['G', '辅助线'],
-      ['K', '球杆'],
-      ['R', '重打'],
-      ['P', '回放'],
-    ];
-
     body.innerHTML = `
       <div class="settings-list">
         <div class="slider-row">
@@ -2445,14 +2626,7 @@ export class StudioHUDController {
         </label>
       </div>
 
-      <div class="compact-key-strip">
-        ${keys
-          .map(
-            ([k, lbl]) =>
-              `<span class="compact-key-item"><span class="kbd-tag">${k}</span><span>${lbl}</span></span>`
-          )
-          .join('')}
-      </div>
+      ${renderUnifiedKeybindGridHTML()}
 
       <details class="advanced-drawer">
         <summary><span class="drawer-arrow">▸</span><span>高级设置</span></summary>
@@ -2484,7 +2658,7 @@ export class StudioHUDController {
 
             <div class="slider-row">
               <span class="slider-row-label">发力曲线指数</span>
-              <input type="range" id="s-gam" min="0.80" max="1.80" step="0.02" value="${erg.strokePowerCurveGamma}" />
+              <input type="range" id="s-gam" min="0.45" max="1.35" step="0.02" value="${erg.strokePowerCurveGamma}" />
               <span class="slider-row-val" id="v-gam">${erg.strokePowerCurveGamma.toFixed(2)}</span>
             </div>
 
@@ -2646,7 +2820,8 @@ export class StudioHUDController {
   }
 
   private renderFrameOverModal(s: NonNullable<StudioHUDController['stateSnapshot']>): void {
-    const canUndo = s.mode !== 'vs_ai' && s.shotHistory.length > 0;
+    const canUndo =
+      (s.rules.isRulelessMode() || s.mode === 'drill') && s.shotHistory.length > 0;
     this.modalHostEl.innerHTML = `
       <div class="sim-menu-backdrop hud-interactive">
         <div style="background:var(--panel-bg);border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:24px;width:min(410px,92vw);text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center;">
@@ -2654,7 +2829,7 @@ export class StudioHUDController {
           ${this.frameSummaryDetail ? `<div style="font-size:12.5px;color:#cbd5e1;">${this.frameSummaryDetail}</div>` : ''}
           <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;justify-content:center;">
             <button class="hud-btn" id="btn-fr-menu">主菜单</button>
-            ${canUndo ? `<button class="hud-btn" id="btn-fr-undo">重打上杆 (R)</button>` : ''}
+            ${canUndo ? `<button class="hud-btn" id="btn-fr-undo">重打上杆</button>` : ''}
             <button class="hud-btn" id="btn-fr-rep">回放</button>
             <button class="hud-btn primary" id="btn-fr-next">${s.rules.matchOver || s.rules.isRulelessMode() ? '再来一局' : '下一局'}</button>
           </div>

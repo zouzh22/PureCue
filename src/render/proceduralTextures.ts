@@ -433,25 +433,10 @@ export class ProceduralTextureFactory {
     ctx.fillStyle = baseHex;
     ctx.fillRect(0, 0, W, H);
 
-    // Bright 3-lamp TV broadcast billiard canopy illumination across the whole baize
-    for (const cxFrac of [0.22, 0.5, 0.78]) {
-      const spot = ctx.createRadialGradient(
-        W * cxFrac,
-        H * 0.5,
-        W * 0.02,
-        W * cxFrac,
-        H * 0.5,
-        W * 0.34
-      );
-      spot.addColorStop(0, 'rgba(255, 250, 234, 0.10)');
-      spot.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
-      ctx.fillStyle = spot;
-      ctx.fillRect(0, 0, W, H);
-    }
-
-    const edgeVig = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.32, W * 0.5, H * 0.5, W * 0.72);
+    // Subtle natural border AO near cushion banks (no painted white spots — 3D SpotLights light the cloth!)
+    const edgeVig = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.34, W * 0.5, H * 0.5, W * 0.72);
     edgeVig.addColorStop(0, 'rgba(0, 0, 0, 0.0)');
-    edgeVig.addColorStop(1, 'rgba(0, 0, 0, 0.09)');
+    edgeVig.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
     ctx.fillStyle = edgeVig;
     ctx.fillRect(0, 0, W, H);
 
