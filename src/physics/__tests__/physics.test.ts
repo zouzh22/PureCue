@@ -614,4 +614,176 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     expect(highTopspinElev).toBeLessThan(5.6);
     expect(lowDrawElev).toBeGreaterThan(centerElev + 5.0);
   });
+
+  it('19. Pocket entrance bevel & front-lip geometry: slow bevel entry drops in < 1.8s without stalling, and front lip has 0.000mm inward hood snap', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const tm = table.pockets.find((p) => p.id === 'pocket_TM')!;
+    const tr = table.pockets.find((p) => p.id === 'pocket_TR')!;
+
+    // (A) Slow ball crawling onto the 6.3 mm downhill pocket bevel must accelerate into the hole (< 1.8s, zero 26s freeze)
+    const engBevel = new BilliardPhysicsEngine(table, cond);
+    const slowBall = makeBall(
+      1,
+      tm.fallCenterX,
+      tm.fallCenterZ + tm.fallRadius + 0.004,
+      table.ballDiameter,
+      table.ballMass
+    );
+    slowBall.phase = 'rolling';
+    slowBall.vel = { x: 0, y: 0, z: -0.025 };
+    engBevel.setBalls([slowBall]);
+    let elapsed = 0;
+    while (engBevel.isRunning() && elapsed < 3.0) {
+      engBevel.stepRealtime(0.02);
+      elapsed += 0.02;
+    }
+    expect(engBevel.balls[0].phase).toBe('potted');
+    expect(elapsed).toBeLessThan(1.8);
+
+    // (B) Ball resting on flat slate 8mm outside front corner fall lip must have 0.000 mm inward snap toward hood
+    const outDx = tr.fallCenterX - tr.mouthX;
+    const outDz = tr.fallCenterZ - tr.mouthZ;
+    const outLen = Math.hypot(outDx, outDz) || 1;
+    const ux = outDx / outLen;
+    const uz = outDz / outLen;
+    const lipX = tr.fallCenterX - ux * (tr.fallRadius + 0.008);
+    const lipZ = tr.fallCenterZ - uz * (tr.fallRadius + 0.008);
+
+    const engLip = new BilliardPhysicsEngine(table, cond);
+    const lipBall = makeBall(1, lipX, lipZ, table.ballDiameter, table.ballMass);
+    lipBall.phase = 'sliding';
+    lipBall.vel = { x: 0, y: 0, z: 0 };
+    engLip.setBalls([lipBall]);
+    engLip.stepRealtime(0.005);
+
+    const snapMm = Math.hypot(engLip.balls[0].pos.x - lipX, engLip.balls[0].pos.z - lipZ) * 1000;
+    expect(snapMm).toBeLessThan(0.01);
+    expect(engLip.balls[0].phase).not.toBe('potted');
+  });
+
+  it('20. Mathavan cushion rebound strictly obeys E_after < E_before while retaining > 38% rolling kinetic energy', () => {
+    const table = buildTableBlueprint('carom3');
+    const cond = getDefaultTableConditions('carom3');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const R = table.ballDiameter * 0.5;
+    const M = table.ballMass;
+    const I = 0.4 * M * R * R;
+
+    const b = makeBall(0, 0.35, 0, table.ballDiameter, M);
+    const v0 = 1.9;
+    b.phase = 'rolling';
+    b.vel = { x: v0, y: 0, z: 0 };
+    // Pure rolling toward +X: omega_z = -v0 / R
+    b.angVel = { x: 0, y: 0, z: -v0 / R };
+    engine.setBalls([b]);
+
+    const totalKE = (ball: BallState) => {
+      const v2 = ball.vel.x ** 2 + ball.vel.y ** 2 + ball.vel.z ** 2;
+      const w2 = ball.angVel.x ** 2 + ball.angVel.y ** 2 + ball.angVel.z ** 2;
+      return 0.5 * M * v2 + 0.5 * I * w2;
+    };
+
+    let keBeforeCushion = totalKE(engine.balls[0]);
+    let keAfterCushion = -1;
+
+    for (let step = 0; step < 1200; step++) {
+      const prevCount = engine.currentShotEvents.filter((e) => e.type === 'ball_cushion').length;
+      const kePrev = totalKE(engine.balls[0]);
+      engine.stepRealtime(0.0005);
+      const nowCount = engine.currentShotEvents.filter((e) => e.type === 'ball_cushion').length;
+      if (nowCount > prevCount) {
+        keBeforeCushion = kePrev;
+        // Advance a few substeps so contact separates cleanly
+        for (let k = 0; k < 6; k++) engine.stepRealtime(0.0005);
+        keAfterCushion = totalKE(engine.balls[0]);
+        break;
+      }
+    }
+
+    expect(keAfterCushion).toBeGreaterThan(0);
+    expect(keAfterCushion).toBeLessThan(keBeforeCushion);
+    expect(keAfterCushion / keBeforeCushion).toBeGreaterThan(0.38);
+    expect(keAfterCushion / keBeforeCushion).toBeLessThan(0.82);
+  });
+
+  it('21. Mouth-calibrated ICP Russian Pyramid jaws yield exact 73.0mm corner / 83.0mm middle openings and accept off-axis corner pots', () => {
+    const table = buildTableBlueprint('pyramid');
+    const cond = getDefaultTableConditions('pyramid');
+    const cue = getDefaultCueForDiscipline('pyramid');
+
+    const tr = table.pockets.find((p) => p.id === 'pocket_TR')!;
+    const tm = table.pockets.find((p) => p.id === 'pocket_TM')!;
+    const jawsNear = (mx: number, mz: number) =>
+      table.arcs
+        .filter((a) => a.isJawKnuckle)
+        .sort((a, b) => Math.hypot(a.cx - mx, a.cz - mz) - Math.hypot(b.cx - mx, b.cz - mz))
+        .slice(0, 2);
+    const trJaws = jawsNear(tr.mouthX, tr.mouthZ);
+    const tmJaws = jawsNear(tm.mouthX, tm.mouthZ);
+    const cornerMouthMm =
+      (Math.hypot(trJaws[0].cx - trJaws[1].cx, trJaws[0].cz - trJaws[1].cz) -
+        trJaws[0].radius -
+        trJaws[1].radius) *
+      1000;
+    const midMouthMm =
+      (Math.hypot(tmJaws[0].cx - tmJaws[1].cx, tmJaws[0].cz - tmJaws[1].cz) -
+        tmJaws[0].radius -
+        tmJaws[1].radius) *
+      1000;
+
+    expect(cornerMouthMm).toBeCloseTo(73.0, 0);
+    expect(midMouthMm).toBeCloseTo(83.0, 0);
+
+    // Off-axis corner approach (~9.5° off 45° corner bisector, inside 73mm/68mm 17.4° geometric cone) drops cleanly without back-throat jaw choke
+    const sx = table.playLength * 0.5 - 0.40;
+    const sz = -table.playWidth * 0.5 + 0.56;
+    const aim = Math.atan2(tr.aimTargetZ - sz, tr.aimTargetX - sx);
+    const engine = new BilliardPhysicsEngine(table, cond);
+    engine.setBalls([makeBall(1, sx, sz, table.ballDiameter, table.ballMass)]);
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 1,
+        aimAzimuthRad: aim,
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 1.45,
+      },
+      cue
+    );
+    expect(res.postBalls[0].phase).toBe('potted');
+  });
+
+  it('22. 2000Hz predictAimTrajectory computes sub-0.05mm exact 2R Ghost-Ball tangency and full post-impact object ball path', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const cue = getDefaultCueForDiscipline('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+
+    const b0 = makeBall(0, -0.58, 0, table.ballDiameter, table.ballMass);
+    const b1 = makeBall(1, 0.06, 0.024, table.ballDiameter, table.ballMass);
+    engine.setBalls([b0, b1]);
+
+    const pred = engine.predictAimTrajectory(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 0,
+        tipOffsetX: 0.32,
+        tipOffsetY: -0.22,
+        cueSpeedMs: 2.35,
+      },
+      cue
+    );
+
+    expect(pred.firstTargetBallId).toBe(1);
+    expect(pred.ghostBallCenter).not.toBeNull();
+    const distAtImpact = Math.hypot(
+      pred.ghostBallCenter!.x - b1.pos.x,
+      pred.ghostBallCenter!.z - b1.pos.z
+    );
+    expect(Math.abs(distAtImpact - table.ballDiameter)).toBeLessThan(0.00005);
+    expect(pred.targetBallPath.length).toBeGreaterThanOrEqual(4);
+  });
 });

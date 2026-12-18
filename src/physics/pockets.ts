@@ -15,7 +15,8 @@ export function stepPocketGravityAndCapture(
   dt: number,
   table: TableBlueprint,
   simTime: number,
-  events: PhysicsEvent[]
+  events: PhysicsEvent[],
+  clothRollingFriction = 0.0085
 ): void {
   if (
     !table.hasPockets ||
@@ -27,6 +28,7 @@ export function stepPocketGravityAndCapture(
   }
 
   const R = ball.radius;
+  const minActiveBevelT = (clothRollingFriction * 1.18) / 0.115;
 
   for (let i = 0; i < table.pockets.length; i++) {
     const p = table.pockets[i];
@@ -53,14 +55,14 @@ export function stepPocketGravityAndCapture(
       const bevelT = 1 - (dist - p.fallRadius) / bevelWidth; // 0 at outer bevel edge -> 1 at stone rim
       const uxBevel = dist > 1e-6 ? dx / dist : 0;
       const uzBevel = dist > 1e-6 ? dz / dist : 0;
-      // Only pull when ball is moving or perched well inside bevel (prevents motionless outer-edge creep)
+      // Only pull when ball is moving or perched past the static-friction balance point on the bevel
       const spd = Math.hypot(ball.vel.x, ball.vel.z);
       if (spd > (ball.pocketEntrySpeed ?? 0)) {
         ball.pocketEntrySpeed = spd;
       }
-      if (spd > 0.012 || bevelT > 0.55) {
+      if (spd > 0.012 || bevelT > minActiveBevelT) {
         if (ball.phase === 'stationary' || ball.phase === 'spinning') {
-          ball.phase = 'sliding';
+          ball.phase = 'rolling';
         }
         const bevelSlopeAccel = GRAVITY * 0.115 * bevelT; // ~6.6° maximum slate crown slope at rim
         ball.vel.x -= uxBevel * bevelSlopeAccel * dt;
@@ -92,9 +94,18 @@ export function stepPocketGravityAndCapture(
         ball.pocketEntrySpeed = curHorizSpd;
       }
 
-      // Unit direction from pocket center toward ball center
+      // Unit direction from pocket center toward ball center, plus outward pocket back-hood axis
       const ux = dist > 1e-6 ? dx / dist : 0;
       const uz = dist > 1e-6 ? dz / dist : 0;
+      const outX = p.isMiddle ? 0 : p.fallCenterX >= 0 ? Math.SQRT1_2 : -Math.SQRT1_2;
+      const outZ = p.isMiddle
+        ? p.fallCenterZ >= 0
+          ? 1
+          : -1
+        : p.fallCenterZ >= 0
+          ? Math.SQRT1_2
+          : -Math.SQRT1_2;
+      const inBackHoodHalfSpace = dx * outX + dz * outZ > 0;
 
       if (ball.phase !== 'falling_pocket') {
         if (ball.phase === 'stationary' || ball.phase === 'spinning') {
@@ -123,9 +134,10 @@ export function stepPocketGravityAndCapture(
           }
         }
 
-        // Outer leather/brass pocket hood containment
+        // Outer leather/brass pocket back-hood containment (ONLY on the outer back half-space of the pocket,
+        // NEVER snapping balls across the front table-facing slate lip or blocking jaw-rattle spit-outs!)
         const maxCenterDist = Math.max(0.004, p.basketRadius - R);
-        if (dist > maxCenterDist && dist > 1e-6) {
+        if (inBackHoodHalfSpace && dist > maxCenterDist && dist > 1e-6) {
           ball.pos.x = p.fallCenterX + ux * maxCenterDist;
           ball.pos.z = p.fallCenterZ + uz * maxCenterDist;
           const vRad = ball.vel.x * ux + ball.vel.z * uz;
@@ -147,9 +159,9 @@ export function stepPocketGravityAndCapture(
         ball.phase = 'falling_pocket';
         ball.vel.y -= GRAVITY * dt;
 
-        // Outer leather/brass pocket hood wall containment
+        // Outer leather/brass pocket sleeve wall containment (back hood above slate, full cylinder once deep below slate)
         const maxCenterDist = Math.max(0.004, p.basketRadius - R);
-        if (dist > maxCenterDist && dist > 1e-6) {
+        if ((inBackHoodHalfSpace || ball.pos.y <= -0.15 * R) && dist > maxCenterDist && dist > 1e-6) {
           ball.pos.x = p.fallCenterX + ux * maxCenterDist;
           ball.pos.z = p.fallCenterZ + uz * maxCenterDist;
           // Bounce inward off leather pocket back hood with heavy damping

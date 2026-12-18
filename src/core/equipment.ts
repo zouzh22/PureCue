@@ -493,7 +493,7 @@ export function getDefaultRulesForDiscipline(discipline: DisciplineId): CustomRu
         pyramidAnyCueBall: true,
         pyramidOwnBallScores: true,
         caromRequiredCushions: 0,
-        raceTo: 8,
+        raceTo: 3,
         shotClockSeconds: 0,
       };
     case 'carom3':

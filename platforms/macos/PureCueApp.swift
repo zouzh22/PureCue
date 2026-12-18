@@ -24,7 +24,7 @@ final class LocalAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         let targetURL = webRoot.appendingPathComponent(cleanRel).standardizedFileURL
 
         guard targetURL.path.hasPrefix(webRoot.standardizedFileURL.path),
-              let data = try? Data(contentsOf: targetURL) else {
+              let data = try? Data(contentsOf: targetURL, options: .mappedIfSafe) else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
@@ -279,8 +279,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private func installRawMouseMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .keyDown]) { [weak self] event in
             guard let self = self else { return event }
-            if self.mouseCaptured && event.type == .keyDown && (event.keyCode == 53 || event.keyCode == 40 || event.keyCode == 35 || event.keyCode == 3 || event.keyCode == 4) {
-                // Escape (53), K (40, Armory), P (35, Replay), F (3, 2D Tactical), or H (4, Key Guide) immediately unlocks OS cursor
+            if self.mouseCaptured && event.type == .keyDown && event.keyCode == 53 {
+                // Escape (53) unconditionally unlocks OS cursor at hardware level;
+                // K / P / F / H unlock cleanly via JS `document.exitPointerLock()` only when their overlay opens!
                 self.setMouseCapture(false)
                 return event
             }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  PhysicsEvent,
   ReplayFrameBall,
   ShotRecord,
   TableBlueprint,
@@ -33,12 +34,16 @@ export class ShotReplaySystem {
   public orbitDistance = 2.35;
   public presetZoomScale = 1.0;
   private lastLookTarget = new THREE.Vector3(0, 0.03, 0);
+  private audioCursorIdx = 0;
+  private dueAudioEvents: PhysicsEvent[] = [];
 
   public startReplay(record: ShotRecord, mode: ReplayCameraMode = 'broadcast'): void {
     if (record.replayFrames.length === 0) return;
     this.activeRecord = record;
     this.cameraMode = mode;
     this.currentTime = 0;
+    this.audioCursorIdx = 0;
+    this.dueAudioEvents = [];
     this.isPaused = false;
     this.presetZoomScale = 1.0;
     this.orbitPivot.set(0, 0.03, 0);
@@ -51,6 +56,7 @@ export class ShotReplaySystem {
   public stopReplay(): void {
     this.isReplaying = false;
     this.isPaused = false;
+    this.dueAudioEvents = [];
   }
 
   public setCameraMode(mode: ReplayCameraMode, table?: TableBlueprint): void {
@@ -144,11 +150,26 @@ export class ShotReplaySystem {
   public seekTo(timeSec: number): void {
     if (!this.activeRecord) return;
     this.currentTime = Math.max(0, Math.min(this.activeRecord.duration, timeSec));
+    this.dueAudioEvents = [];
+    // Fast-forward audio cursor to `currentTime` so scrubbing never blasts past collisions!
+    const evs = this.activeRecord.events;
+    let idx = 0;
+    while (idx < evs.length && evs[idx].time < this.currentTime - 1e-4) {
+      idx++;
+    }
+    this.audioCursorIdx = idx;
+  }
+
+  public consumeDueAudioEvents(): PhysicsEvent[] {
+    if (this.dueAudioEvents.length === 0) return [];
+    const out = this.dueAudioEvents;
+    this.dueAudioEvents = [];
+    return out;
   }
 
   /**
-   * Advances replay clock, returns interpolated 6-DOF ball states at currentTime,
-   * and updates the 3D camera rig according to the selected ReplayCameraMode.
+   * Advances replay clock, collects speed-synchronized 48kHz audio events for the elapsed slice,
+   * returns interpolated 6-DOF ball states at currentTime, and updates the 3D camera rig.
    */
   public update(
     dt: number,
@@ -158,7 +179,24 @@ export class ShotReplaySystem {
     if (!this.isReplaying || !this.activeRecord) return null;
 
     if (!this.isPaused) {
+      const prevTime = this.currentTime;
+      const rate = Math.max(0.15, this.playbackSpeed);
       this.currentTime += dt * this.playbackSpeed;
+
+      const evs = this.activeRecord.events;
+      while (
+        this.audioCursorIdx < evs.length &&
+        evs[this.audioCursorIdx].time <= this.currentTime + 1e-5
+      ) {
+        const ev = evs[this.audioCursorIdx++];
+        if (ev.time >= prevTime - 1e-4) {
+          this.dueAudioEvents.push({
+            ...ev,
+            time: prevTime + Math.max(0, ev.time - prevTime) / rate,
+          });
+        }
+      }
+
       if (this.currentTime >= this.activeRecord.duration) {
         this.currentTime = this.activeRecord.duration;
         this.isPaused = true;

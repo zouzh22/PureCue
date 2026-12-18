@@ -203,12 +203,13 @@ def compute_table_blueprint(spec: RawTableSpec):
     rMid = spec.middleJawRadius
 
     isFullRounded = spec.jawStyle == "rounded_snooker"
-    alphaCorner = math.radians(54.0 if isFullRounded else (39.0 if spec.jawStyle == "angled_pool" else 41.0))
-    cornerThroatLen = 0.038 if isFullRounded else 0.046
-    alphaMid = math.radians(90.0 if isFullRounded else (76.0 if spec.jawStyle == "angled_pool" else 80.0))
-    midThroatLen = 0.034 if isFullRounded else 0.038
+    isMouthCalibrated = isFullRounded or spec.jawStyle == "tight_pyramid"
+    alphaCorner = math.radians(54.0 if isFullRounded else (39.0 if spec.jawStyle == "angled_pool" else 49.0))
+    cornerThroatLen = 0.038 if isFullRounded else (0.036 if spec.jawStyle == "tight_pyramid" else 0.046)
+    alphaMid = math.radians(90.0 if isMouthCalibrated else 76.0)
+    midThroatLen = 0.034 if isFullRounded else (0.032 if spec.jawStyle == "tight_pyramid" else 0.038)
 
-    if isFullRounded:
+    if isMouthCalibrated:
         cornerCut = (cornerMouth + 2.0 * rCorner) / math.sqrt(2.0) - rCorner
         middleCut = middleMouth * 0.5 + rMid
     else:

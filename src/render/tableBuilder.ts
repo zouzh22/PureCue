@@ -34,8 +34,8 @@ export function buildTableMeshGroup(
   const noseY = table.cushionNoseHeightRatio * table.ballDiameter;
   const railTopY = noseY + 0.0115;
 
-  // Synchronous coplanar fallback group (immediately visible on Frame 0, and kept if custom pocket tightness != 0)
-  const fallbackGroup = buildParametricFallbackTableGroup(table, mats, railTopY);
+  // Synchronous coplanar fallback group (immediately visible on Frame 0, and kept for custom pocket tightness != 0)
+  const fallbackGroup = buildParametricFallbackTableGroup(table, mats, railTopY, discipline);
   root.add(fallbackGroup);
 
   // Add 3D Tournament Chalk Cube resting flush on head rail deck (y = railTopY)
@@ -44,97 +44,118 @@ export function buildTableMeshGroup(
 
   const isStandardTightness =
     !table.hasPockets ||
-    table.pockets.length === 0 ||
-    Math.abs(table.pockets[0].mouthWidth - table.baseCornerMouth) < 0.0005;
+    table.pockets.length < 2 ||
+    (Math.abs(table.pockets[0].mouthWidth - table.baseCornerMouth) < 0.0005 &&
+      Math.abs(table.pockets[1].mouthWidth - table.baseMiddleMouth) < 0.0005);
 
-  if (isStandardTightness) {
-    const glbUrl = `./assets/models/tables/${table.id}.glb`;
-    PbrAssetLoader.loadGlbClone(glbUrl, (cadScene) => {
-      // Guard if root was already removed/disposed by a rapid table switch
-      if (root.userData.disposed) return;
+  const glbUrl = `./assets/models/tables/${table.id}.glb`;
+  PbrAssetLoader.loadGlbClone(glbUrl, (cadScene) => {
+    // Guard if root was already removed/disposed by a rapid table switch
+    if (root.userData.disposed) return;
 
-      cadScene.name = `SolidCadTable_${table.id}`;
-      cadScene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (!mesh.isMesh) return;
+    const customTightnessStripNames = new Set([
+      'SlateBed',
+      'SlateUnderbody',
+      'CushionBanks',
+      'HardwoodRail',
+      'Featherstrips',
+      'PocketLiners',
+      'Sights',
+    ]);
+    const toRemove: THREE.Object3D[] = [];
 
-        // Ensure `uv1` exists if loader named second texcoord `uv1` (Three.js r160+ standard)
-        const geom = mesh.geometry;
-        if (!geom.attributes.uv1 && geom.attributes.uv2) {
-          geom.setAttribute('uv1', geom.attributes.uv2);
-        }
+    cadScene.name = isStandardTightness
+      ? `SolidCadTable_${table.id}`
+      : `SolidCadUnderstructure_${table.id}`;
 
-        switch (mesh.name) {
-          case 'SlateBed':
-            mesh.material = mats.slateMat;
-            mesh.receiveShadow = true;
-            // BackSide shadow casting (`mats.slateMat.shadowSide = THREE.BackSide`) blocks 100% of overhead
-            // light rays from passing through the slate to cast fake ball shadows under the table,
-            // while zero FrontSide triangles self-shadow the y = 0 baize playing surface!
-            mesh.castShadow = true;
-            break;
-          case 'SlateUnderbody':
-          case 'PocketLiners':
-            mesh.material = mats.pocketInteriorMat;
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            break;
-          case 'CushionBanks':
-            mesh.material = mats.cushionClothMat;
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            break;
-          case 'HardwoodRail':
-          case 'ApronCabinet':
-            mesh.material = mats.woodRailMat;
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            break;
-          case 'Featherstrips':
-            mesh.material = mats.darkTrimWoodMat;
-            mesh.receiveShadow = true;
-            break;
-          case 'CornerCastings':
-          case 'PocketIrons':
-          case 'BrassHardware':
-            mesh.material = mats.metalCastingMat;
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            break;
-          case 'PocketLeathers':
-            mesh.material = mats.pocketLeatherMat;
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            break;
-          case 'PocketNets':
-            mesh.material = mats.cordStrandMat;
-            mesh.castShadow = true;
-            break;
-          case 'CrossRestShaft':
-            mesh.material = mats.ashRestMat;
-            mesh.castShadow = true;
-            break;
-          case 'Sights':
-            mesh.material = discipline.startsWith('snooker')
-              ? mats.metalCastingMat
-              : mats.pearlMat;
-            break;
-          default:
-            mesh.material = mats.woodRailMat;
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            break;
-        }
-      });
+    cadScene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
 
+      if (!isStandardTightness && customTightnessStripNames.has(mesh.name)) {
+        toRemove.push(mesh);
+        return;
+      }
+
+      // Ensure `uv1` exists if loader named second texcoord `uv2`
+      const geom = mesh.geometry;
+      if (!geom.attributes.uv1 && geom.attributes.uv2) {
+        geom.setAttribute('uv1', geom.attributes.uv2);
+      }
+
+      switch (mesh.name) {
+        case 'SlateBed':
+          mesh.material = mats.slateMat;
+          mesh.receiveShadow = true;
+          mesh.castShadow = true;
+          break;
+        case 'SlateUnderbody':
+        case 'PocketLiners':
+          mesh.material = mats.pocketInteriorMat;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          break;
+        case 'CushionBanks':
+          mesh.material = mats.cushionClothMat;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          break;
+        case 'HardwoodRail':
+        case 'ApronCabinet':
+          mesh.material = mats.woodRailMat;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          break;
+        case 'Featherstrips':
+          mesh.material = mats.darkTrimWoodMat;
+          mesh.receiveShadow = true;
+          break;
+        case 'CornerCastings':
+        case 'PocketIrons':
+        case 'BrassHardware':
+          mesh.material = mats.metalCastingMat;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          break;
+        case 'PocketLeathers':
+          mesh.material = mats.pocketLeatherMat;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          break;
+        case 'PocketNets':
+          mesh.material = mats.cordStrandMat;
+          mesh.castShadow = true;
+          break;
+        case 'CrossRestShaft':
+          mesh.material = mats.ashRestMat;
+          mesh.castShadow = true;
+          break;
+        case 'Sights':
+          mesh.material = discipline.startsWith('snooker')
+            ? mats.metalCastingMat
+            : mats.pearlMat;
+          break;
+        default:
+          mesh.material = mats.woodRailMat;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          break;
+      }
+    });
+
+    for (const rem of toRemove) {
+      rem.parent?.remove(rem);
+    }
+
+    if (isStandardTightness) {
       root.remove(fallbackGroup);
       fallbackGroup.traverse((o) => {
         const m = o as THREE.Mesh;
         if (m.geometry) m.geometry.dispose();
       });
-      root.add(cadScene);
-    });
-  }
+    }
+    root.add(cadScene);
+  });
 
   return root;
 }
@@ -341,7 +362,8 @@ function buildChalkCubeGroup(
 function buildParametricFallbackTableGroup(
   table: TableBlueprint,
   mats: TableMaterialBundle,
-  railTopY: number
+  railTopY: number,
+  discipline: DisciplineId
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = 'ParametricFallbackTable';
@@ -388,12 +410,16 @@ function buildParametricFallbackTableGroup(
   slateMesh.receiveShadow = true;
   group.add(slateMesh);
 
-  // Solid under-slate shadow blocker so zero ball shadows ever leak onto the floor beneath the table!
-  const underBlocker = new THREE.Mesh(
-    new THREE.BoxGeometry(sx * 1.96, 0.06, sz * 1.96),
-    mats.darkTrimWoodMat
-  );
-  underBlocker.position.set(0, -0.042, 0);
+  // Under-slate shadow blocker extruded from `slateShape` (preserving all 6 pocket cutout holes!)
+  // so zero ball shadows ever leak onto the floor while pocketed balls drop unobstructed!
+  const underBlockerGeom = new THREE.ExtrudeGeometry(slateShape, {
+    depth: 0.046,
+    bevelEnabled: false,
+    curveSegments: 32,
+  });
+  const underBlocker = new THREE.Mesh(underBlockerGeom, mats.darkTrimWoodMat);
+  underBlocker.rotation.x = -Math.PI / 2;
+  underBlocker.position.set(0, -0.048, 0);
   underBlocker.castShadow = true;
   underBlocker.receiveShadow = false;
   group.add(underBlocker);
@@ -469,7 +495,7 @@ function buildParametricFallbackTableGroup(
   railMesh.receiveShadow = true;
   group.add(railMesh);
 
-  // 4. Flush Pocket Liners & Irons (only between pockets for aprons so zero wood blocks any pocket!)
+  // 4. Flush Pocket Liners & Regulation Diamond/Dot Rail Sights
   if (table.hasPockets) {
     for (const p of table.pockets) {
       const liner = new THREE.Mesh(
@@ -485,6 +511,30 @@ function buildParametricFallbackTableGroup(
       );
       liner.position.set(p.fallCenterX, -0.045, p.fallCenterZ);
       group.add(liner);
+    }
+  }
+
+  const sightMat = discipline.startsWith('snooker') ? mats.metalCastingMat : mats.pearlMat;
+  const sightGeom = new THREE.CircleGeometry(0.0055, 4);
+  const sightOffsetZ = hz + cushionDepthBack + railWidth * 0.42;
+  const sightOffsetX = hx + cushionDepthBack + railWidth * 0.42;
+  for (let i = 1; i <= 7; i++) {
+    if (table.hasPockets && i === 4) continue;
+    const sxPos = -hx + (table.playLength * i) / 8;
+    for (const zSign of [-1, 1]) {
+      const sm = new THREE.Mesh(sightGeom, sightMat);
+      sm.rotation.x = -Math.PI / 2;
+      sm.position.set(sxPos, railTopY + 0.0006, zSign * sightOffsetZ);
+      group.add(sm);
+    }
+  }
+  for (let j = 1; j <= 3; j++) {
+    const szPos = -hz + (table.playWidth * j) / 4;
+    for (const xSign of [-1, 1]) {
+      const sm = new THREE.Mesh(sightGeom, sightMat);
+      sm.rotation.x = -Math.PI / 2;
+      sm.position.set(xSign * sightOffsetX, railTopY + 0.0006, szPos);
+      group.add(sm);
     }
   }
 

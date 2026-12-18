@@ -163,32 +163,53 @@ export function resolveCushionCollisions(
   contacts.sort((a, b) => a.dist - b.dist);
   const c = contacts[0];
 
+  // For airborne balls rising above the cushion nose height, check true 3D radial distance to the nose crest
+  const dyAboveNose = Math.max(0, ball.pos.y - noseHeight);
+  if (dyAboveNose > 0) {
+    const radialDist3D = Math.hypot(Math.max(0, c.dist), dyAboveNose);
+    if (c.dist >= 0 && radialDist3D >= R) return;
+  }
+
   // Push ball cleanly out to surface
-  const penetration = R - c.dist;
+  const penetration =
+    dyAboveNose > 0 ? Math.max(0, R - Math.hypot(Math.max(0, c.dist), dyAboveNose)) : R - c.dist;
   if (penetration > 0) {
-    ball.pos.x += c.nx * penetration;
-    ball.pos.z += c.nz * penetration;
+    if (dyAboveNose > 0) {
+      const d3 = Math.hypot(Math.max(1e-5, c.dist), dyAboveNose);
+      const hFrac = Math.max(0, c.dist) / d3;
+      const vFrac = dyAboveNose / d3;
+      ball.pos.x += c.nx * penetration * hFrac;
+      ball.pos.z += c.nz * penetration * hFrac;
+      ball.pos.y += penetration * vFrac;
+    } else {
+      ball.pos.x += c.nx * penetration;
+      ball.pos.z += c.nz * penetration;
+    }
   }
 
   // Elevated contact point on sphere relative to ball center:
   // Cushion nose is at y = noseHeight above slate; clamped to ball height range
-  const dyNose = Math.max(-0.5 * R, Math.min(0.45 * R, noseHeight - ball.pos.y));
-  const horizScale = Math.sqrt(Math.max(0.25, 1 - (dyNose / R) * (dyNose / R)));
+  const dyNose = Math.max(-0.85 * R, Math.min(0.45 * R, noseHeight - ball.pos.y));
+  const sinAlpha = dyNose / R;
+  const horizScale = Math.sqrt(Math.max(0.2, 1 - sinAlpha * sinAlpha));
 
-  // Contact normal points inward from cushion nose slightly downward onto ball equator
+  // Contact normal points inward from cushion nose onto ball surface
   const normal3D = {
     x: c.nx * horizScale,
-    y: -dyNose / R,
+    y: -sinAlpha,
     z: c.nz * horizScale,
   };
   const rContact = v3Scale(normal3D, -R);
 
   // Velocity of sphere contact point against cushion rubber
   const vContact = v3Add(ball.vel, v3Cross(ball.angVel, rContact));
-  const vn = ball.vel.x * c.nx + ball.vel.z * c.nz; // horizontal approach speed
-  if (vn >= 0) return;
+  const vn3D =
+    dyAboveNose > 0.002
+      ? ball.vel.x * normal3D.x + ball.vel.y * normal3D.y + ball.vel.z * normal3D.z
+      : ball.vel.x * c.nx + ball.vel.z * c.nz;
+  if (vn3D >= 0) return;
 
-  const approachSpeed = -vn;
+  const approachSpeed = -vn3D;
 
   // Mathavan speed-dependent rubber restitution + Authentic Vulcanized Pocket Jaw Facing Damping:
   // - Main straight rails: soft ~0.85, hard (~6+ m/s) ~0.64.
@@ -207,58 +228,73 @@ export function resolveCushionCollisions(
   const M = ball.mass;
   const I = 0.4 * M * R * R;
 
-  // Primary horizontal normal impulse
+  // Primary normal impulse
   const Jn = M * (1 + eCushion) * approachSpeed;
 
-  // Tangential slip along rail direction t_h = (-nz, 0, nx) and vertical axis
+  // Orthonormal tangent basis on sphere at rContact:
+  // 1) Horizontal rail tangent t_h = (-nz, 0, nx) (orthogonal to normal3D; ||rContact x t_h|| === R!)
+  // 2) Vertical-plane tangent t_v = (nx * sinAlpha, horizScale, nz * sinAlpha) (orthogonal to normal3D & t_h!)
   const tx = -c.nz;
   const tz = c.nx;
   const slipHoriz = vContact.x * tx + vContact.z * tz;
-  const slipVert = vContact.y;
+  const slipTv =
+    (vContact.x * c.nx + vContact.z * c.nz) * sinAlpha + vContact.y * horizScale;
 
   const muCushion = c.isJaw ? 0.2 : 0.145;
 
   // Horizontal tangential impulse (Running vs Check English!)
-  const effHorizInvMass = 1 / M + (R * R * horizScale * horizScale) / I;
+  const effHorizInvMass = 1 / M + (R * R) / I;
   const JtHorizMax = Math.abs(slipHoriz) / effHorizInvMass;
   const JtHoriz = -Math.sign(slipHoriz) * Math.min(JtHorizMax, muCushion * Jn);
 
-  // Vertical tangential + elevated nose friction (scrubs excessive backspin/topspin on rail impact)
-  const effVertInvMass = 1 / M + (R * R * horizScale * horizScale) / I;
-  const JtVertMax = Math.abs(slipVert) / effVertInvMass;
-  const JtVert = -Math.sign(slipVert) * Math.min(JtVertMax, muCushion * 0.65 * Jn);
+  // Vertical-plane tangential nose friction (converts stun/rolling nose climb into natural topspin/backspin modulation)
+  const effTvInvMass = (sinAlpha * sinAlpha) / M + (R * R) / I;
+  const JtTvMax = Math.abs(slipTv) / effTvInvMass;
+  const JtTv = -Math.sign(slipTv) * Math.min(JtTvMax, muCushion * 0.62 * Jn);
 
+  const isAirborneCrestClip = dyAboveNose > 0.002;
   const Jvec = {
-    x: c.nx * Jn + tx * JtHoriz,
-    y: JtVert * 0.22, // slate suppresses downward motion; clamp below
-    z: c.nz * Jn + tz * JtHoriz,
+    x: (isAirborneCrestClip ? normal3D.x : c.nx) * Jn + tx * JtHoriz + c.nx * sinAlpha * JtTv,
+    y: isAirborneCrestClip ? normal3D.y * Jn + horizScale * JtTv : 0,
+    z: (isAirborneCrestClip ? normal3D.z : c.nz) * Jn + tz * JtHoriz + c.nz * sinAlpha * JtTv,
   };
 
   ball.vel.x += Jvec.x / M;
   ball.vel.z += Jvec.z / M;
-  if (ball.pos.y <= R + 0.001) {
-    // Only allow tiny realistic rail hop if struck violently at high speed (> 6.5 m/s)
+  if (isAirborneCrestClip) {
+    ball.vel.y += Jvec.y / M;
+    ball.phase = 'airborne';
+  } else if (ball.pos.y <= R + 0.0015) {
+    // Only allow tiny realistic rail hop if struck violently at high speed (> 6.8 m/s)
     ball.vel.y = approachSpeed > 6.8 ? Math.min(0.35, (approachSpeed - 6.8) * 0.08) : 0;
   }
 
   // Torque on sphere (Mathavan 2010 two-contact cushion nose + slate-pinch dynamics):
-  // Note: radial normal impulse passes through the sphere center (rContact x Jn_radial == 0).
-  // Rolling conversion & English spin transfer arise purely from:
-  // (1) horizontal & vertical tangential rubber friction (JtHoriz, JtVert) at rContact, AND
-  // (2) bottom-slate horizontal cloth pinch friction (mu_pinch * Jn * sin(alpha)) at rBottom = (0, -R, 0).
-  const sinAlpha = Math.max(0, dyNose / R);
-  const pinchFrictionJ = 0.18 * Jn * sinAlpha;
-  // Slate pinch opposes horizontal forward skid along -c.n, driving smooth natural outgoing roll:
+  // (1) Tangential rubber friction (JtHoriz * t_h + JtTv * t_v) at rContact, AND
+  // (2) Grounded bottom-slate cloth pinch friction at rBottom = (0, -R, 0) opposing outgoing bottom skid
+  //     (Jpinch along -c.n => rBottom x Jpinch = (+R*nz, 0, -R*nx)*Jp, driving natural outgoing forward roll!)
   const JrubberTangential = {
-    x: tx * JtHoriz,
-    y: JtVert,
-    z: tz * JtHoriz,
+    x: tx * JtHoriz + c.nx * sinAlpha * JtTv,
+    y: horizScale * JtTv,
+    z: tz * JtHoriz + c.nz * sinAlpha * JtTv,
   };
   const dOmegaRubber = v3Scale(v3Cross(rContact, JrubberTangential), 1 / I);
-  const rBottom = { x: 0, y: -R, z: 0 };
-  const Jpinch = { x: c.nx * pinchFrictionJ * 0.35, y: 0, z: c.nz * pinchFrictionJ * 0.35 };
-  const dOmegaPinch = v3Scale(v3Cross(rBottom, Jpinch), 1 / I);
-  ball.angVel = v3Add(ball.angVel, v3Add(dOmegaRubber, dOmegaPinch));
+  ball.angVel = v3Add(ball.angVel, dOmegaRubber);
+
+  if (!isAirborneCrestClip && ball.pos.y <= R + 0.0015 && sinAlpha > 0) {
+    const outVn = ball.vel.x * c.nx + ball.vel.z * c.nz;
+    // Bottom contact slip along +c.n: v_out - R * (omega x (0,-R,0) along -c.n) = outVn + R*(angVel.z*nx - angVel.x*nz)
+    const bottomSlipAlongN = outVn + R * (ball.angVel.z * c.nx - ball.angVel.x * c.nz);
+    if (bottomSlipAlongN > 1e-5) {
+      const maxPinchNoSlip = bottomSlipAlongN / (1 / M + (R * R) / I);
+      const pinchJ = Math.min(maxPinchNoSlip, 0.12 * Jn * sinAlpha);
+      const Jpinch = { x: -c.nx * pinchJ, y: 0, z: -c.nz * pinchJ };
+      ball.vel.x += Jpinch.x / M;
+      ball.vel.z += Jpinch.z / M;
+      const rBottom = { x: 0, y: -R, z: 0 };
+      ball.angVel = v3Add(ball.angVel, v3Scale(v3Cross(rBottom, Jpinch), 1 / I));
+    }
+  }
 
   if (ball.phase !== 'airborne') {
     ball.phase = 'sliding';

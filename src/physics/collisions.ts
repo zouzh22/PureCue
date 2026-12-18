@@ -78,7 +78,7 @@ function applyPairImpulse(
     a.pos.y <= a.radius + 0.0005 &&
     a.vel.y < 0
   ) {
-    a.vel.y = 0;
+    a.vel.y = -a.vel.y > 0.35 ? -a.vel.y * 0.35 : 0;
   }
   if (
     b.phase !== 'falling_pocket' &&
@@ -86,7 +86,7 @@ function applyPairImpulse(
     b.pos.y <= b.radius + 0.0005 &&
     b.vel.y < 0
   ) {
-    b.vel.y = 0;
+    b.vel.y = -b.vel.y > 0.35 ? -b.vel.y * 0.35 : 0;
   }
 
   const rA = v3Scale(normal, a.radius);
@@ -135,12 +135,14 @@ export function resolveBallCollisions(
   lastPairEventTime: Map<number, number>
 ): void {
   const n = balls.length;
-  const deg = new Int32Array(n);
+  const vnSum = new Float64Array(n);
+  const vnMax = new Float64Array(n);
 
   // 1. 6 Simultaneous Jacobi Shockwave Passes (propagates cleanly across all 5 rows of a 15-ball rack in one 0.5ms step!)
   for (let wave = 0; wave < 6; wave++) {
     const active: SimultaneousContact[] = [];
-    deg.fill(0);
+    vnSum.fill(0);
+    vnMax.fill(0);
 
     for (let i = 0; i < n; i++) {
       const a = balls[i];
@@ -168,8 +170,11 @@ export function resolveBallCollisions(
         if (!imp && overlap <= 0) continue;
 
         if (imp) {
-          deg[i]++;
-          deg[j]++;
+          const approach = -imp.vn;
+          vnSum[i] += approach;
+          vnSum[j] += approach;
+          if (approach > vnMax[i]) vnMax[i] = approach;
+          if (approach > vnMax[j]) vnMax[j] = approach;
         }
         active.push({
           ia: i,
@@ -202,14 +207,24 @@ export function resolveBallCollisions(
         b.pos.x += c.normal.x * pushB;
         b.pos.y += c.normal.y * pushB;
         b.pos.z += c.normal.z * pushB;
+
+        if (a.phase !== 'falling_pocket' && a.offTableSince === undefined && a.pos.y < a.radius) {
+          a.pos.y = a.radius;
+        }
+        if (b.phase !== 'falling_pocket' && b.offTableSince === undefined && b.pos.y < b.radius) {
+          b.pos.y = b.radius;
+        }
       }
 
       if (c.vn < -1e-7) {
         anyImpulse = true;
-        // Analytical multi-contact split: for a sphere driving symmetrically into two 30° neighbors,
-        // simultaneous normal impulse per branch scales by 1 / (1 + 0.5 * (maxDeg - 1) * cos²(30°)) ≈ 0.727
-        const maxBranch = Math.max(deg[c.ia], deg[c.ib]);
-        const splitScale = maxBranch > 1 ? 1 / (1 + 0.375 * (maxBranch - 1)) : 1.0;
+        // Continuous velocity-weighted branching degree:
+        // - Exact 2.000 -> splitScale = 0.800 for a symmetric 1-into-2 ±30° split (zero energy creation)
+        // - ~1.000 -> splitScale = 1.000 when one dominant shockwave contact coexists with micro-grazes!
+        const degA = vnMax[c.ia] > 1e-9 ? vnSum[c.ia] / vnMax[c.ia] : 1.0;
+        const degB = vnMax[c.ib] > 1e-9 ? vnSum[c.ib] / vnMax[c.ib] : 1.0;
+        const effBranch = Math.max(1.0, Math.min(2.6, Math.max(degA, degB)));
+        const splitScale = effBranch > 1.001 ? 1 / (1 + 0.25 * (effBranch - 1)) : 1.0;
         const Jscaled = splitScale === 1.0 ? c.J : v3Scale(c.J, splitScale);
         applyPairImpulse(a, b, c.normal, Jscaled, c.vn, simTime, events, lastPairEventTime);
       }

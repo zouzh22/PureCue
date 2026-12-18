@@ -12,6 +12,8 @@ export function makeBallFromSpec(
   const R = table.ballDiameter / 2;
   // Give numbered balls a slight natural orientation so numbers look authentic on cloth
   const half = seedAngle * 0.5;
+  const axisNorm = Math.hypot(0.3, 0.9, 0.2);
+  const sinHalf = Math.sin(half) / axisNorm;
   return {
     id: spec.id,
     radius: R,
@@ -23,9 +25,9 @@ export function makeBallFromSpec(
       seedAngle === 0
         ? quatIdentity()
         : {
-            x: Math.sin(half) * 0.3,
-            y: Math.sin(half) * 0.9,
-            z: Math.sin(half) * 0.2,
+            x: sinHalf * 0.3,
+            y: sinHalf * 0.9,
+            z: sinHalf * 0.2,
             w: Math.cos(half),
           },
     phase: 'stationary',
@@ -59,7 +61,8 @@ export function getSnookerColorSpots(table: TableBlueprint): Record<number, Vec2
 export function buildOpeningRack(
   discipline: DisciplineId,
   table: TableBlueprint,
-  deterministicSeed = 42
+  deterministicSeed = 42,
+  breaker: 0 | 1 = 0
 ): BallState[] {
   const specs = createBallSpecsForDiscipline(discipline);
   const byId = new Map<number, BallVisualSpec>(specs.map((s) => [s.id, s]));
@@ -213,12 +216,14 @@ export function buildOpeningRack(
 
     case 'carom3':
     case 'carom1': {
-      // Official UMB opening position:
-      // Red (2) on foot spot
-      // Yellow (1, Player 2's cue ball) on head spot
-      // White (0, Player 1's cue ball) on head string 182.5 mm (+Z) beside Yellow
-      balls.push(makeBallFromSpec(byId.get(0)!, table.headStringX, 0.1825, table, 0));
-      balls.push(makeBallFromSpec(byId.get(1)!, table.headStringX, 0, table, 0));
+      // Official UMB Article 12 opening position:
+      // - Red (#2) on foot spot
+      // - Non-breaker (partner) cue ball on head spot (z = 0)
+      // - Breaker cue ball on head string 182.5 mm (+Z) beside partner's ball
+      const whiteZ = breaker === 0 ? 0.1825 : 0;
+      const yellowZ = breaker === 1 ? 0.1825 : 0;
+      balls.push(makeBallFromSpec(byId.get(0)!, table.headStringX, whiteZ, table, 0));
+      balls.push(makeBallFromSpec(byId.get(1)!, table.headStringX, yellowZ, table, 0));
       balls.push(makeBallFromSpec(byId.get(2)!, table.footSpotX, 0, table, 0));
       return balls;
     }

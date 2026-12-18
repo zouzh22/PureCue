@@ -119,6 +119,25 @@ export interface HUDActions {
 }
 
 /* =========================================================================
+   INLINE SVG ICONS & SAFE HTML ESCAPING (Zero Missing-Glyph `▯` Boxes!)
+   ========================================================================= */
+
+function escapeHtml(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const SVG_ICON_PLAY = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" style="display:block;"><path d="M2.6 1.8L10.2 6L2.6 10.2V1.8Z" fill="currentColor"/></svg>`;
+const SVG_ICON_PAUSE = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" style="display:block;"><rect x="2.3" y="2" width="2.6" height="8" rx="0.7" fill="currentColor"/><rect x="7.1" y="2" width="2.6" height="8" rx="0.7" fill="currentColor"/></svg>`;
+const SVG_ICON_CHEVRON = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" style="display:block;"><path d="M2.8 1.7L7.5 5L2.8 8.3V1.7Z" fill="currentColor"/></svg>`;
+const SVG_ICON_GEAR = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
+const SVG_ICON_SWAP = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-1.5px;margin-right:3px;"><path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4"/></svg>`;
+
+/* =========================================================================
    VISUAL SVG MINIATURE TABLE & RACK ILLUSTRATIONS (Zero Text Bloat!)
    ========================================================================= */
 
@@ -451,10 +470,10 @@ const UNIFIED_KEYBIND_GROUPS: Array<{
   {
     titleZh: '指袋、回放与裁决',
     items: [
-      ['F / 右下箭头', '全屏球台指袋 / 指定目标球'],
+      ['F / 右下箭头', '全屏指袋 / 指定球 / 切母球'],
       ['按住 M + 鼠标', '放置自由球'],
       ['5 / 6 / 7', '斯诺克犯规重打 / 自由球'],
-      ['P / Esc', '自由视角回放 / 暂停菜单'],
+      ['P / Esc', '原声自由视角回放 / 暂停菜单'],
     ],
   },
 ];
@@ -522,6 +541,7 @@ export class StudioHUDController {
   private settingsOpenedFromMainMenu = false;
   private editingRoomDraft: BilliardRoomConfig | null = null;
   private editingIsNewRoom = false;
+  private lastWatermarkUpdateMs = 0;
 
   constructor(root: HTMLElement, actions: HUDActions) {
     this.root = root;
@@ -791,6 +811,14 @@ export class StudioHUDController {
     this.renderActiveModal();
   }
 
+  public reopenLastFrameOverModal(): void {
+    if (!this.frameSummaryTitle) return;
+    this.cueShowcase.unmount();
+    this.activeModal = 'frame_over';
+    document.body.classList.add('menu-open');
+    this.renderActiveModal();
+  }
+
   public closeModal(): void {
     this.cueShowcase.unmount();
     this.activeModal = null;
@@ -840,6 +868,7 @@ export class StudioHUDController {
     isHoldingHelp: boolean;
     isPointerLocked: boolean;
     isOverhead2D?: boolean;
+    shotClockRemainingSec?: number | null;
   }): void {
     if (!this.stateSnapshot) return;
     const {
@@ -861,11 +890,14 @@ export class StudioHUDController {
     document.body.classList.toggle('overhead-2d-mode', isOv2D);
     if (isOv2D && !this.isMenuOpen()) {
       const isSnk = discipline === 'snooker15' || discipline === 'snooker6';
+      const multiCue = rules.getSelectableCueBallIds(balls).length > 1;
       this.overheadHintEl.textContent = isSnk
         ? rules.isFreeBallActive
-          ? '自由球指球：左键点击台面任意目标球选定 · 按 F 或右键返回瞄准'
+          ? '自由球指球：左键点击台面任意非目标球选定 · 按 F 或右键返回瞄准'
           : '左键点击球台彩球指定目标 · 按 F 或右键返回瞄准'
-        : '左键点击袋口指袋 / 点击球标记目标 · 按 F 或右键返回瞄准';
+        : multiCue
+          ? '左键点击任意球切换本杆母球 / 点击袋口指袋 · 按 F 或右键返回瞄准'
+          : '左键点击袋口指袋 / 点击球标记目标 · 按 F 或右键返回瞄准';
       this.overheadHintEl.classList.remove('hidden');
     } else {
       this.overheadHintEl.classList.add('hidden');
@@ -909,6 +941,10 @@ export class StudioHUDController {
 
     const potMask = balls.map((b) => (b.phase === 'potted' ? '0' : '1')).join('');
     const snkTallySig = rules.snookerBreakTallies.map((t) => `${t.key}:${t.count}`).join(',');
+    const clockWholeSec =
+      params.shotClockRemainingSec !== null && params.shotClockRemainingSec !== undefined
+        ? Math.ceil(params.shotClockRemainingSec)
+        : -1;
     const tickerSig = [
       activeRoom.roomId,
       rules.playerNames[0],
@@ -920,6 +956,9 @@ export class StudioHUDController {
       rules.framesWon[1],
       rules.config.raceTo,
       rules.currentBreak,
+      rules.consecutiveFouls[0],
+      rules.consecutiveFouls[1],
+      clockWholeSec,
       discipline,
       mode,
       rules.poolOpenTable ? '1' : '0',
@@ -943,8 +982,8 @@ export class StudioHUDController {
     if (this.tickerEl.dataset.sig !== tickerSig) {
       this.tickerEl.dataset.sig = tickerSig;
       this.tickerEl.innerHTML = `
-        ${this.buildTopCenterScoreboardHTML(activeRoom, rules, balls, discipline, mode)}
-        ${this.buildContextualRuleChipsHTML(rules)}
+        ${this.buildTopCenterScoreboardHTML(activeRoom, rules, balls, discipline, mode, clockWholeSec)}
+        ${this.buildContextualRuleChipsHTML(rules, balls)}
       `;
 
       this.tickerEl.querySelectorAll('[data-nom]').forEach((btn) =>
@@ -961,8 +1000,12 @@ export class StudioHUDController {
       );
     }
 
-    const speedLockTag = speedLockCapMs > 0 ? ` · ${speedLockCapMs.toFixed(1)}m/s` : '';
-    this.watermarkEl.textContent = `[${activeCueSlot + 1}] ${cue.name.split(' · ')[0]}${speedLockTag} · ${Math.round(params.fps)} FPS · Esc 菜单`;
+    const nowMs = performance.now();
+    if (nowMs - this.lastWatermarkUpdateMs > 250 || !this.watermarkEl.textContent) {
+      this.lastWatermarkUpdateMs = nowMs;
+      const speedLockTag = speedLockCapMs > 0 ? ` · ${speedLockCapMs.toFixed(1)}m/s` : '';
+      this.watermarkEl.textContent = `[${activeCueSlot + 1}] ${cue.name.split(' · ')[0]}${speedLockTag} · ${Math.round(params.fps)} FPS · Esc 菜单`;
+    }
 
     if (params.showSpinContext) {
       this.spinReticleEl.classList.add('visible');
@@ -1027,25 +1070,44 @@ export class StudioHUDController {
     }
   }
 
-  private buildContextualRuleChipsHTML(rules: CueSportRuleEngine): string {
-    if (rules.isRulelessMode()) return '';
-    // Snooker colour nomination is built directly into the Snooker top scoreboard & `F` 2D cursor view!
-    if (rules.discipline === 'snooker15' || rules.discipline === 'snooker6') {
-      return '';
-    }
-    const grp = rules.playerGroups[rules.currentPlayer];
-    const needPocket =
-      (rules.discipline === 'heyball' || rules.discipline === 'american8') &&
-      (rules.config.callPocket === 'all_shots' ||
-        (rules.config.callPocket === 'eight_only' && grp !== null));
+  private buildContextualRuleChipsHTML(rules: CueSportRuleEngine, balls: BallState[]): string {
+    if (rules.isRulelessMode() || rules.mode === 'drill') return '';
+    const chips: string[] = [];
 
-    if (!needPocket || rules.calledPocketIndex === null) return '';
-    const pNames = ['左上袋', '中上袋', '右上袋', '左下袋', '中下袋', '右下袋'];
-    const pLbl = pNames[rules.calledPocketIndex] ?? '';
-    if (!pLbl) return '';
-    return `<div style="font-size:11px;font-weight:700;color:#fde047;background:rgba(10,14,22,0.78);border:1px solid rgba(253,224,71,0.35);border-radius:99px;padding:1.5px 10px;">
-      指袋：${pLbl} (按 F 切换)
-    </div>`;
+    if (
+      rules.config.threeFoulLoss &&
+      rules.consecutiveFouls[rules.currentPlayer] === 2 &&
+      (rules.discipline === 'american9' ||
+        rules.discipline === 'heyball' ||
+        rules.discipline === 'american8')
+    ) {
+      chips.push(
+        `<div style="font-size:11px;font-weight:800;color:#fecaca;background:rgba(127,29,29,0.78);border:1px solid rgba(248,113,113,0.55);border-radius:99px;padding:1.5px 10px;">
+          两犯警告 · 本杆再犯直接判负
+        </div>`
+      );
+    }
+
+    if (
+      rules.discipline !== 'snooker15' &&
+      rules.discipline !== 'snooker6' &&
+      rules.isCallPocketRequiredNow(balls) &&
+      rules.calledPocketIndex !== null
+    ) {
+      const pNames = ['左上袋', '中上袋', '右上袋', '左下袋', '中下袋', '右下袋'];
+      const pLbl = pNames[rules.calledPocketIndex] ?? '';
+      if (pLbl) {
+        chips.push(
+          `<div style="font-size:11px;font-weight:700;color:#fde047;background:rgba(10,14,22,0.78);border:1px solid rgba(253,224,71,0.35);border-radius:99px;padding:1.5px 10px;">
+            指袋：${pLbl} (按 F 切换)
+          </div>`
+        );
+      }
+    }
+
+    return chips.length > 0
+      ? `<div style="display:flex;gap:6px;align-items:center;">${chips.join('')}</div>`
+      : '';
   }
 
   private buildTopCenterScoreboardHTML(
@@ -1053,7 +1115,8 @@ export class StudioHUDController {
     rules: CueSportRuleEngine,
     balls: BallState[],
     discipline: DisciplineId,
-    mode: GameMode
+    mode: GameMode,
+    clockWholeSec = -1
   ): string {
     const byId = new Map<number, BallState>();
     for (let i = 0; i < balls.length; i++) {
@@ -1076,10 +1139,12 @@ export class StudioHUDController {
       discipline === 'carom1' ||
       discipline === 'pyramid';
 
-    const p0Name = rules.playerNames[0];
-    const p1Name = rules.playerNames[1];
-    const p0Initial = room.seats[0].occupantType === 'ai_bot' ? 'AI' : (p0Name[0]?.toUpperCase() ?? 'A');
-    const p1Initial = room.seats[1].occupantType === 'ai_bot' ? 'AI' : (p1Name[0]?.toUpperCase() ?? 'B');
+    const p0Raw = rules.playerNames[0];
+    const p1Raw = rules.playerNames[1];
+    const p0Name = escapeHtml(p0Raw);
+    const p1Name = escapeHtml(p1Raw);
+    const p0Initial = room.seats[0].occupantType === 'ai_bot' ? 'AI' : escapeHtml(p0Raw[0]?.toUpperCase() ?? 'A');
+    const p1Initial = room.seats[1].occupantType === 'ai_bot' ? 'AI' : escapeHtml(p1Raw[0]?.toUpperCase() ?? 'B');
     const p0Hex = room.seats[0].avatarHex || '#38bdf8';
     const p1Hex = room.seats[1].avatarHex || '#f59e0b';
 
@@ -1088,17 +1153,37 @@ export class StudioHUDController {
     const brk0 = isPointsGame && rules.currentPlayer === 0 && rules.currentBreak > 0;
     const brk1 = isPointsGame && rules.currentPlayer === 1 && rules.currentBreak > 0;
 
-    const isSingleRaceToPoints =
-      discipline === 'carom3' || discipline === 'carom1' || discipline === 'pyramid';
+    // Only Carom is a single-frame points race; Russian Pyramid plays Race-to-N frames of 8 balls each!
+    const isSingleRaceToPoints = discipline === 'carom3' || discipline === 'carom1';
+
+    const clockClass =
+      clockWholeSec >= 0 && clockWholeSec <= 5
+        ? 'danger'
+        : clockWholeSec >= 0 && clockWholeSec <= 10
+          ? 'warn'
+          : '';
+    const clockHTML =
+      clockWholeSec >= 0
+        ? `<span class="sp-shot-clock ${clockClass}" id="hud-shot-clock" title="出杆剩余时间">${clockWholeSec}s</span>`
+        : '';
+
+    const drillProgressLabel =
+      mode === 'drill'
+        ? rules.drillGoal?.targetValue
+          ? `特训 ${rules.scores[0]} / ${rules.drillGoal.targetValue}`
+          : `残局特训 · 已得 ${rules.scores[0]}`
+        : '散台 (M)';
 
     const upperHTML = isFreeOrDrill
       ? `<div class="sp-upper-bar" style="grid-template-columns:1fr auto;">
           <div class="sp-player-wing active">
             <span class="sp-avatar-dot" style="background:${p0Hex};">${p0Initial}</span>
             <span class="sp-player-name">${p0Name}</span>
+            ${rules.currentBreak > 0 ? `<span class="sp-break-tag">+${rules.currentBreak}</span>` : ''}
           </div>
           <div class="sp-center-frames">
-            <span class="sp-race-target">${mode === 'drill' ? '残局' : '散台 (M)'}</span>
+            <span class="sp-race-target">${drillProgressLabel}</span>
+            ${clockHTML}
           </div>
         </div>`
       : `<div class="sp-upper-bar">
@@ -1118,6 +1203,7 @@ export class StudioHUDController {
                    <span class="sp-race-target">(${rules.config.raceTo})</span>
                    <span class="sp-frame-num">${rules.framesWon[1]}</span>`
             }
+            ${clockHTML}
           </div>
           <div class="sp-player-wing right ${rules.currentPlayer === 1 ? 'active' : ''}">
             ${brk1 ? `<span class="sp-break-tag">+${rules.currentBreak}</span>` : ''}
@@ -1160,9 +1246,10 @@ export class StudioHUDController {
         ${ids.map((id) => renderSlot(id, !isFreeOrDrill && id === lowestId)).join('')}
       </div>`;
     } else if (discipline === 'pyramid') {
-      const ids = Array.from({ length: 15 }, (_, i) => i + 1);
+      // Show all 16 Russian Pyramid balls (#0 burgundy striker + #1..#15 ivory) and highlight active striker!
+      const ids = Array.from({ length: 16 }, (_, i) => i);
       ballsHTML = `<div class="sp-balls-bar single-row">
-        ${ids.map((id) => renderSlot(id)).join('')}
+        ${ids.map((id) => renderSlot(id, id === rules.activeCueBallId)).join('')}
       </div>`;
     } else if (discipline === 'snooker15' || discipline === 'snooker6') {
       // Authentic Snooker Hall Digital Scoreboard:
@@ -1186,8 +1273,14 @@ export class StudioHUDController {
       if (rules.isFreeBallActive) {
         const fb = rules.nominatedFreeBallId !== null ? byId.get(rules.nominatedFreeBallId) : null;
         targetSphereHex = fb ? fb.spec.primaryColor : '#10b981';
-        const fbMeta = fb && colorMeta[fb.id] ? colorMeta[fb.id].shortZh : '任选';
+        const fbMeta =
+          fb && colorMeta[fb.id]
+            ? colorMeta[fb.id].shortZh
+            : fb && fb.spec.group === 'red'
+              ? '红球'
+              : '任选';
         targetLabelZh = `自由球 · ${fbMeta}`;
+        showInlineColorPicker = !isFreeOrDrill;
       } else if (rules.isInClearancePhase) {
         const legal = rules.getLegalTargetBallIds(balls);
         const cid = legal[0] ?? 27;
@@ -1201,15 +1294,19 @@ export class StudioHUDController {
         const cm = colorMeta[rules.nominatedColorId] ?? colorMeta[27];
         targetSphereHex = cm.hex;
         targetLabelZh = `${cm.shortZh} (${cm.pts})`;
-        showInlineColorPicker = !isFreeOrDrill;
+        showInlineColorPicker = !rules.isRulelessMode();
       }
 
+      const activeSelectedNom = rules.isFreeBallActive
+        ? rules.nominatedFreeBallId
+        : rules.nominatedColorId;
       const inlinePickerHTML = showInlineColorPicker
         ? `<span class="snk-color-picker-inline hud-interactive">
             ${([22, 23, 24, 25, 26, 27] as const)
+              .filter((cid) => byId.get(cid) && byId.get(cid)!.phase !== 'potted')
               .map((cid) => {
                 const cm = colorMeta[cid];
-                const sel = rules.nominatedColorId === cid ? 'selected' : '';
+                const sel = activeSelectedNom === cid ? 'selected' : '';
                 return `<button class="snk-color-dot-btn ${sel}" data-nom="${cid}" title="指定${cm.shortZh} (${cm.pts}分)">
                   ${renderSnookerSphereSVG(cm.hex, '', `pk_${cid}`)}
                 </button>`;
@@ -1284,15 +1381,16 @@ export class StudioHUDController {
       ['pocket_closeup', '袋口'],
       ['pov', '第一视角'],
     ];
-    const speeds = [0.15, 0.25, 0.5, 1.0];
-    const sig = `${rec.shotNumber}_${replay.isPaused}_${replay.playbackSpeed}_${replay.cameraMode}`;
+    const speeds = [0.15, 0.25, 0.5, 1.0, 2.0];
+    // Only rebuild DOM when switching to a different shot record; update pause, speed & camera active states in-place so `#rp-scrub` is NEVER destroyed!
+    const sig = `${rec.shotNumber}_${rec.duration.toFixed(3)}`;
 
     if (this.replayBarEl.dataset.sig !== sig) {
       this.replayBarEl.dataset.sig = sig;
       this.replayBarEl.innerHTML = `
         <div class="replay-row">
           <div style="display:flex;gap:5px;align-items:center;">
-            <button class="hud-btn primary" id="rp-play" title="播放 / 暂停 (Space)">${replay.isPaused ? '▶' : '⏸'}</button>
+            <button class="hud-btn primary" id="rp-play" title="播放 / 暂停 (Space)" style="display:inline-flex;align-items:center;justify-content:center;min-width:34px;">${replay.isPaused ? SVG_ICON_PLAY : SVG_ICON_PAUSE}</button>
             ${speeds
               .map(
                 (sp) =>
@@ -1343,6 +1441,21 @@ export class StudioHUDController {
         this.actions.onReplaySeek(parseFloat((e.target as HTMLInputElement).value))
       );
     }
+
+    const playBtn = this.replayBarEl.querySelector('#rp-play') as HTMLElement | null;
+    if (playBtn && playBtn.dataset.paused !== String(replay.isPaused)) {
+      playBtn.dataset.paused = String(replay.isPaused);
+      playBtn.innerHTML = replay.isPaused ? SVG_ICON_PLAY : SVG_ICON_PAUSE;
+    }
+
+    this.replayBarEl.querySelectorAll('[data-rpspd]').forEach((b) => {
+      const sp = parseFloat((b as HTMLElement).dataset.rpspd || '1');
+      b.classList.toggle('active', Math.abs(replay.playbackSpeed - sp) < 0.01);
+    });
+    this.replayBarEl.querySelectorAll('[data-rpcam]').forEach((b) => {
+      const m = (b as HTMLElement).dataset.rpcam;
+      b.classList.toggle('active', replay.cameraMode === m);
+    });
 
     const scrub = this.replayBarEl.querySelector('#rp-scrub') as HTMLInputElement | null;
     if (scrub && document.activeElement !== scrub) scrub.value = replay.currentTime.toFixed(3);
@@ -1501,19 +1614,19 @@ export class StudioHUDController {
                   this.hasEnteredTableOnce && s.activeRoom.roomId === rm.roomId;
                 return `
                 <div class="discipline-poster-card ${isActive ? 'active' : ''}" data-room-id="${rm.roomId}" data-odisc="${rm.discipline}">
-                  <button class="room-gear-btn" data-room-edit="${rm.roomId}" title="球房设定">⚙</button>
+                  <button class="room-gear-btn" data-room-edit="${rm.roomId}" title="球房设定">${SVG_ICON_GEAR}</button>
                   <div class="poster-art-wrap">${renderDisciplinePosterSVG(rm.discipline, rm.conditions.clothColor)}</div>
                   <div class="room-card-head">
-                    <div class="poster-card-title">${rm.roomName}</div>
+                    <div class="poster-card-title">${escapeHtml(rm.roomName)}</div>
                     <span class="room-race-tag">${tag}</span>
                   </div>
                   <div class="room-seats-strip">
-                    <span class="room-seat-chip"><span class="room-seat-dot" style="background:${rm.seats[0].avatarHex};"></span>${p0}</span>
+                    <span class="room-seat-chip"><span class="room-seat-dot" style="background:${rm.seats[0].avatarHex};"></span>${escapeHtml(p0)}</span>
                     ${
                       rm.ruleMode === 'free_table'
                         ? `<span style="color:#94a3b8;font-size:10.5px;">任意摆球</span>`
                         : `<span style="color:#64748b;font-weight:700;font-size:10.5px;">VS</span>
-                           <span class="room-seat-chip"><span class="room-seat-dot" style="background:${rm.seats[1].avatarHex};"></span>${p1}</span>`
+                           <span class="room-seat-chip"><span class="room-seat-dot" style="background:${rm.seats[1].avatarHex};"></span>${escapeHtml(p1)}</span>`
                     }
                   </div>
                 </div>`;
@@ -1522,7 +1635,7 @@ export class StudioHUDController {
           </div>
 
           <details class="advanced-drawer" style="background:rgba(10,14,22,0.78);backdrop-filter:blur(12px);">
-            <summary><span class="drawer-arrow">▸</span><span>残局训练</span></summary>
+            <summary><span class="drawer-arrow">${SVG_ICON_CHEVRON}</span><span>残局训练</span></summary>
             <div class="advanced-drawer-body">
               <div class="drill-mini-grid">
                 ${PRO_DRILLS.map(
@@ -1637,7 +1750,7 @@ export class StudioHUDController {
       <div class="sim-menu-backdrop hud-interactive">
         <div class="pause-hub-card">
           <div class="pause-hub-title">游戏暂停</div>
-          <div class="pause-hub-sub">${roomTitle}</div>
+          <div class="pause-hub-sub">${escapeHtml(roomTitle)}</div>
           <div class="pause-hub-actions">
             <button class="pause-hub-btn primary" id="ph-resume">继续游戏 (Esc)</button>
             <button class="pause-hub-btn" id="ph-restart">重新开局</button>
@@ -1771,7 +1884,7 @@ export class StudioHUDController {
       </div>
 
       <details class="advanced-drawer">
-        <summary><span class="drawer-arrow">▸</span><span>配件改装</span></summary>
+        <summary><span class="drawer-arrow">${SVG_ICON_CHEVRON}</span><span>配件改装</span></summary>
         <div class="advanced-drawer-body">
           <div class="settings-grid-2">
             <div class="slider-row">
@@ -2208,7 +2321,7 @@ export class StudioHUDController {
         <div class="room-seat-card">
           <div class="room-seat-header">
             <span class="room-seat-dot" style="width:12px;height:12px;background:${seat.avatarHex};"></span>
-            <input type="text" class="seat-name-input" data-seat-name="${idx}" maxlength="16" value="${seat.playerName}" placeholder="${isAi ? AI_DIFFICULTY_ZH[seat.aiDifficulty] : idx === 0 ? 'Alice' : 'Bob'}" />
+            <input type="text" class="seat-name-input" data-seat-name="${idx}" maxlength="16" value="${escapeHtml(seat.playerName)}" placeholder="${isAi ? AI_DIFFICULTY_ZH[seat.aiDifficulty] : idx === 0 ? 'Alice' : 'Bob'}" />
             <button class="seg-pill ${room.firstBreaker === idx ? 'active' : ''}" data-first-brk="${idx}">先开球</button>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
@@ -2238,7 +2351,7 @@ export class StudioHUDController {
     body.innerHTML = `
       <div class="room-top-bar">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <input type="text" class="room-name-input" id="rm-title-in" maxlength="22" value="${room.roomName}" />
+          <input type="text" class="room-name-input" id="rm-title-in" maxlength="22" value="${escapeHtml(room.roomName)}" />
           <div class="seg-pills">
             <button class="seg-pill ${room.ruleMode === 'official_match' ? 'active' : ''}" data-rmode="official_match">标准对局</button>
             <button class="seg-pill ${room.ruleMode === 'free_table' ? 'active' : ''}" data-rmode="free_table">自由散台</button>
@@ -2277,7 +2390,7 @@ export class StudioHUDController {
         <div class="room-vs-grid">
           ${renderSeatCard(0)}
           <div class="room-vs-center">
-            <button class="hud-btn" id="rm-swap-seats" title="交换左右席位">⇄ 换位</button>
+            <button class="hud-btn" id="rm-swap-seats" title="交换左右席位">${SVG_ICON_SWAP}换位</button>
             <div class="seg-pills">
               <button class="seg-pill ${room.breakOrder === 'alternate_breaks' ? 'active' : ''}" data-brkord="alternate_breaks">轮流开球</button>
               <button class="seg-pill ${room.breakOrder === 'winner_breaks' ? 'active' : ''}" data-brkord="winner_breaks">胜方开球</button>
@@ -2302,7 +2415,7 @@ export class StudioHUDController {
 
       <div class="settings-grid-2">
         <div class="slider-row">
-          <span class="slider-row-label">抢局目标</span>
+          <span class="slider-row-label">${room.discipline === 'carom3' || room.discipline === 'carom1' ? '抢分目标' : '抢局目标'}</span>
           <input type="range" id="ri-race" min="1" max="35" step="1" value="${room.rules.raceTo}" />
           <span class="slider-row-val" id="rv-race">${room.rules.raceTo}</span>
         </div>
@@ -2345,7 +2458,7 @@ export class StudioHUDController {
       </div>
 
       <details class="advanced-drawer">
-        <summary><span class="drawer-arrow">▸</span><span>台面与赛规细则</span></summary>
+        <summary><span class="drawer-arrow">${SVG_ICON_CHEVRON}</span><span>台面与赛规细则</span></summary>
         <div class="advanced-drawer-body">
           <div class="settings-grid-2">
             <div class="slider-row">
@@ -2357,6 +2470,11 @@ export class StudioHUDController {
               <span class="slider-row-label">库边弹性</span>
               <input type="range" id="t-cush" min="0.85" max="1.08" step="0.01" value="${room.conditions.cushionRestitutionScale}" />
               <span class="slider-row-val" id="l-cush">${Math.round(room.conditions.cushionRestitutionScale * 100)}%</span>
+            </div>
+            <div class="slider-row">
+              <span class="slider-row-label">球面摩擦</span>
+              <input type="range" id="t-bfric" min="0.030" max="0.090" step="0.005" value="${room.conditions.ballFrictionCoeff}" />
+              <span class="slider-row-val" id="l-bfric">${room.conditions.ballFrictionCoeff.toFixed(3)}</span>
             </div>
             <div class="option-row">
               <span class="slider-row-label">台布速度</span>
@@ -2370,20 +2488,61 @@ export class StudioHUDController {
               </select>
             </div>
             <div class="option-row">
-              <span class="slider-row-label">八球指袋</span>
+              <span class="slider-row-label">出杆限时</span>
+              <select id="ri-clock">
+                <option value="0" ${room.rules.shotClockSeconds === 0 ? 'selected' : ''}>不限时</option>
+                <option value="30" ${room.rules.shotClockSeconds === 30 ? 'selected' : ''}>30 秒</option>
+                <option value="45" ${room.rules.shotClockSeconds === 45 ? 'selected' : ''}>45 秒</option>
+                <option value="60" ${room.rules.shotClockSeconds === 60 ? 'selected' : ''}>60 秒</option>
+              </select>
+            </div>
+            <div class="option-row">
+              <span class="slider-row-label">指袋规则</span>
               <select id="ri-call">
                 <option value="none" ${room.rules.callPocket === 'none' ? 'selected' : ''}>不指袋</option>
                 <option value="eight_only" ${room.rules.callPocket === 'eight_only' ? 'selected' : ''}>仅黑八</option>
                 <option value="all_shots" ${room.rules.callPocket === 'all_shots' ? 'selected' : ''}>每杆指袋</option>
               </select>
             </div>
+            <div class="option-row">
+              <span class="slider-row-label">开球进黑八</span>
+              <select id="ri-8brk">
+                <option value="rerack" ${room.rules.eightOnBreak === 'rerack' ? 'selected' : ''}>置回置球点</option>
+                <option value="win" ${room.rules.eightOnBreak === 'win' ? 'selected' : ''}>黄金开球获胜</option>
+                <option value="loss_on_scratch_only" ${room.rules.eightOnBreak === 'loss_on_scratch_only' ? 'selected' : ''}>置回 (洗袋判负)</option>
+              </select>
+            </div>
+            <div class="option-row">
+              <span class="slider-row-label">犯规自由球</span>
+              <select id="ri-bih">
+                <option value="anywhere" ${room.rules.foulBallInHand === 'anywhere' || room.rules.foulBallInHand === 'd_zone' ? 'selected' : ''}>全台 / D区自由球</option>
+                <option value="behind_head_string" ${room.rules.foulBallInHand === 'behind_head_string' ? 'selected' : ''}>开球线后自由球</option>
+                <option value="play_as_lies" ${room.rules.foulBallInHand === 'play_as_lies' ? 'selected' : ''}>原位击球</option>
+              </select>
+            </div>
             <label class="toggle-row">
-              <span>三犯判负</span>
+              <span>开球吃库违例</span>
+              <input type="checkbox" id="ri-brk4" ${room.rules.breakFourBallsRail ? 'checked' : ''} />
+            </label>
+            <label class="toggle-row">
+              <span>连续三犯判负</span>
               <input type="checkbox" id="ri-3f" ${room.rules.threeFoulLoss ? 'checked' : ''} />
             </label>
             <label class="toggle-row">
-              <span>斯诺克复位与自由球</span>
-              <input type="checkbox" id="ri-snk" ${room.rules.snookerMissRule ? 'checked' : ''} />
+              <span>斯诺克未解到复位 (Miss)</span>
+              <input type="checkbox" id="ri-snk-miss" ${room.rules.snookerMissRule ? 'checked' : ''} />
+            </label>
+            <label class="toggle-row">
+              <span>斯诺克犯规自由球</span>
+              <input type="checkbox" id="ri-snk-free" ${room.rules.snookerFreeBall ? 'checked' : ''} />
+            </label>
+            <label class="toggle-row">
+              <span>俄式任意母球</span>
+              <input type="checkbox" id="ri-pyr-any" ${room.rules.pyramidAnyCueBall ? 'checked' : ''} />
+            </label>
+            <label class="toggle-row">
+              <span>俄式自落球得分 (Свояк)</span>
+              <input type="checkbox" id="ri-pyr-own" ${room.rules.pyramidOwnBallScores ? 'checked' : ''} />
             </label>
             <div class="slider-row">
               <span class="slider-row-label">开伦库数</span>
@@ -2505,11 +2664,27 @@ export class StudioHUDController {
 
     const syncRules = () => {
       room.rules.raceTo = parseInt((body.querySelector('#ri-race') as HTMLInputElement).value, 10);
+      room.rules.shotClockSeconds = parseInt(
+        (body.querySelector('#ri-clock') as HTMLSelectElement).value,
+        10
+      );
       room.rules.callPocket = (body.querySelector('#ri-call') as HTMLSelectElement)
         .value as CustomRuleConfig['callPocket'];
+      room.rules.eightOnBreak = (body.querySelector('#ri-8brk') as HTMLSelectElement)
+        .value as CustomRuleConfig['eightOnBreak'];
+      const rawBih = (body.querySelector('#ri-bih') as HTMLSelectElement)
+        .value as CustomRuleConfig['foulBallInHand'];
+      room.rules.foulBallInHand =
+        rawBih === 'anywhere' &&
+        (room.discipline === 'snooker15' || room.discipline === 'snooker6')
+          ? 'd_zone'
+          : rawBih;
+      room.rules.breakFourBallsRail = (body.querySelector('#ri-brk4') as HTMLInputElement).checked;
       room.rules.threeFoulLoss = (body.querySelector('#ri-3f') as HTMLInputElement).checked;
-      room.rules.snookerMissRule = (body.querySelector('#ri-snk') as HTMLInputElement).checked;
-      room.rules.snookerFreeBall = room.rules.snookerMissRule;
+      room.rules.snookerMissRule = (body.querySelector('#ri-snk-miss') as HTMLInputElement).checked;
+      room.rules.snookerFreeBall = (body.querySelector('#ri-snk-free') as HTMLInputElement).checked;
+      room.rules.pyramidAnyCueBall = (body.querySelector('#ri-pyr-any') as HTMLInputElement).checked;
+      room.rules.pyramidOwnBallScores = (body.querySelector('#ri-pyr-own') as HTMLInputElement).checked;
       room.rules.caromRequiredCushions = parseInt(
         (body.querySelector('#ri-cc') as HTMLInputElement).value,
         10
@@ -2522,11 +2697,35 @@ export class StudioHUDController {
       }
     };
 
-    for (const sel of ['#ri-race', '#ri-call', '#ri-3f', '#ri-snk', '#ri-cc']) {
+    for (const sel of [
+      '#ri-race',
+      '#ri-clock',
+      '#ri-call',
+      '#ri-8brk',
+      '#ri-bih',
+      '#ri-brk4',
+      '#ri-3f',
+      '#ri-snk-miss',
+      '#ri-snk-free',
+      '#ri-pyr-any',
+      '#ri-pyr-own',
+      '#ri-cc',
+    ]) {
       body.querySelector(sel)!.addEventListener('input', syncRules);
+      body.querySelector(sel)!.addEventListener('change', syncRules);
     }
 
-    const syncCond = () => {
+    const syncCondReadouts = () => {
+      const tight = parseFloat((body.querySelector('#t-tight') as HTMLInputElement).value);
+      const cush = parseFloat((body.querySelector('#t-cush') as HTMLInputElement).value);
+      const bfric = parseFloat((body.querySelector('#t-bfric') as HTMLInputElement).value);
+      (body.querySelector('#l-tight') as HTMLElement).textContent =
+        `${tight >= 0 ? '+' : ''}${Math.round(tight * 1000)}mm`;
+      (body.querySelector('#l-cush') as HTMLElement).textContent = `${Math.round(cush * 100)}%`;
+      (body.querySelector('#l-bfric') as HTMLElement).textContent = bfric.toFixed(3);
+    };
+
+    const syncCondCommit = () => {
       room.conditions.pocketTightnessDeltaM = parseFloat(
         (body.querySelector('#t-tight') as HTMLInputElement).value
       );
@@ -2535,16 +2734,19 @@ export class StudioHUDController {
       room.conditions.cushionRestitutionScale = parseFloat(
         (body.querySelector('#t-cush') as HTMLInputElement).value
       );
-      (body.querySelector('#l-tight') as HTMLElement).textContent =
-        `${room.conditions.pocketTightnessDeltaM >= 0 ? '+' : ''}${Math.round(room.conditions.pocketTightnessDeltaM * 1000)}mm`;
-      (body.querySelector('#l-cush') as HTMLElement).textContent =
-        `${Math.round(room.conditions.cushionRestitutionScale * 100)}%`;
+      room.conditions.ballFrictionCoeff = parseFloat(
+        (body.querySelector('#t-bfric') as HTMLInputElement).value
+      );
+      syncCondReadouts();
       if (isEditingActiveRoom) {
         this.actions.onUpdateTableConditions({ ...room.conditions });
       }
     };
-    for (const sel of ['#t-tight', '#t-spd', '#t-cush']) {
-      body.querySelector(sel)!.addEventListener('change', syncCond);
+    for (const sel of ['#t-tight', '#t-cush', '#t-bfric']) {
+      body.querySelector(sel)!.addEventListener('input', syncCondReadouts);
+    }
+    for (const sel of ['#t-tight', '#t-spd', '#t-cush', '#t-bfric']) {
+      body.querySelector(sel)!.addEventListener('change', syncCondCommit);
     }
 
     body.querySelector('#t-vol')!.addEventListener('input', (e) => {
@@ -2597,7 +2799,7 @@ export class StudioHUDController {
       { cap: 1.6, label: '1.6 m/s' },
       { cap: 2.7, label: '2.7 m/s' },
       { cap: 4.2, label: '4.2 m/s' },
-      { cap: 8.2, label: '8.2 m/s' },
+      { cap: 6.0, label: '6.0 m/s' },
     ];
 
     body.innerHTML = `
@@ -2629,7 +2831,7 @@ export class StudioHUDController {
       ${renderUnifiedKeybindGridHTML()}
 
       <details class="advanced-drawer">
-        <summary><span class="drawer-arrow">▸</span><span>高级设置</span></summary>
+        <summary><span class="drawer-arrow">${SVG_ICON_CHEVRON}</span><span>高级设置</span></summary>
         <div class="advanced-drawer-body">
           <div class="settings-grid-2">
             <div class="slider-row">
@@ -2825,8 +3027,8 @@ export class StudioHUDController {
     this.modalHostEl.innerHTML = `
       <div class="sim-menu-backdrop hud-interactive">
         <div style="background:var(--panel-bg);border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:24px;width:min(410px,92vw);text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center;">
-          <div style="font-size:16px;font-weight:800;color:#fde047;">${this.frameSummaryTitle}</div>
-          ${this.frameSummaryDetail ? `<div style="font-size:12.5px;color:#cbd5e1;">${this.frameSummaryDetail}</div>` : ''}
+          <div style="font-size:16px;font-weight:800;color:#fde047;">${escapeHtml(this.frameSummaryTitle)}</div>
+          ${this.frameSummaryDetail ? `<div style="font-size:12.5px;color:#cbd5e1;">${escapeHtml(this.frameSummaryDetail)}</div>` : ''}
           <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;justify-content:center;">
             <button class="hud-btn" id="btn-fr-menu">主菜单</button>
             ${canUndo ? `<button class="hud-btn" id="btn-fr-undo">重打上杆</button>` : ''}

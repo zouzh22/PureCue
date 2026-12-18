@@ -33,30 +33,38 @@ async function main() {
   });
   await sleep(1600);
 
-  const consoleErrors = [];
-  const browser = await chromium.launch({
-    headless: true,
-    args: [
-      '--use-gl=angle',
-      '--use-angle=swiftshader',
-      '--enable-webgl',
-      '--ignore-gpu-blocklist',
-      '--disable-dev-shm-usage',
-    ],
-  });
-
-  try {
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-      deviceScaleFactor: 1,
+    const consoleErrors = [];
+    const webglWarnings = [];
+    const browser = await chromium.launch({
+      headless: true,
+      args: [
+        '--use-gl=angle',
+        '--use-angle=swiftshader',
+        '--enable-webgl',
+        '--ignore-gpu-blocklist',
+        '--disable-dev-shm-usage',
+      ],
     });
-    const page = await context.newPage();
-    const cdp = await context.newCDPSession(page);
 
-    page.on('pageerror', (err) => consoleErrors.push(`PAGEERROR: ${err.message}`));
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(`CONSOLE_ERR: ${msg.text()}`);
-    });
+    try {
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        deviceScaleFactor: 1,
+      });
+      const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+
+      page.on('pageerror', (err) => consoleErrors.push(`PAGEERROR: ${err.message}`));
+      page.on('console', (msg) => {
+        const txt = msg.text();
+        if (msg.type() === 'error') consoleErrors.push(`CONSOLE_ERR: ${txt}`);
+        if (
+          msg.type() === 'warning' &&
+          /too many active WebGL contexts|CONTEXT_LOST|GL_INVALID/i.test(txt)
+        ) {
+          webglWarnings.push(`WEBGL_WARN: ${txt}`);
+        }
+      });
 
     await page.goto('http://127.0.0.1:4177/?qa=1', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean(window.__PURECUE__));
@@ -545,10 +553,470 @@ async function main() {
       );
     }
 
-    console.log(`[SUMMARY] Console/WebGL errors: ${consoleErrors.length}`);
-    if (consoleErrors.length > 0) {
-      console.error(consoleErrors.join('\n'));
-      throw new Error(`Found ${consoleErrors.length} runtime console/WebGL errors!`);
+    // =========================================================================
+    // 7. V6.4 ALL 8 DISCIPLINES, TOURNAMENT CLOTH MARKINGS, PYRAMID 16-BALL HUD & MEASLES BALLS
+    // =========================================================================
+    const allDisciplines = [
+      'heyball',
+      'american8',
+      'american9',
+      'snooker15',
+      'snooker6',
+      'pyramid',
+      'carom3',
+      'carom1',
+    ];
+    for (const d of allDisciplines) {
+      await page.evaluate((disc) => {
+        window.__PURECUE__.switchDiscipline(disc, 'solo_match');
+      }, d);
+      await waitForAssets(page);
+      const discCheck = await page.evaluate(() => {
+        const app = window.__PURECUE__.app;
+        app.camCtrl.snapOrbitNow();
+        app.camCtrl.update(0.016, app.physics.balls, app.rules.activeCueBallId, app.table, true, false);
+        app['syncHudSnapshot']();
+        app['updateLiveHudFrame'](performance.now(), 0);
+        app.sceneMgr.render();
+        return {
+          discipline: app.discipline,
+          ballCount: app.physics.balls.length,
+          hasTableGroup: Boolean(app.sceneMgr.tableGroup && app.sceneMgr.tableGroup.children.length > 0),
+        };
+      });
+      if (discCheck.discipline !== d || discCheck.ballCount < 3 || !discCheck.hasTableGroup) {
+        throw new Error(`Discipline ${d} switch audit failed: ${JSON.stringify(discCheck)}`);
+      }
+      if (d === 'american9') {
+        // Elevated panoramic look settled across 0.9s C^2 glide to showcase the 9-ball diamond rack & cloth outline
+        await page.evaluate(() => {
+          const app = window.__PURECUE__.app;
+          app.camCtrl.togglePanoramicOverview();
+          for (let k = 0; k < 45; k++) {
+            app.camCtrl.update(0.02, app.physics.balls, 0, app.table, true, false);
+          }
+          app.sceneMgr.render();
+        });
+        await snap(page, cdp, 'v6_4_american9_diamond_cloth.png');
+        await page.evaluate(() => {
+          const app = window.__PURECUE__.app;
+          app.camCtrl.resetCameraToStandardStance();
+          app.camCtrl.snapOrbitNow();
+        });
+      }
+      if (d === 'pyramid') {
+        const pyrAudit = await page.evaluate(() => {
+          const app = window.__PURECUE__.app;
+          const slots = document.querySelectorAll('#hud-ticker [data-ball-slot]').length;
+          const frameText = document.querySelector('#hud-ticker .sp-center-frames')?.innerText ?? '';
+          const cbSpec = app.physics.balls.find((b) => b.id === 0)?.spec;
+          return {
+            slots,
+            hasRaceFrames: frameText.includes('('),
+            measlesDots: cbSpec?.hasDots === true,
+          };
+        });
+        console.log('[ASSERT V6.4 PYRAMID 16-BALL HUD & MEASLES]', JSON.stringify(pyrAudit));
+        if (pyrAudit.slots !== 16 || !pyrAudit.hasRaceFrames || !pyrAudit.measlesDots) {
+          throw new Error(`Pyramid V6.4 HUD / Measles audit failed: ${JSON.stringify(pyrAudit)}`);
+        }
+        await snap(page, cdp, 'v6_4_russian_pyramid_16balls_icp_cloth.png');
+      }
+      if (d === 'carom3') {
+        const caromAudit = await page.evaluate(() => {
+          const app = window.__PURECUE__.app;
+          const b0Dots = app.physics.balls.find((b) => b.id === 0)?.spec?.hasDots === true;
+          const b2Dots = app.physics.balls.find((b) => b.id === 2)?.spec?.hasDots === true;
+          return { b0Dots, b2Dots };
+        });
+        console.log('[ASSERT V6.4 CAROM MEASLES BALLS]', JSON.stringify(caromAudit));
+        if (!caromAudit.b0Dots || !caromAudit.b2Dots) {
+          throw new Error(`Carom measles balls audit failed: ${JSON.stringify(caromAudit)}`);
+        }
+        await snap(page, cdp, 'v6_4_carom3_measles_balls.png');
+      }
+    }
+
+    // =========================================================================
+    // 8. V6.4 CUSTOM POCKET TIGHTNESS (-4mm) SOLID-CAD CABINET GRAFT & POCKET DROP CLEARANCE
+    // =========================================================================
+    const customTightnessAudit = await page.evaluate(async () => {
+      const app = window.__PURECUE__.app;
+      window.__PURECUE__.switchDiscipline('heyball', 'solo_match');
+      await window.__PURECUE__.whenAssetsIdle();
+
+      app.conditions.pocketTightnessDeltaM = -0.004;
+      app.table = app.table.constructor
+        ? app.table
+        : app.table;
+      // Trigger live room condition update via HUD callback path
+      const editedRoom = JSON.parse(JSON.stringify(app.activeRoom));
+      editedRoom.conditions.pocketTightnessDeltaM = -0.004;
+      app.enterRoom(editedRoom);
+      await window.__PURECUE__.whenAssetsIdle();
+
+      // Panoramic side-elevated angle (settled after C^2 glide) to visually confirm solid mahogany cabinet & turned legs exist!
+      app.camCtrl.togglePanoramicOverview();
+      for (let k = 0; k < 45; k++) {
+        app.camCtrl.update(0.02, app.physics.balls, 0, app.table, true, false);
+      }
+      app.sceneMgr.render();
+
+      let hasGraftedCabinet = false;
+      let blockerMesh = null;
+      app.sceneMgr.tableGroup.traverse((obj) => {
+        if (obj.name && obj.name.startsWith('SolidCadUnderstructure_')) hasGraftedCabinet = true;
+        if (obj.isMesh && obj.position && Math.abs(obj.position.y - -0.016) < 0.025 && obj.material?.shadowSide !== undefined) {
+          // Check under-slate blocker
+        }
+        if (obj.name === 'UnderSlateShadowBlocker') blockerMesh = obj;
+      });
+
+      // Verify vertical downward ray from y = +0.08 to y = -0.06 at all 6 pocket fallCenters does NOT hit solid slate/wood!
+      let blockedPockets = 0;
+      for (const p of app.table.pockets) {
+        const ray = app.tacticalRaycaster;
+        ray.ray.origin.set(p.fallCenterX, 0.08, p.fallCenterZ);
+        ray.ray.direction.set(0, -1, 0);
+        ray.near = 0;
+        ray.far = 0.14;
+        const hits = ray.intersectObject(app.sceneMgr.tableGroup, true);
+        // Filter out deep pocket net/leather sleeve bottom below y = -0.045
+        const badHit = hits.find((h) => h.point.y > -0.035);
+        if (badHit) blockedPockets++;
+      }
+
+      return {
+        tightnessMm: Math.round(app.conditions.pocketTightnessDeltaM * 1000),
+        hasGraftedCabinet,
+        blockedPockets,
+        hasBlockerMesh: Boolean(blockerMesh),
+      };
+    });
+    console.log('[ASSERT V6.4 CUSTOM TIGHTNESS CABINET GRAFT & POCKET HOLES]', JSON.stringify(customTightnessAudit));
+    if (
+      customTightnessAudit.tightnessMm !== -4 ||
+      !customTightnessAudit.hasGraftedCabinet ||
+      customTightnessAudit.blockedPockets !== 0
+    ) {
+      throw new Error(`Custom tightness cabinet graft audit failed: ${JSON.stringify(customTightnessAudit)}`);
+    }
+    await snap(page, cdp, 'v6_4_custom_tightness_cabinet_graft.png');
+
+    // Restore standard Heyball room
+    await page.evaluate(async () => {
+      const app = window.__PURECUE__.app;
+      const hey = app.rooms.find((r) => r.roomId === 'room_heyball_club');
+      hey.conditions.pocketTightnessDeltaM = 0;
+      app.enterRoom(hey);
+      await window.__PURECUE__.whenAssetsIdle();
+    });
+
+    // =========================================================================
+    // 9. V6.4 ALL 6 ENDGAME DRILLS, RESTART PERSISTENCE & `F` 2D PYRAMID CUE-BALL CLICK SWITCH
+    // =========================================================================
+    const drillIds = [
+      'snooker_lineup',
+      'snooker_crucible_longpot',
+      'heyball_tight_rail_cut',
+      'nineball_3rail_position',
+      'carom_diamond_classic',
+      'pyramid_svoyak_mastery',
+    ];
+    for (const did of drillIds) {
+      await page.evaluate((id) => window.__PURECUE__.loadDrill(id), did);
+      await waitForAssets(page);
+      const dAudit = await page.evaluate((id) => {
+        const app = window.__PURECUE__.app;
+        app.camCtrl.snapOrbitNow();
+        app.camCtrl.update(0.016, app.physics.balls, app.rules.activeCueBallId, app.table, true, false);
+        app['syncHudSnapshot']();
+        app['updateLiveHudFrame'](performance.now(), 0);
+        app.sceneMgr.render();
+
+        let firstHit = null;
+        if (id === 'carom_diamond_classic') {
+          const pred = app.physics.predictAimTrajectory(
+            {
+              cueBallId: 0,
+              aimAzimuthRad: app.camCtrl.aimAzimuthRad,
+              elevationDeg: 0,
+              tipOffsetX: 0.65,
+              tipOffsetY: 0.2,
+              cueSpeedMs: 3.2,
+            },
+            app.activeCue
+          );
+          firstHit = pred.firstTargetBallId;
+        }
+        const tickerText = document.querySelector('#hud-ticker')?.innerText ?? '';
+        return {
+          activeDrillId: app.activeDrill?.id,
+          ballCount: app.physics.balls.length,
+          firstHit,
+          tickerText: tickerText.replace(/\s+/g, ' ').trim(),
+        };
+      }, did);
+      console.log(`[ASSERT DRILL ${did}]`, JSON.stringify(dAudit));
+      if (dAudit.activeDrillId !== did) {
+        throw new Error(`Drill ${did} failed to activate!`);
+      }
+      if (did === 'snooker_lineup') {
+        if (dAudit.ballCount !== 17 || !dAudit.tickerText.includes('剩余 107')) {
+          throw new Error(`Snooker Line-Up 107-pt audit failed: ${JSON.stringify(dAudit)}`);
+        }
+        // Test restartCurrentFrameFresh() preserves active drill (17 balls, NOT 22-ball full rack!)
+        const afterRestart = await page.evaluate(() => {
+          const app = window.__PURECUE__.app;
+          app.restartCurrentFrameFresh();
+          app.camCtrl.snapOrbitNow();
+          app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+          app.sceneMgr.render();
+          return {
+            activeDrillId: app.activeDrill?.id,
+            ballCount: app.physics.balls.length,
+          };
+        });
+        if (afterRestart.activeDrillId !== 'snooker_lineup' || afterRestart.ballCount !== 17) {
+          throw new Error(`Drill restart persistence failed: ${JSON.stringify(afterRestart)}`);
+        }
+        await snap(page, cdp, 'v6_4_drill_snooker_lineup_107.png');
+      }
+      if (did === 'carom_diamond_classic') {
+        if (dAudit.firstHit !== 2) {
+          throw new Error(`Carom Diamond Classic aim calibration failed (expected Red #2, got ${dAudit.firstHit})`);
+        }
+        await snap(page, cdp, 'v6_4_drill_carom_diamond_red2.png');
+      }
+    }
+
+    // Test Free Pyramid `F` 2D overhead click on Ball #7 to switch activeCueBallId -> 7!
+    await page.evaluate(() => {
+      window.__PURECUE__.switchDiscipline('pyramid', 'solo_match');
+      window.__PURECUE__.app.rules.isBreakShot = false;
+    });
+    await waitForAssets(page);
+    await page.keyboard.press('KeyF');
+    await sleep(120);
+    const ball7Screen = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app.camCtrl.update(0.016, app.physics.balls, app.rules.activeCueBallId, app.table, true, false);
+      app.sceneMgr.render();
+      const b7 = app.physics.balls.find((b) => b.id === 7);
+      const v = app.sceneMgr.camera.position.clone().set(b7.pos.x, b7.pos.y, b7.pos.z);
+      v.project(app.sceneMgr.camera);
+      const rect = app.sceneMgr.renderer.domElement.getBoundingClientRect();
+      return {
+        x: rect.left + ((v.x + 1) * 0.5) * rect.width,
+        y: rect.top + ((-v.y + 1) * 0.5) * rect.height,
+      };
+    });
+    await page.mouse.click(ball7Screen.x, ball7Screen.y);
+    await sleep(100);
+    const pyrClickCueId = await page.evaluate(() => window.__PURECUE__.app.rules.activeCueBallId);
+    console.log('[ASSERT V6.4 PYRAMID 2D CLICK CUE BALL SWITCH]', pyrClickCueId);
+    if (pyrClickCueId !== 7) {
+      throw new Error(`Expected activeCueBallId === 7 after 2D click, got ${pyrClickCueId}`);
+    }
+    await page.keyboard.press('KeyF');
+    await sleep(100);
+
+    // =========================================================================
+    // 10. V6.4 COMPLETE 12/12 CUSTOM RULE CONTROLS + LIVE SHOT CLOCK (`#hud-shot-clock`)
+    // =========================================================================
+    await page.keyboard.press('Escape');
+    await sleep(100);
+    await page.click('#ph-settings');
+    await sleep(100);
+    await page.click('[data-tab="rules_venue"]');
+    await sleep(100);
+
+    const rules12Audit = await page.evaluate(() => {
+      const drawer = document.querySelector('.advanced-drawer');
+      if (drawer) drawer.open = true;
+      const requiredSelectors = [
+        '#ri-race',
+        '#ri-clock',
+        '#ri-call',
+        '#ri-8brk',
+        '#ri-bih',
+        '#ri-brk4',
+        '#ri-3f',
+        '#ri-snk-miss',
+        '#ri-snk-free',
+        '#ri-pyr-any',
+        '#ri-pyr-own',
+        '#ri-cc',
+        '#t-tight',
+        '#t-cush',
+        '#t-bfric',
+        '#t-spd',
+      ];
+      const missing = requiredSelectors.filter((sel) => !document.querySelector(sel));
+      return { totalChecked: requiredSelectors.length, missing };
+    });
+    console.log('[ASSERT V6.4 12/12 RULE & TABLE CONTROLS]', JSON.stringify(rules12Audit));
+    if (rules12Audit.missing.length > 0) {
+      throw new Error(`Missing rule/table controls in UI: ${JSON.stringify(rules12Audit)}`);
+    }
+    await snap(page, cdp, 'v6_4_rules_12_controls.png');
+
+    // Select 30s Shot Clock and apply live!
+    await page.selectOption('#ri-clock', '30');
+    await page.click('#rm-enter-now');
+    await sleep(140);
+    const shotClockAudit = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app['updateLiveHudFrame'](performance.now(), 0);
+      const el = document.querySelector('#hud-shot-clock');
+      return {
+        shotClockCfg: app.rules.config.shotClockSeconds,
+        remaining: Number(app.shotClockRemaining.toFixed(1)),
+        pillText: el ? el.textContent.trim() : null,
+      };
+    });
+    console.log('[ASSERT V6.4 LIVE SHOT CLOCK]', JSON.stringify(shotClockAudit));
+    if (shotClockAudit.shotClockCfg !== 30 || !shotClockAudit.pillText || !shotClockAudit.pillText.endsWith('s')) {
+      throw new Error(`Live shot clock audit failed: ${JSON.stringify(shotClockAudit)}`);
+    }
+    await snap(page, cdp, 'v6_4_live_shot_clock.png');
+
+    // =========================================================================
+    // 11. V6.4 REPLAY 2.0x SPEED, NON-BREAKING `#rp-scrub` NODE, AUDIO SYNC & FRAME-OVER MODAL RESTORE
+    // =========================================================================
+    await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const hey = app.rooms.find((r) => r.roomId === 'room_heyball_club');
+      hey.rules.shotClockSeconds = 0;
+      app.enterRoom(hey);
+      app['fireLiveShot'](4.2, 0);
+      for (let i = 0; i < 600 && app.physics.isRunning(); i++) {
+        app.physics.stepRealtime(0.02);
+      }
+      app['handleShotSettled']();
+    });
+    await sleep(100);
+    await page.keyboard.press('KeyP');
+    await sleep(120);
+
+    const replayV64Audit = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const bar = document.querySelector('#hud-replay-bar');
+      const scrubBefore = document.querySelector('#rp-scrub');
+
+      // Click 2.0x speed button
+      const btn2x = document.querySelector('[data-rpspd="2"]');
+      btn2x?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const speedAfter2x = app.replay.playbackSpeed;
+
+      // Toggle pause/play and run updateLiveHudFrame -> scrub input MUST remain exact same DOM element!
+      app.replay.isPaused = true;
+      app['updateLiveHudFrame'](performance.now(), 0);
+      app.replay.isPaused = false;
+      app['updateLiveHudFrame'](performance.now(), 0);
+      const scrubAfter = document.querySelector('#rp-scrub');
+      const scrubIdentityPreserved = scrubBefore !== null && scrubBefore === scrubAfter;
+
+      // Seek to 0 and advance replay 0.45s to verify synchronized due audio events are consumed!
+      app.replay.seekTo(0);
+      let dueAudioEventsCount = 0;
+      for (let i = 0; i < 30; i++) {
+        app.replay.update(0.015, app.sceneMgr.camera, app.table);
+        dueAudioEventsCount += app.replay.consumeDueAudioEvents().length;
+      }
+
+      // Verify zero raw Unicode ▶/⏸ inside replay bar (pure crisp SVG icon)
+      const barHtml = bar?.innerHTML ?? '';
+      const hasSvgPlayIcon = barHtml.includes('<svg') && !/[▶⏸]/.test(bar?.textContent ?? '');
+
+      return {
+        speedAfter2x,
+        scrubIdentityPreserved,
+        dueAudioEventsCount,
+        hasSvgPlayIcon,
+      };
+    });
+    console.log('[ASSERT V6.4 REPLAY 2X, NON-BREAKING SCRUBBER & AUDIO SYNC]', JSON.stringify(replayV64Audit));
+    if (
+      replayV64Audit.speedAfter2x !== 2 ||
+      !replayV64Audit.scrubIdentityPreserved ||
+      replayV64Audit.dueAudioEventsCount < 1 ||
+      !replayV64Audit.hasSvgPlayIcon
+    ) {
+      throw new Error(`Replay V6.4 audit failed: ${JSON.stringify(replayV64Audit)}`);
+    }
+    await snap(page, cdp, 'v6_4_replay_2x_svg_controls.png');
+
+    // Simulate frame-over state before exiting Replay -> exiting Replay MUST restore `frame_over` modal!
+    const frameOverRestoreModal = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app.rules.frameOver = true;
+      app.hud.showFrameOverModal('Alice 清台获胜！', '比分 1 : 0');
+      app.hud['closeModal']();
+      app['closeReplayCleanly']();
+      return app.hud.activeModal;
+    });
+    console.log('[ASSERT V6.4 REPLAY EXIT RESTORES FRAME_OVER MODAL]', frameOverRestoreModal);
+    if (frameOverRestoreModal !== 'frame_over') {
+      throw new Error(`Expected frame_over modal on replay exit, got ${frameOverRestoreModal}`);
+    }
+    await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app.hud['closeModal']();
+      app.restartCurrentFrameFresh();
+    });
+
+    // =========================================================================
+    // 12. V6.4 ZERO-LEAK GPU/WEBGL STRESS TEST (20x CUE ARMORY + 10x ROOM/CLOTH REBUILD)
+    // =========================================================================
+    const gpuLeakAudit = await page.evaluate(async () => {
+      const app = window.__PURECUE__.app;
+      const texBefore = app.sceneMgr.renderer.info.memory.textures;
+
+      // 20x open/unmount Cue Armory 3D WebGL showcase + switch presets
+      for (let i = 0; i < 20; i++) {
+        app.hud.togglePauseMenu('cue_armory');
+        const presets = document.querySelectorAll('[data-cpreset]');
+        if (presets.length > 0) {
+          presets[i % presets.length].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        }
+        app.hud['closeModal']();
+      }
+
+      // 10x rebuild rooms across all 5 cloth colors & 3 hall themes (testing 6-entry LRU clothCache + PMREM cache)
+      const colors = ['snooker_green', 'tv_blue', 'burgundy', 'tournament_gray', 'royal_purple'];
+      const themes = ['classic_club', 'crucible_arena', 'modern_studio'];
+      for (let i = 0; i < 10; i++) {
+        const rm = JSON.parse(JSON.stringify(app.rooms[i % app.rooms.length]));
+        rm.conditions.clothColor = colors[i % colors.length];
+        rm.venueTheme = themes[i % themes.length];
+        app.enterRoom(rm);
+      }
+      await window.__PURECUE__.whenAssetsIdle();
+      app.sceneMgr.render();
+
+      const texAfter = app.sceneMgr.renderer.info.memory.textures;
+      return {
+        texBefore,
+        texAfter,
+        texDelta: texAfter - texBefore,
+      };
+    });
+    console.log('[ASSERT V6.4 ZERO-LEAK GPU/WEBGL STRESS TEST]', JSON.stringify(gpuLeakAudit));
+    if (gpuLeakAudit.texDelta > 12 || webglWarnings.length > 0) {
+      throw new Error(
+        `GPU/WebGL memory or context leak detected: ${JSON.stringify({ gpuLeakAudit, webglWarnings })}`
+      );
+    }
+
+    console.log(
+      `[SUMMARY] Console/WebGL errors: ${consoleErrors.length}, WebGL warnings: ${webglWarnings.length}`
+    );
+    if (consoleErrors.length > 0 || webglWarnings.length > 0) {
+      console.error([...consoleErrors, ...webglWarnings].join('\n'));
+      throw new Error(
+        `Found ${consoleErrors.length} runtime console/WebGL errors and ${webglWarnings.length} WebGL warnings!`
+      );
     }
   } finally {
     await browser.close();

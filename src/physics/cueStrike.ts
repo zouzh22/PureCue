@@ -59,17 +59,20 @@ export function applyCueStrike(
   const b = uy * maxPhysicalRatio * R; // cue-up offset (+top/follow, -bottom/draw)
   const offsetRatio = Math.hypot(a, b) / R;
 
-  // Effective safe miscue limit depends on tip hardness and chalk level
+  // Effective safe miscue limit depends on tip hardness, chalk level, and tip-to-ball curvature ratio
+  const tipRadiusM = Math.max(0.0042, Math.min(0.0075, (cue.tipDiameterMm || 12.5) * 0.0005));
+  const tipCurvatureBonus = 0.96 + 0.08 * ((tipRadiusM - 0.00475) / 0.00225);
   const chalkFactor = 0.56 + 0.44 * Math.max(0, Math.min(1, cue.chalkLevel));
-  const safeLimit = tipProfile.maxSafeOffsetRatio * chalkFactor;
+  const safeLimit = tipProfile.maxSafeOffsetRatio * chalkFactor * tipCurvatureBonus;
   const isMiscue = offsetRatio > safeLimit + 1e-4;
 
   const c = Math.sqrt(Math.max(0.05 * R * R, R * R - a * a - b * b));
 
-  // Vector from ball center to contact point on sphere surface
+  // Vector from ball center to contact point on sphere surface (clamped above slate clearance)
+  const rawImpactY = a * right.y + b * uCue.y - c * dCue.y;
   const rImpact = v3(
     a * right.x + b * uCue.x - c * dCue.x,
-    a * right.y + b * uCue.y - c * dCue.y,
+    Math.max(-R + tipRadiusM * 0.75, rawImpactY),
     a * right.z + b * uCue.z - c * dCue.z
   );
   const contactPointWorld = v3Add(ball.pos, rImpact);
@@ -149,8 +152,8 @@ export function applyCueStrike(
   ball.vel.z = vz;
 
   // Angular impulse: L = r_impact x J_axial -> omega = (r_impact x J_axial) / I
-  // Use dCue scaled by Jmag * spinGripFactor so tip grip efficiency matches hardness/chalk
-  const spinGrip = Math.min(1.06, 0.88 + 0.2 * tipProfile.friction * chalkFactor);
+  // Strictly bounded <= 1.0 (kinematic no-slip angular impulse ceiling) so energy is never super-elastic!
+  const spinGrip = Math.min(1.0, 0.84 + 0.2 * tipProfile.friction * chalkFactor);
   const Jspin = v3Scale(dCue, Jmag * spinGrip);
   const angularMomentum = v3Cross(rImpact, Jspin);
   ball.angVel.x = angularMomentum.x / I;

@@ -20,6 +20,7 @@ import {
  */
 export class ProceduralTextureFactory {
   private static ballCache = new Map<string, THREE.CanvasTexture>();
+  private static clothCache = new Map<string, THREE.CanvasTexture>();
   private static ballRoughCache: THREE.CanvasTexture | null = null;
   private static cueSpliceCache = new Map<string, THREE.CanvasTexture>();
   private static woodCache = new Map<string, THREE.CanvasTexture>();
@@ -29,7 +30,7 @@ export class ProceduralTextureFactory {
   private static contactShadowTex: THREE.CanvasTexture | null = null;
 
   public static getBallTexture(spec: BallVisualSpec, discipline: DisciplineId): THREE.CanvasTexture {
-    const key = `v3_${discipline}_${spec.id}_${spec.primaryColor}_${spec.isStripe ? 1 : 0}_${spec.hasDots ? 1 : 0}`;
+    const key = `v4_${discipline}_${spec.id}_${spec.primaryColor}_${spec.secondaryColor ?? ''}_${spec.label ?? ''}_${spec.isStripe ? 1 : 0}_${spec.hasDots ? 1 : 0}`;
     const cached = this.ballCache.get(key);
     if (cached) return cached;
 
@@ -422,6 +423,15 @@ export class ProceduralTextureFactory {
     colorPreset: ClothColorPreset,
     discipline: DisciplineId
   ): THREE.CanvasTexture {
+    const mouthSig = table.pockets[0] ? table.pockets[0].mouthWidth.toFixed(4) : '0';
+    const cacheKey = `cloth_v4_${table.id}_${colorPreset}_${discipline}_${mouthSig}`;
+    const cached = this.clothCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU order
+      this.clothCache.delete(cacheKey);
+      this.clothCache.set(cacheKey, cached);
+      return cached;
+    }
     const W = 4096;
     const H = 2048;
     const canvas = document.createElement('canvas');
@@ -504,8 +514,8 @@ export class ProceduralTextureFactory {
     if (discipline === 'snooker15' || discipline === 'snooker6') {
       const bx = toPxX(table.headStringX);
       ctx.beginPath();
-      ctx.moveTo(bx, 0);
-      ctx.lineTo(bx, H);
+      ctx.moveTo(bx, 2);
+      ctx.lineTo(bx, H - 2);
       ctx.stroke();
 
       const rx = table.dZoneRadius * scalePxPerMX;
@@ -536,13 +546,38 @@ export class ProceduralTextureFactory {
       for (const sp of spots) {
         this.drawSpotCross(ctx, toPxX(sp.x), toPxY(sp.z), 6.5);
       }
+    } else if (discipline === 'pyramid') {
+      // Official ICP Russian Pyramid cloth markings: baulk line, head cross, center cross, foot cross & 15-ball triangle
+      const hx = toPxX(table.headStringX);
+      ctx.strokeStyle = 'rgba(242, 244, 236, 0.42)';
+      ctx.beginPath();
+      ctx.moveTo(hx, 2);
+      ctx.lineTo(hx, H - 2);
+      ctx.stroke();
+
+      for (const sp of [
+        { x: table.headStringX, z: 0 },
+        { x: 0, z: 0 },
+        { x: table.footSpotX, z: 0 },
+      ]) {
+        this.drawSpotCross(ctx, toPxX(sp.x), toPxY(sp.z), 7.5);
+      }
+
+      this.drawTriangleRackOutline(ctx, table, toPxX, toPxY, 5);
     } else {
       const hx = toPxX(table.headStringX);
       ctx.strokeStyle = 'rgba(242, 244, 236, 0.38)';
       ctx.beginPath();
-      ctx.moveTo(hx, 0);
-      ctx.lineTo(hx, H);
+      ctx.moveTo(hx, 2);
+      ctx.lineTo(hx, H - 2);
       ctx.stroke();
+
+      // Tournament penciled rack outline (9-ball diamond vs 15-ball triangle)
+      if (discipline === 'american9') {
+        this.drawNineBallDiamondOutline(ctx, table, toPxX, toPxY);
+      } else {
+        this.drawTriangleRackOutline(ctx, table, toPxX, toPxY, 5);
+      }
 
       const fx = toPxX(table.footSpotX);
       const fy = toPxY(0);
@@ -565,6 +600,17 @@ export class ProceduralTextureFactory {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 16;
     tex.needsUpdate = true;
+
+    // 6-entry LRU cache to prevent 44.7 MB VRAM leaks across room/table rebuilds!
+    if (this.clothCache.size >= 6) {
+      const oldestKey = this.clothCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evicted = this.clothCache.get(oldestKey);
+        this.clothCache.delete(oldestKey);
+        evicted?.dispose();
+      }
+    }
+    this.clothCache.set(cacheKey, tex);
     return tex;
   }
 
@@ -869,6 +915,63 @@ export class ProceduralTextureFactory {
     ctx.moveTo(x, y - r);
     ctx.lineTo(x, y + r);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  private static drawTriangleRackOutline(
+    ctx: CanvasRenderingContext2D,
+    table: TableBlueprint,
+    toPxX: (x: number) => number,
+    toPxY: (z: number) => number,
+    rows: number
+  ): void {
+    const D = table.ballDiameter;
+    const R = D * 0.5;
+    const rowStep = D * (Math.sqrt(3) / 2);
+    // Outer tangent triangle enclosing `rows` tightly racked spheres
+    const apexX = table.footSpotX - D;
+    const backX = table.footSpotX + (rows - 1) * rowStep + R;
+    const backHalfZ = ((rows - 1) * 0.5) * D + R * Math.sqrt(3);
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(242, 244, 236, 0.24)';
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(toPxX(apexX), toPxY(0));
+    ctx.lineTo(toPxX(backX), toPxY(-backHalfZ));
+    ctx.lineTo(toPxX(backX), toPxY(backHalfZ));
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private static drawNineBallDiamondOutline(
+    ctx: CanvasRenderingContext2D,
+    table: TableBlueprint,
+    toPxX: (x: number) => number,
+    toPxY: (z: number) => number
+  ): void {
+    const D = table.ballDiameter;
+    const R = D * 0.5;
+    const rowStep = D * (Math.sqrt(3) / 2);
+    const frontX = table.footSpotX - D;
+    const midX = table.footSpotX + 2 * rowStep;
+    const backX = table.footSpotX + 4 * rowStep + D;
+    const wingZ = D + R * (2 / Math.sqrt(3));
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(242, 244, 236, 0.24)';
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(toPxX(frontX), toPxY(0));
+    ctx.lineTo(toPxX(midX), toPxY(-wingZ));
+    ctx.lineTo(toPxX(backX), toPxY(0));
+    ctx.lineTo(toPxX(midX), toPxY(wingZ));
+    ctx.closePath();
+    ctx.stroke();
+    this.drawSpotCross(ctx, toPxX(midX), toPxY(0), 5.5);
     ctx.restore();
   }
 }

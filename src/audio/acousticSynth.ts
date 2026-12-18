@@ -1,4 +1,4 @@
-import { BallState, HallThemeId, PhysicsEvent, TipHardness, Vec3 } from '../core/types';
+import { BallState, HallThemeId, PhysicsEvent, ReplayFrameBall, TipHardness, Vec3 } from '../core/types';
 
 /**
  * PureCue V6.3 Pure Real Multi-Velocity 48kHz Acoustic Sampler (Zero Synthesis, Zero Comb-Filtering):
@@ -183,6 +183,37 @@ export class BilliardAcousticSynth {
       return;
     }
 
+    const targetGain = Math.min(0.0055, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.4) * 0.0045);
+    const targetCutoff = Math.min(320, 160 + maxSpeed * 28);
+    this.rollGain.gain.setTargetAtTime(targetGain, now, 0.025);
+    this.rollFilter.frequency.setTargetAtTime(targetCutoff, now, 0.03);
+  }
+
+  public updateReplayRollingClothAudio(
+    frameBalls: ReplayFrameBall[] | null,
+    paused: boolean
+  ): void {
+    if (!this.ctx || !this.rollGain || !this.rollFilter || !this.rollSource) return;
+    const now = this.ctx.currentTime;
+    if (!this.enabled || paused || !frameBalls) {
+      this.rollGain.gain.setTargetAtTime(0, now, 0.03);
+      return;
+    }
+
+    let sumSpeed = 0;
+    let maxSpeed = 0;
+    for (let i = 0; i < frameBalls.length; i++) {
+      const b = frameBalls[i];
+      if (b.phase !== 'rolling' && b.phase !== 'sliding') continue;
+      if (b.speed > 0.03) {
+        sumSpeed += b.speed;
+        if (b.speed > maxSpeed) maxSpeed = b.speed;
+      }
+    }
+    if (maxSpeed < 0.45) {
+      this.rollGain.gain.setTargetAtTime(0.0, now, 0.03);
+      return;
+    }
     const targetGain = Math.min(0.0055, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.4) * 0.0045);
     const targetCutoff = Math.min(320, 160 + maxSpeed * 28);
     this.rollGain.gain.setTargetAtTime(targetGain, now, 0.025);
@@ -514,6 +545,16 @@ export class BilliardAcousticSynth {
     src.connect(g);
     g.connect(panner);
     panner.connect(this.dryBus);
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+        g.disconnect();
+        panner.disconnect();
+      } catch {
+        // Ignore already disconnected nodes
+      }
+    };
 
     src.start(t0);
   }

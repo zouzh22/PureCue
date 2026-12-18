@@ -583,4 +583,316 @@ describe('PureCue Multi-Discipline Rule Engines & Tactical AI', () => {
     expect(pPost.find((b) => b.id === 3)!.phase).toBe('stationary');
     expect(pyrRules.scores[1]).toBe(1);
   });
+
+  it('13. Tactical AI calls exact winning pocket on 8-ball (zero wrong-pocket self-forfeit) and picks non-zero striker in Free Pyramid', () => {
+    // (A) 8-Ball near bottom-left pocket (pocket_BL, index !== 0) with callPocketMode: 'eight_only'
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const cue = getDefaultCueForDiscipline('heyball');
+    const rules = new CueSportRuleEngine(
+      'heyball',
+      'vs_ai',
+      { ...getDefaultRulesForDiscipline('heyball'), callPocket: 'eight_only' },
+      table
+    );
+    const allBalls = rules.startNewFrame(1);
+    rules.isBreakShot = false;
+    rules.ballInHand = false;
+    rules.poolOpenTable = false;
+    rules.playerGroups = ['solids', 'stripes'];
+    rules.calledPocketIndex = null;
+
+    const bl = table.pockets.find((p) => p.id === 'pocket_BL')!;
+    const balls = allBalls.filter((b) => b.id === 0 || b.id === 8);
+    balls[0].pos = { x: -0.35, y: balls[0].radius, z: 0.14 };
+    balls[1].pos = { x: bl.aimTargetX + 0.18, y: balls[1].radius, z: bl.aimTargetZ - 0.14 };
+
+    const plan = TacticalBilliardAI.planShot(balls, rules, table, cond, cue, 'master');
+    expect(plan.calledPocketIndex).toBe(bl.index);
+    rules.selectCalledPocket(plan.calledPocketIndex!);
+
+    const engine = new BilliardPhysicsEngine(table, cond);
+    engine.setBalls(cloneBalls(balls));
+    const res = engine.simulateFullShotSync(plan.strike, cue);
+    const out = rules.evaluateCompletedShot(balls, res.postBalls, res.events);
+
+    expect(out.isFoul).toBe(false);
+    expect(out.frameOver).toBe(true);
+    expect(out.frameWinnerIndex).toBe(1);
+
+    // (B) Russian Free Pyramid: #0 is tucked at head rail while #7 sits straight behind #9 into pocket_BR
+    const pTable = buildTableBlueprint('pyramid');
+    const pCond = getDefaultTableConditions('pyramid');
+    const pCue = getDefaultCueForDiscipline('pyramid');
+    const pRules = new CueSportRuleEngine(
+      'pyramid',
+      'vs_ai',
+      getDefaultRulesForDiscipline('pyramid'),
+      pTable
+    );
+    const pAll = pRules.startNewFrame(1);
+    pRules.isBreakShot = false;
+    const br = pTable.pockets.find((p) => p.id === 'pocket_BR')!;
+    const pBalls = pAll.filter((b) => b.id === 0 || b.id === 7 || b.id === 9);
+    pBalls.find((b) => b.id === 0)!.pos = { x: -1.55, y: pBalls[0].radius, z: -0.78 };
+    pBalls.find((b) => b.id === 9)!.pos = { x: br.aimTargetX - 0.18, y: pBalls[0].radius, z: br.aimTargetZ - 0.18 };
+    pBalls.find((b) => b.id === 7)!.pos = { x: br.aimTargetX - 0.48, y: pBalls[0].radius, z: br.aimTargetZ - 0.48 };
+
+    const pPlan = TacticalBilliardAI.planShot(pBalls, pRules, pTable, pCond, pCue, 'semipro');
+    expect(pPlan.selectedCueBallId).toBe(7);
+  });
+
+  it('14. Russian Free Pyramid separates 8-balls-per-frame target from raceTo multi-frame match target', () => {
+    const table = buildTableBlueprint('pyramid');
+    const rules = new CueSportRuleEngine(
+      'pyramid',
+      'solo_match',
+      { ...getDefaultRulesForDiscipline('pyramid'), raceTo: 3 },
+      table
+    );
+
+    // Frame 1: Player 0 reaches 8 balls -> wins Frame 1 (framesWon = [1, 0]), match NOT over yet!
+    const pre1 = rules.startNewFrame(0);
+    rules.isBreakShot = false;
+    rules.scores = [7, 3];
+    const post1 = cloneBalls(pre1);
+    post1.find((b) => b.id === 4)!.phase = 'potted';
+    const out1 = rules.evaluateCompletedShot(pre1, post1, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 4, impulseSpeed: 2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.4, type: 'ball_potted', ballA: 4, pocketIndex: 2, impulseSpeed: 1.2, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(rules.scores[0]).toBe(8);
+    expect(out1.frameOver).toBe(true);
+    expect(out1.frameWinnerIndex).toBe(0);
+    expect(rules.framesWon).toEqual([1, 0]);
+    expect(out1.matchOver).toBe(false);
+
+    // Frame 2 & Frame 3: advancing framesWon to 3 wins the match!
+    rules.framesWon = [2, 1];
+    const pre3 = rules.startNewFrame(0);
+    rules.isBreakShot = false;
+    rules.scores = [7, 6];
+    const post3 = cloneBalls(pre3);
+    post3.find((b) => b.id === 5)!.phase = 'potted';
+    const out3 = rules.evaluateCompletedShot(pre3, post3, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 5, impulseSpeed: 2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.4, type: 'ball_potted', ballA: 5, pocketIndex: 5, impulseSpeed: 1.1, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(out3.frameOver).toBe(true);
+    expect(rules.framesWon).toEqual([3, 1]);
+    expect(out3.matchOver).toBe(true);
+    expect(out3.frameWinnerIndex).toBe(0);
+    expect(rules.winnerIndex).toBe(0);
+  });
+
+  it('15. All 6 Endgame Drills enforce authentic rules, calibrated aim, 107pt Snooker Line-Up, early-8 respot, and Carom/Pyramid goal completion', async () => {
+    const { PRO_DRILLS } = await import('../drills');
+    expect(PRO_DRILLS).toHaveLength(6);
+
+    // (A) Snooker Line-Up Drill has 10 Reds (107 max remaining points -> authentic 100+ Century capacity)
+    const lineup = PRO_DRILLS.find((d) => d.id === 'snooker_lineup')!;
+    const snkTable = buildTableBlueprint('snooker15');
+    const snkRules = new CueSportRuleEngine(
+      'snooker15',
+      'drill',
+      getDefaultRulesForDiscipline('snooker15'),
+      snkTable
+    );
+    const lineupBalls = lineup.buildBalls();
+    snkRules.drillGoal = lineup.goal;
+    snkRules.isBreakShot = false;
+    snkRules.ballInHand = false;
+    expect(snkRules.computeSnookerScoreMetrics(lineupBalls).remaining).toBe(107);
+
+    // (B) Carom Diamond Classic recommendedAimRad aims directly at Red #2 first, and 3 three-cushion caroms complete the drill!
+    const caromDrill = PRO_DRILLS.find((d) => d.id === 'carom_diamond_classic')!;
+    const cTable = buildTableBlueprint('carom3');
+    const cEngine = new BilliardPhysicsEngine(cTable, getDefaultTableConditions('carom3'));
+    const cBalls = caromDrill.buildBalls();
+    cEngine.setBalls(cBalls);
+    const cPred = cEngine.predictAimTrajectory(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: caromDrill.recommendedAimRad,
+        elevationDeg: 0,
+        tipOffsetX: 0.65,
+        tipOffsetY: 0.2,
+        cueSpeedMs: 3.2,
+      },
+      getDefaultCueForDiscipline('carom3')
+    );
+    expect(cPred.firstTargetBallId).toBe(2);
+
+    const cRules = new CueSportRuleEngine(
+      'carom3',
+      'drill',
+      getDefaultRulesForDiscipline('carom3'),
+      cTable
+    );
+    cRules.drillGoal = caromDrill.goal;
+    cRules.isBreakShot = false;
+    cRules.ballInHand = false;
+    const valid3C: PhysicsEvent[] = [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 2, impulseSpeed: 2.2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.3, type: 'ball_cushion', ballA: 0, cushionBankIndex: 0, impulseSpeed: 1.8, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.5, type: 'ball_cushion', ballA: 0, cushionBankIndex: 1, impulseSpeed: 1.5, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.7, type: 'ball_cushion', ballA: 0, cushionBankIndex: 2, impulseSpeed: 1.2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.9, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 0.9, pos: { x: 0, y: 0, z: 0 } },
+    ];
+    expect(cRules.evaluateCompletedShot(cBalls, cBalls, valid3C).frameOver).toBe(false);
+    expect(cRules.evaluateCompletedShot(cBalls, cBalls, valid3C).frameOver).toBe(false);
+    const cDone = cRules.evaluateCompletedShot(cBalls, cBalls, valid3C);
+    expect(cRules.scores[0]).toBe(3);
+    expect(cDone.frameOver).toBe(true);
+    expect(cDone.frameWinnerIndex).toBe(0);
+
+    // (C) Heyball Tight Rail Cut drill: potting #8 while #1..#3 remain is a foul & respots #8 onto the table
+    const hbDrill = PRO_DRILLS.find((d) => d.id === 'heyball_tight_rail_cut')!;
+    const hbTable = buildTableBlueprint('heyball');
+    const hbRules = new CueSportRuleEngine(
+      'heyball',
+      'drill',
+      getDefaultRulesForDiscipline('heyball'),
+      hbTable
+    );
+    const hbPre = hbDrill.buildBalls();
+    hbRules.drillGoal = hbDrill.goal;
+    hbRules.isBreakShot = false;
+    hbRules.ballInHand = false;
+    const hbPostEarly8 = cloneBalls(hbPre);
+    hbPostEarly8.find((b) => b.id === 8)!.phase = 'potted';
+    const early8Out = hbRules.evaluateCompletedShot(hbPre, hbPostEarly8, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 8, impulseSpeed: 2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.4, type: 'ball_potted', ballA: 8, pocketIndex: 2, impulseSpeed: 1.2, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(early8Out.isFoul).toBe(true);
+    expect(early8Out.frameOver).toBe(false);
+    expect(hbPostEarly8.find((b) => b.id === 8)!.phase).toBe('stationary');
+
+    // (D) Pyramid Svoyak drill: allows selecting any ball and scores +1 on Svoyak (striker ball #0 potted off #1)
+    const pyrDrill = PRO_DRILLS.find((d) => d.id === 'pyramid_svoyak_mastery')!;
+    const pTable = buildTableBlueprint('pyramid');
+    const pRules = new CueSportRuleEngine(
+      'pyramid',
+      'drill',
+      getDefaultRulesForDiscipline('pyramid'),
+      pTable
+    );
+    const pPre = pyrDrill.buildBalls();
+    pRules.drillGoal = pyrDrill.goal;
+    pRules.isBreakShot = false;
+    pRules.ballInHand = false;
+    expect(pRules.getSelectableCueBallIds(pPre).length).toBe(5);
+    const pPost = cloneBalls(pPre);
+    pPost.find((b) => b.id === 0)!.phase = 'potted';
+    const svOut = pRules.evaluateCompletedShot(pPre, pPost, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2.1, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.4, type: 'ball_potted', ballA: 0, pocketIndex: 2, impulseSpeed: 1.1, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(svOut.isFoul).toBe(false);
+    expect(svOut.pointsAwarded).toBe(1);
+  });
+
+  it('16. WPBSA Snooker Free Ball 4-pt foul valuation on Black, Rule 14 Foul-and-Miss gating on [6], and D-zone break restore', () => {
+    const table = buildTableBlueprint('snooker15');
+    const rules = new CueSportRuleEngine(
+      'snooker15',
+      'solo_match',
+      getDefaultRulesForDiscipline('snooker15'),
+      table
+    );
+
+    // (A) Opening break from D-zone ('d_zone'): missing all Reds is Foul-and-Miss -> offers [6] 'replay_opponent',
+    // and choosing 'replay_opponent' preserves ballInHand === 'd_zone'!
+    const breakBalls = rules.startNewFrame(0);
+    expect(rules.ballInHand).toBe('d_zone');
+    const breakMiss = rules.evaluateCompletedShot(breakBalls, cloneBalls(breakBalls), []);
+    expect(breakMiss.isFoul).toBe(true);
+    expect(breakMiss.isFoulAndMiss).toBe(true);
+    expect(breakMiss.foulDecisions?.some((d) => d.id === 'replay_opponent')).toBe(true);
+
+    const restored = rules.applySnookerFoulDecision('replay_opponent', cloneBalls(breakBalls));
+    expect(restored).not.toBeNull();
+    expect(rules.currentPlayer).toBe(0);
+    expect(rules.ballInHand).toBe('d_zone');
+
+    // (B) Legal first hit on Red #1 followed by cue-ball scratch -> Foul (NOT Foul-and-Miss) -> [6] 'replay_opponent' OMITTED!
+    const scratchPost = cloneBalls(breakBalls);
+    scratchPost.find((b) => b.id === 0)!.phase = 'potted';
+    const scratchOut = rules.evaluateCompletedShot(breakBalls, scratchPost, [
+      { time: 0.12, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2.2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.55, type: 'ball_potted', ballA: 0, pocketIndex: 2, impulseSpeed: 1.0, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(scratchOut.isFoul).toBe(true);
+    expect(scratchOut.isFoulAndMiss).toBe(false);
+    expect(scratchOut.foulDecisions?.some((d) => d.id === 'replay_opponent')).toBe(false);
+    expect(scratchOut.foulDecisions?.some((d) => d.id === 'replay_here')).toBe(true);
+
+    // (C) WPBSA Section 3 Rule 12: Free Ball nominated as Black (#27) while on Red values Free Ball at 1 pt (4-pt minimum foul, NOT 7 pts!)
+    rules.isFreeBallActive = true;
+    rules.snookerOnRed = true;
+    rules.nominateSnookerColor(27);
+    const fbPost = cloneBalls(scratchPost);
+    fbPost.find((b) => b.id === 0)!.phase = 'potted';
+    const fbScratch = rules.evaluateCompletedShot(scratchPost, fbPost, [
+      { time: 0.12, type: 'ball_ball', ballA: 0, ballB: 27, impulseSpeed: 1.9, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.45, type: 'ball_potted', ballA: 0, pocketIndex: 5, impulseSpeed: 1.1, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(fbScratch.isFoul).toBe(true);
+    expect(fbScratch.foulPointsToOpponent).toBe(4);
+  });
+
+  it('17. UMB Carom consecutive same-bank dedup & breaker=1 cue-ball swap, WPA all_shots open-table uncalled pot, and Shot Clock timeout foul', () => {
+    // (A) UMB Article 12: breaker = 1 places Yellow (#1) on head break offset (+Z) and White (#0) on head spot (z = 0)
+    const cTable = buildTableBlueprint('carom3');
+    const cRackP2 = buildOpeningRack('carom3', cTable, 42, 1);
+    expect(cRackP2.find((b) => b.id === 1)!.pos.z).toBeGreaterThan(0.15);
+    expect(cRackP2.find((b) => b.id === 0)!.pos.z).toBeCloseTo(0, 6);
+
+    // UMB Article 15: two consecutive rebounds on the same cushion bank (bank 0 -> bank 0) count as 1 cushion, NOT 2!
+    const cRules = new CueSportRuleEngine(
+      'carom3',
+      'solo_match',
+      getDefaultRulesForDiscipline('carom3'),
+      cTable
+    );
+    const cBalls = cRules.startNewFrame(0);
+    const doubleSameBankOut = cRules.evaluateCompletedShot(cBalls, cBalls, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 2, impulseSpeed: 2.2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.3, type: 'ball_cushion', ballA: 0, cushionBankIndex: 0, impulseSpeed: 1.6, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.45, type: 'ball_cushion', ballA: 0, cushionBankIndex: 0, impulseSpeed: 0.9, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.7, type: 'ball_cushion', ballA: 0, cushionBankIndex: 2, impulseSpeed: 1.1, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.95, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 0.8, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(doubleSameBankOut.pointsAwarded).toBe(0);
+    expect(doubleSameBankOut.turnContinues).toBe(false);
+
+    // (B) WPA 8-Ball (`american8` with `callPocketMode: 'all_shots'`): fluking Solid #1 into wrong pocket keeps table OPEN!
+    const aTable = buildTableBlueprint('american8');
+    const aRules = new CueSportRuleEngine(
+      'american8',
+      'solo_match',
+      { ...getDefaultRulesForDiscipline('american8'), callPocket: 'all_shots' },
+      aTable
+    );
+    const aPre = aRules.startNewFrame(0);
+    aRules.isBreakShot = false;
+    aRules.selectCalledPocket(2);
+    const aPost = cloneBalls(aPre);
+    aPost.find((b) => b.id === 1)!.phase = 'potted';
+    const flukeOut = aRules.evaluateCompletedShot(aPre, aPost, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.4, type: 'ball_potted', ballA: 1, pocketIndex: 5, impulseSpeed: 1.1, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(flukeOut.isFoul).toBe(false);
+    expect(flukeOut.turnContinues).toBe(false);
+    expect(aRules.poolOpenTable).toBe(true);
+    expect(aRules.playerGroups).toEqual([null, null]);
+
+    // (C) Shot Clock timeout foul (`evaluateTimeoutFoul`) awards ball-in-hand & switches turn
+    const timeoutOut = aRules.evaluateTimeoutFoul(aPost);
+    expect(timeoutOut.isFoul).toBe(true);
+    expect(aRules.currentPlayer).toBe(0);
+    expect(aRules.ballInHand).toBe('anywhere');
+  });
 });

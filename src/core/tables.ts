@@ -253,18 +253,28 @@ export function buildTableBlueprint(
 
   // Unified C1-continuous jaw sweep & throat parameters shared 1:1 with OpenCASCADE Solid CAD:
   const isFullRounded = raw.jawStyle === 'rounded_snooker';
+  const isMouthCalibrated = isFullRounded || raw.jawStyle === 'tight_pyramid';
   const alphaCorner =
-    ((isFullRounded ? 54 : raw.jawStyle === 'angled_pool' ? 39 : 41) * Math.PI) / 180;
-  const cornerThroatLen = isFullRounded ? 0.036 : 0.042;
+    ((isFullRounded ? 54 : raw.jawStyle === 'angled_pool' ? 39 : 49) * Math.PI) / 180;
+  const cornerThroatLen = isFullRounded
+    ? 0.036
+    : raw.jawStyle === 'tight_pyramid'
+      ? 0.034
+      : 0.042;
   const alphaMid =
-    ((isFullRounded ? 90 : raw.jawStyle === 'angled_pool' ? 76 : 80) * Math.PI) / 180;
-  const midThroatLen = isFullRounded ? 0.032 : 0.034;
+    ((isMouthCalibrated ? 90 : 76) * Math.PI) / 180;
+  const midThroatLen = isFullRounded
+    ? 0.032
+    : raw.jawStyle === 'tight_pyramid'
+      ? 0.03
+      : 0.034;
 
   let cornerCut: number;
   let middleCut: number;
 
-  if (isFullRounded) {
-    // Minimum opening occurs on the smooth rounded jaw knuckle at theta = 45 deg:
+  if (isMouthCalibrated) {
+    // Minimum opening occurs at the pocket mouth knuckle (theta = 45 deg for corner, 90 deg for side)
+    // and gently diverges into the fall hole without back-throat choking!
     cornerCut = (cornerMouth + 2 * rCorner) / Math.SQRT2 - rCorner;
     middleCut = middleMouth / 2 + rMid;
   } else {
@@ -336,6 +346,10 @@ export function buildTableBlueprint(
     const fallCenterX = cornerX + c.sx * diagUnit * fallDiagDist;
     const fallCenterZ = cornerZ + c.sz * diagUnit * fallDiagDist;
 
+    const sMouth = Math.max(
+      raw.ballDiameter * 0.24,
+      (cornerCut - rCorner) * diagUnit * 0.86
+    );
     pockets.push({
       id: `pocket_${c.id}`,
       index: c.idx,
@@ -347,8 +361,8 @@ export function buildTableBlueprint(
       fallRadius,
       basketRadius: fallRadius + 0.002,
       mouthWidth: cornerMouth,
-      aimTargetX: cornerX - c.sx * raw.ballDiameter * 0.18,
-      aimTargetZ: cornerZ - c.sz * raw.ballDiameter * 0.18,
+      aimTargetX: cornerX - c.sx * diagUnit * sMouth,
+      aimTargetZ: cornerZ - c.sz * diagUnit * sMouth,
     });
 
     // Unified C1-continuous rounded jaw knuckle arc + C1-tangent throat guide wall (all pocketed tables!)
@@ -669,13 +683,14 @@ export function createBallSpecsForDiscipline(discipline: DisciplineId): BallVisu
     }
 
     case 'pyramid': {
-      // Burgundy striker ball (0) + 15 ivory numbered balls (1..15)
+      // Burgundy striker ball (0) with subtle ivory spin dots + 15 ivory numbered balls (1..15)
       const specs: BallVisualSpec[] = [
         {
           id: 0,
           label: '',
           primaryColor: '#8d1d2c',
-          hasDots: false,
+          secondaryColor: '#f3ebd9',
+          hasDots: true,
           pointValue: 1,
           group: 'cue',
         },
@@ -694,13 +709,13 @@ export function createBallSpecsForDiscipline(discipline: DisciplineId): BallVisu
 
     case 'carom3':
     case 'carom1': {
-      // 0 = White Cue Ball (Player 1), 1 = Dotted Yellow Cue/Object Ball (Player 2), 2 = Red Object Ball
+      // UMB Super Aramith Pro-Cup Prestige: 0 = White w/ Red Measles (P1), 1 = Yellow w/ Red Measles (P2), 2 = Red w/ Ivory Measles
       return [
         {
           id: 0,
           label: '',
           primaryColor: '#f8f6ee',
-          secondaryColor: '#1f2937',
+          secondaryColor: '#c82424',
           hasDots: true,
           pointValue: 1,
           group: 'carom',
@@ -718,7 +733,8 @@ export function createBallSpecsForDiscipline(discipline: DisciplineId): BallVisu
           id: 2,
           label: '',
           primaryColor: '#c91b22',
-          hasDots: false,
+          secondaryColor: '#f5efe0',
+          hasDots: true,
           pointValue: 1,
           group: 'carom',
         },

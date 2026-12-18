@@ -5,20 +5,25 @@ import { buildDetailedCueStickMesh } from './cueRenderer';
 export type ShowcaseFocusZone = 'full' | 'tip_ferrule' | 'forearm_inlay' | 'butt_wrap';
 
 /**
- * Interactive 3D Studio Cue Armory Showcase Renderer:
- * Renders the selected 3D custom cue floating over a sculpted dark-velvet & brushed-brass
- * museum display stand. Supports mouse drag 360° orbit + roll inspection, scroll zoom,
- * and 4 smooth macro camera focus presets (Full Cue / Tip & Ferrule / Forearm Inlays / Butt & Wrap).
- * Automatically pauses its RAF loop (`0%` GPU usage) whenever the Armory panel is closed.
+ * Interactive 3D Studio Cue Armory Showcase Renderer (Zero-Context-Leak Pooled Architecture):
+ * Owns ONE persistent `<canvas>`, ONE persistent `THREE.WebGLRenderer`, and ONE baked PMREM
+ * studio reflection target across the entire application lifetime. Opening/closing the Armory
+ * or switching cue slots/presets re-parents the persistent canvas without ever allocating a
+ * second WebGL2 context or leaking PMREM `WebGLRenderTarget` / `window` event listeners.
  */
 export class CueShowcaseRenderer {
+  private persistentCanvas: HTMLCanvasElement | null = null;
   private renderer: THREE.WebGLRenderer | null = null;
+  private envRT: THREE.WebGLRenderTarget | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private cueHolder = new THREE.Group();
   private standGroup = new THREE.Group();
 
   private active = false;
+  private dragging = false;
+  private lastDragX = 0;
+  private lastDragY = 0;
   private rafId: number | null = null;
 
   private orbitYaw = 0.22;
@@ -31,6 +36,10 @@ export class CueShowcaseRenderer {
   private camRadius = 0.96;
   private camTargetRadius = 0.96;
   private currentCueLen = 1.47;
+
+  private readonly onWindowMouseUp = (): void => {
+    this.dragging = false;
+  };
 
   constructor() {
     this.scene = new THREE.Scene();
@@ -81,7 +90,6 @@ export class CueShowcaseRenderer {
     trim.position.set(-0.74, -0.092, 0);
     this.standGroup.add(trim);
 
-    // Twin sculpted brass Y-cradle supports holding the cue above the velvet plinth
     for (const sx of [-0.28, -1.18]) {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.012, 20), brassMat);
       base.position.set(sx, -0.058, 0);
@@ -102,8 +110,13 @@ export class CueShowcaseRenderer {
     }
   }
 
-  public mountToCanvas(canvas: HTMLCanvasElement, spec: CueSpec): void {
-    this.unmount();
+  private ensurePersistentRenderer(): HTMLCanvasElement {
+    if (this.persistentCanvas && this.renderer) {
+      return this.persistentCanvas;
+    }
+
+    const canvas = document.createElement('canvas');
+    this.persistentCanvas = canvas;
 
     const isQa =
       typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('qa');
@@ -117,33 +130,83 @@ export class CueShowcaseRenderer {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
 
-    // Bake quick studio reflection probe so metallic ferrules & clearcoat wood gleam!
+    // Bake studio reflection probe ONCE and dispose temporary strip geometries/materials immediately!
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x162032);
-    const strip1 = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.2, 0.45),
-      new THREE.MeshBasicMaterial({ color: 0xffffff })
-    );
+    const g1 = new THREE.PlaneGeometry(3.2, 0.45);
+    const m1 = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const strip1 = new THREE.Mesh(g1, m1);
     strip1.position.set(0, 1.4, 0.8);
     strip1.lookAt(0, 0, 0);
     envScene.add(strip1);
-    const strip2 = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.2, 0.35),
-      new THREE.MeshBasicMaterial({ color: 0xfde68a })
-    );
+    const g2 = new THREE.PlaneGeometry(3.2, 0.35);
+    const m2 = new THREE.MeshBasicMaterial({ color: 0xfde68a });
+    const strip2 = new THREE.Mesh(g2, m2);
     strip2.position.set(0, 0.9, -1.2);
     strip2.lookAt(0, 0, 0);
     envScene.add(strip2);
-    this.scene.environment = pmrem.fromScene(envScene, 0.03).texture;
+
+    this.envRT = pmrem.fromScene(envScene, 0.03);
+    this.scene.environment = this.envRT.texture;
+    g1.dispose();
+    m1.dispose();
+    g2.dispose();
+    m2.dispose();
     pmrem.dispose();
+
+    // Bind canvas pointer handlers ONCE on the persistent canvas
+    canvas.addEventListener('mousedown', (e) => {
+      this.dragging = true;
+      this.autoSpin = false;
+      this.lastDragX = e.clientX;
+      this.lastDragY = e.clientY;
+    });
+    canvas.addEventListener('mousemove', (e) => {
+      if (!this.dragging) return;
+      const dx = e.clientX - this.lastDragX;
+      const dy = e.clientY - this.lastDragY;
+      this.lastDragX = e.clientX;
+      this.lastDragY = e.clientY;
+      this.orbitYaw = Math.max(-1.35, Math.min(1.35, this.orbitYaw - dx * 0.0075));
+      this.orbitPitch = Math.max(-0.25, Math.min(0.85, this.orbitPitch + dy * 0.006));
+      this.cueSpinRoll += dy * 0.012;
+      this.renderSingleFrame();
+    });
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this.camTargetRadius = Math.max(
+          0.13,
+          Math.min(1.45, this.camTargetRadius + e.deltaY * 0.0009)
+        );
+        this.renderSingleFrame();
+      },
+      { passive: false }
+    );
+
+    return canvas;
+  }
+
+  public mountToCanvas(placeholderCanvas: HTMLCanvasElement, spec: CueSpec): void {
+    this.pauseLoop();
+
+    const liveCanvas = this.ensurePersistentRenderer();
+    if (placeholderCanvas !== liveCanvas) {
+      liveCanvas.id = placeholderCanvas.id;
+      liveCanvas.className = placeholderCanvas.className;
+      placeholderCanvas.replaceWith(liveCanvas);
+    }
+
+    window.removeEventListener('mouseup', this.onWindowMouseUp);
+    window.addEventListener('mouseup', this.onWindowMouseUp);
 
     this.setCueSpec(spec);
     this.setFocusZone('full', true);
-    this.bindCanvasInteraction(canvas);
 
     this.active = true;
-    this.resizeToCanvas(canvas);
+    this.resizeToCanvas(liveCanvas);
     this.tick();
   }
 
@@ -198,42 +261,6 @@ export class CueShowcaseRenderer {
     this.renderSingleFrame();
   }
 
-  private bindCanvasInteraction(canvas: HTMLCanvasElement): void {
-    let dragging = false;
-    let lastX = 0;
-    let lastY = 0;
-
-    canvas.addEventListener('mousedown', (e) => {
-      dragging = true;
-      this.autoSpin = false;
-      lastX = e.clientX;
-      lastY = e.clientY;
-    });
-    window.addEventListener('mouseup', () => {
-      dragging = false;
-    });
-    canvas.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      this.orbitYaw = Math.max(-1.35, Math.min(1.35, this.orbitYaw - dx * 0.0075));
-      this.orbitPitch = Math.max(-0.25, Math.min(0.85, this.orbitPitch + dy * 0.006));
-      this.cueSpinRoll += dy * 0.012;
-      this.renderSingleFrame();
-    });
-    canvas.addEventListener(
-      'wheel',
-      (e) => {
-        e.preventDefault();
-        this.camTargetRadius = Math.max(0.13, Math.min(1.45, this.camTargetRadius + e.deltaY * 0.0009));
-        this.renderSingleFrame();
-      },
-      { passive: false }
-    );
-  }
-
   private resizeToCanvas(canvas: HTMLCanvasElement): void {
     if (!this.renderer) return;
     const rect = canvas.getBoundingClientRect();
@@ -279,21 +306,26 @@ export class CueShowcaseRenderer {
     }
   };
 
-  public unmount(): void {
+  private pauseLoop(): void {
     this.active = false;
+    this.dragging = false;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-    if (this.renderer) {
-      this.renderer.dispose();
-      this.renderer = null;
+  }
+
+  public unmount(): void {
+    this.pauseLoop();
+    window.removeEventListener('mouseup', this.onWindowMouseUp);
+    if (this.persistentCanvas && this.persistentCanvas.parentNode) {
+      this.persistentCanvas.parentNode.removeChild(this.persistentCanvas);
     }
   }
 }
 
 /**
- * Renders a crisp high-DPI horizontal 2D visual thumbnail of a CueSpec onto an inline SVG/Canvas data URL
+ * Renders a crisp high-DPI horizontal 2D visual thumbnail of a CueSpec onto an inline SVG data URL
  * so every Cue Card in the Armory visually displays the cue's real wood/carbon colors, inlays, wrap,
  * ferrule, tip, and proportional length!
  */
@@ -325,7 +357,7 @@ export function renderCueCardIllustrationSVG(spec: CueSpec): string {
   const accent = spec.accentHex ?? '#eab308';
   const lenRatio = Math.min(1.0, Math.max(0.66, spec.lengthM / 1.56));
   const totalPx = Math.round(250 * lenRatio);
-  const startX = 270 - totalPx; // Tip aligned on right for unified visual comparison!
+  const startX = 270 - totalPx;
   const midX = startX + Math.round(totalPx * 0.48);
 
   const wrapRect =

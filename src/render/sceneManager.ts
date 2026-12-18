@@ -41,6 +41,7 @@ export class SceneManager {
   private hallGroup: THREE.Group | null = null;
   private pmremGenerator: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
+  private envReqToken = 0;
 
   private canopyKeyLight: THREE.DirectionalLight;
   private canopyFillLight1: THREE.SpotLight;
@@ -205,6 +206,7 @@ export class SceneManager {
     this.canopyFillLight2.target.position.set(span * 0.45, 0, 0);
 
     // Immediate procedural canopy fallback envmap -> seamlessly upgraded once 32-bit .hdr finishes loading!
+    const reqToken = ++this.envReqToken;
     const probeScene = buildEnvironmentProbeScene(hallTheme);
     if (this.envRT) this.envRT.dispose();
     this.envRT = this.pmremGenerator.fromScene(probeScene, 0.02);
@@ -213,6 +215,7 @@ export class SceneManager {
     this.disposeObject3D(probeScene);
 
     PbrAssetLoader.loadHallHdri(hallTheme, this.pmremGenerator, (hdrEnvTex) => {
+      if (reqToken !== this.envReqToken) return;
       this.scene.environment = hdrEnvTex;
       this.scene.environmentIntensity = hallTheme === 'classic_club' ? 0.30 : 0.27;
     });

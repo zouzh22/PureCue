@@ -51,12 +51,12 @@ export function buildDetailedCueStickMesh(spec: CueSpec): THREE.Group {
   );
   domeGeom.rotateZ(-Math.PI / 2);
   domeGeom.scale(0.42, 1, 1);
-  group.add(
-    new THREE.Mesh(
-      domeGeom,
-      new THREE.MeshStandardMaterial({ color: domeColor, roughness: 0.92 })
-    )
+  const domeMesh = new THREE.Mesh(
+    domeGeom,
+    new THREE.MeshStandardMaterial({ color: domeColor, roughness: 0.92 })
   );
+  domeMesh.name = 'CueTipDome';
+  group.add(domeMesh);
 
   // Stacked 4-layer laminated pigskin tip (or glossy 1-piece phenolic break/jump tip)
   const numLayers = isPhenolic ? 1 : 4;
@@ -299,6 +299,12 @@ export function buildDetailedCueStickMesh(spec: CueSpec): THREE.Group {
 export class CueRenderer {
   public root = new THREE.Group();
   private cueMeshGroup = new THREE.Group();
+  private lastStructSig = '';
+  private readonly scratchDCue = new THREE.Vector3();
+  private readonly scratchUCue = new THREE.Vector3();
+  private readonly scratchRight = new THREE.Vector3();
+  private readonly scratchTipPos = new THREE.Vector3();
+  private readonly scratchBasisMat = new THREE.Matrix4();
 
   constructor() {
     this.root.name = 'CustomCueRoot';
@@ -306,6 +312,21 @@ export class CueRenderer {
   }
 
   public rebuildCueMesh(spec: CueSpec): void {
+    const structSig = `${spec.id}|${spec.tipDiameterMm}|${spec.tipHardness}|${spec.ferruleMaterial}|${spec.shaftMaterial}|${spec.buttWood}|${spec.inlayStyle ?? ''}|${spec.accentHex ?? ''}|${spec.wrapStyle}|${spec.lengthM}|${spec.hasExtension ? 1 : 0}|${spec.chalkColor}`;
+    if (structSig === this.lastStructSig && this.cueMeshGroup.children.length > 0) {
+      // O(1) chalk dome tint update after shots without tearing down & re-allocating 30 cue meshes!
+      const dome = this.cueMeshGroup.getObjectByName('CueTipDome') as THREE.Mesh | undefined;
+      if (dome && dome.material) {
+        const isPhenolic = spec.tipHardness === 'phenolic';
+        const mat = dome.material as THREE.MeshStandardMaterial;
+        mat.color.set(
+          spec.chalkLevel > 0.15 ? spec.chalkColor : isPhenolic ? 0x241d1a : 0x6e472f
+        );
+      }
+      return;
+    }
+
+    this.lastStructSig = structSig;
     this.disposeGroup(this.cueMeshGroup);
     const built = buildDetailedCueStickMesh(spec);
     this.cueMeshGroup.add(built);
@@ -348,9 +369,9 @@ export class CueRenderer {
     const rightX = -fhZ;
     const rightZ = fhX;
 
-    const dCue = new THREE.Vector3(cosE * fhX, -sinE, cosE * fhZ).normalize();
-    const uCue = new THREE.Vector3(sinE * fhX, cosE, sinE * fhZ).normalize();
-    const rightVec = new THREE.Vector3(rightX, 0, rightZ);
+    const dCue = this.scratchDCue.set(cosE * fhX, -sinE, cosE * fhZ).normalize();
+    const uCue = this.scratchUCue.set(sinE * fhX, cosE, sinE * fhZ).normalize();
+    const rightVec = this.scratchRight.set(rightX, 0, rightZ);
 
     let ux = tipOffsetX;
     let uy = tipOffsetY;
@@ -367,14 +388,15 @@ export class CueRenderer {
     );
 
     const tipGap = 0.003 + pullBackMeters;
-    const tipPos = new THREE.Vector3(cueBallCenter.x, cueBallCenter.y, cueBallCenter.z)
+    const tipPos = this.scratchTipPos
+      .set(cueBallCenter.x, cueBallCenter.y, cueBallCenter.z)
       .addScaledVector(rightVec, a)
       .addScaledVector(uCue, b)
       .addScaledVector(dCue, -(c + tipGap));
 
     this.root.position.copy(tipPos);
 
-    const rotMat = new THREE.Matrix4().makeBasis(dCue, uCue, rightVec);
-    this.root.quaternion.setFromRotationMatrix(rotMat);
+    this.scratchBasisMat.makeBasis(dCue, uCue, rightVec);
+    this.root.quaternion.setFromRotationMatrix(this.scratchBasisMat);
   }
 }

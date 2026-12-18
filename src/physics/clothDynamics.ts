@@ -1,5 +1,11 @@
 import { CLOTH_PHYSICS } from '../core/equipment';
-import { BallState, ClothSpeedPreset, PhysicsEvent, TableBlueprint } from '../core/types';
+import {
+  BallState,
+  ClothSpeedPreset,
+  HallThemeId,
+  PhysicsEvent,
+  TableBlueprint,
+} from '../core/types';
 import { integrateQuaternion, v3Clone } from './vec3';
 
 export const GRAVITY = 9.81; // m/s^2
@@ -19,7 +25,8 @@ export function stepBallClothDynamics(
   table: TableBlueprint,
   clothSpeed: ClothSpeedPreset,
   simTime: number,
-  events: PhysicsEvent[]
+  events: PhysicsEvent[],
+  hallTheme: HallThemeId = 'classic_club'
 ): void {
   if (ball.phase === 'potted' || ball.phase === 'stationary' || ball.phase === 'off_table') {
     return;
@@ -31,11 +38,22 @@ export function stepBallClothDynamics(
   const hz = table.playWidth * 0.5;
   const noseHeight = table.cushionNoseHeightRatio * (2 * R);
   const railTopY = noseHeight + 0.0115;
-  const railOuterX = hx + 0.135;
-  const railOuterZ = hz + 0.135;
+  // Exact CAD outer cabinet rail width: hx + 0.045 (cushion back) + 0.134 (hardwood rail) = hx + 0.179 m
+  const railOuterX = hx + 0.179;
+  const railOuterZ = hz + 0.179;
   const floorY = -table.slateHeight;
-  const roomHalfX = 6.62;
-  const roomHalfZ = 5.42;
+  const roomHalfX =
+    hallTheme === 'crucible_arena'
+      ? hx + 2.69
+      : hallTheme === 'modern_studio'
+        ? 7.02
+        : 6.62;
+  const roomHalfZ =
+    hallTheme === 'crucible_arena'
+      ? hz + 2.59
+      : hallTheme === 'modern_studio'
+        ? 5.82
+        : 5.42;
 
   // If falling inside a pocket below the lip, pocket solver handles gravity & basket walls
   if (ball.phase === 'falling_pocket') {
@@ -64,8 +82,8 @@ export function stepBallClothDynamics(
     Math.abs(ball.pos.x) <= railOuterX &&
     Math.abs(ball.pos.z) <= railOuterZ;
   const crossedOutsideCabinet =
-    Math.abs(ball.pos.x) > railOuterX ||
-    Math.abs(ball.pos.z) > railOuterZ ||
+    (!inPocketCutout &&
+      (Math.abs(ball.pos.x) > railOuterX || Math.abs(ball.pos.z) > railOuterZ)) ||
     (ball.pos.y < -0.025 && !inPocketCutout);
 
   // 1. Out-of-bounds off-table 3D free-fall, parquet floor bounce, cabinet apron & wall rebound!
@@ -307,6 +325,12 @@ export function stepBallClothDynamics(
   const slipX = ball.vel.x + R * ball.angVel.z;
   const slipZ = ball.vel.z - R * ball.angVel.x;
   const slipSpeed = Math.hypot(slipX, slipZ);
+  const onActiveBevel = isOnActivePocketBevel(
+    ball.pos.x,
+    ball.pos.z,
+    table,
+    cloth.rollingFriction
+  );
 
   if (slipSpeed > SLIP_EPSILON) {
     // SLIDING PHASE (includes draw, stun, overspin follow, and curved swerve/massé!)
@@ -342,9 +366,9 @@ export function stepBallClothDynamics(
   } else {
     // PURE ROLLING PHASE
     const speed = Math.hypot(ball.vel.x, ball.vel.z);
-    if (speed > LINEAR_STOP_EPS) {
+    if (speed > LINEAR_STOP_EPS || (onActiveBevel && speed > 1e-7)) {
       ball.phase = 'rolling';
-      const settleBoost = speed < 0.085 ? 1 + 0.16 * (1 - speed / 0.085) : 1.0;
+      const settleBoost = !onActiveBevel && speed < 0.085 ? 1 + 0.16 * (1 - speed / 0.085) : 1.0;
       const rollDecel = cloth.rollingFriction * settleBoost * GRAVITY * dt;
       if (speed <= rollDecel) {
         ball.vel.x = 0;
@@ -373,7 +397,7 @@ export function stepBallClothDynamics(
         ball.angVel.z = -ball.vel.x / R;
         ball.angVel.x = ball.vel.z / R;
       }
-    } else {
+    } else if (!onActiveBevel) {
       ball.vel.x = 0;
       ball.vel.z = 0;
       ball.angVel.x = 0;
@@ -398,9 +422,9 @@ export function stepBallClothDynamics(
   ball.pos.z += 0.5 * (prevVz + ball.vel.z) * dt;
   integrateQuaternion(ball.orientation, ball.angVel, dt);
 
-  // Check transition to stationary
+  // Check transition to stationary (never freeze on an active downhill pocket entrance bevel!)
   const finalSpeed = Math.hypot(ball.vel.x, ball.vel.z);
-  if (finalSpeed <= LINEAR_STOP_EPS && Math.abs(ball.angVel.y) <= SPIN_STOP_EPS) {
+  if (!onActiveBevel && finalSpeed <= LINEAR_STOP_EPS && Math.abs(ball.angVel.y) <= SPIN_STOP_EPS) {
     ball.vel.x = 0;
     ball.vel.y = 0;
     ball.vel.z = 0;
@@ -408,7 +432,11 @@ export function stepBallClothDynamics(
     ball.angVel.y = 0;
     ball.angVel.z = 0;
     ball.phase = 'stationary';
-  } else if (finalSpeed <= LINEAR_STOP_EPS && Math.abs(ball.angVel.y) > SPIN_STOP_EPS) {
+  } else if (
+    !onActiveBevel &&
+    finalSpeed <= LINEAR_STOP_EPS &&
+    Math.abs(ball.angVel.y) > SPIN_STOP_EPS
+  ) {
     ball.phase = 'spinning';
   }
 }
@@ -421,6 +449,26 @@ export function isInsidePocketCutout(x: number, z: number, table: TableBlueprint
     const dz = z - p.fallCenterZ;
     if (dx * dx + dz * dz < p.fallRadius * p.fallRadius) {
       return true;
+    }
+  }
+  return false;
+}
+
+export function isOnActivePocketBevel(
+  x: number,
+  z: number,
+  table: TableBlueprint,
+  rollingFriction: number
+): boolean {
+  if (!table.hasPockets) return false;
+  const bevelWidth = 0.014;
+  const minBevelT = (rollingFriction * 1.18) / 0.115;
+  for (let i = 0; i < table.pockets.length; i++) {
+    const p = table.pockets[i];
+    const dist = Math.hypot(x - p.fallCenterX, z - p.fallCenterZ);
+    if (dist >= p.fallRadius && dist < p.fallRadius + bevelWidth) {
+      const bevelT = 1 - (dist - p.fallRadius) / bevelWidth;
+      if (bevelT > minBevelT) return true;
     }
   }
   return false;

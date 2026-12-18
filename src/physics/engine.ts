@@ -1,3 +1,4 @@
+import { CLOTH_PHYSICS } from '../core/equipment';
 import {
   BallState,
   CueSpec,
@@ -29,6 +30,7 @@ export function cloneBallState(b: BallState): BallState {
     orientation: quatClone(b.orientation),
     phase: b.phase,
     pottedPocketId: b.pottedPocketId,
+    pocketEntrySpeed: b.pocketEntrySpeed,
     offTableSince: b.offTableSince,
     spec: b.spec,
   };
@@ -238,15 +240,20 @@ export class BilliardPhysicsEngine {
     const pairMap = new Map<number, number>();
     const cushionMap = new Map<number, number>();
 
-    // Use 1000Hz preview step for ultra-fast (< 0.8 ms) live HUD update at 160 FPS
-    const previewDt = 0.001;
-    const maxPreviewSteps = 2200; // 2.2 seconds ahead
+    // Use exact 2000Hz FIXED_DT (0.0005 s) so preview trajectory & CIT/SIT throw match live shots to 0.000°!
+    const previewDt = FIXED_DT;
+    const maxPreviewSteps = 4400; // 2.2 seconds ahead at 2000 Hz
+    const rollFriction = CLOTH_PHYSICS[this.conditions.clothSpeed].rollingFriction;
     let ballHits = 0;
     let railHits = 0;
+    let targetPathLenM = 0;
 
     for (let step = 1; step <= maxPreviewSteps; step++) {
       const t = step * previewDt;
       const prevEvtLen = events.length;
+      const prevCbX = cueBall.pos.x;
+      const prevCbY = cueBall.pos.y;
+      const prevCbZ = cueBall.pos.z;
 
       for (let i = 0; i < simBalls.length; i++) {
         stepBallClothDynamics(
@@ -255,9 +262,54 @@ export class BilliardPhysicsEngine {
           this.table,
           this.conditions.clothSpeed,
           t,
-          events
+          events,
+          this.conditions.hallTheme
         );
       }
+
+      // Compute exact sub-step sphere-sphere tangency TOI tau in [0, 1] BEFORE discrete collision separation!
+      let pendingExactGhost: { x: number; y: number; z: number } | null = null;
+      let pendingTargetPrePos: { id: number; x: number; y: number; z: number } | null = null;
+      if (firstTargetBallId === null && cueBall.phase !== 'potted' && cueBall.phase !== 'off_table') {
+        let bestAlpha = 2.0;
+        for (let i = 0; i < simBalls.length; i++) {
+          const ob = simBalls[i];
+          if (ob.id === cueBall.id || ob.phase === 'potted' || ob.phase === 'off_table') continue;
+          const minD = cueBall.radius + ob.radius;
+          const dx1 = cueBall.pos.x - ob.pos.x;
+          const dy1 = cueBall.pos.y - ob.pos.y;
+          const dz1 = cueBall.pos.z - ob.pos.z;
+          if (dx1 * dx1 + dy1 * dy1 + dz1 * dz1 > (minD + 0.00002) * (minD + 0.00002)) continue;
+          // Linear interpolation between (prevCb, ob) and (cueBall.pos, ob)
+          const mx = cueBall.pos.x - prevCbX;
+          const my = cueBall.pos.y - prevCbY;
+          const mz = cueBall.pos.z - prevCbZ;
+          const px = prevCbX - ob.pos.x;
+          const py = prevCbY - ob.pos.y;
+          const pz = prevCbZ - ob.pos.z;
+          const qa = mx * mx + my * my + mz * mz;
+          let alpha = 1.0;
+          if (qa > 1e-12) {
+            const qb = 2 * (px * mx + py * my + pz * mz);
+            const qc = px * px + py * py + pz * pz - minD * minD;
+            const disc = qb * qb - 4 * qa * qc;
+            if (disc >= 0) {
+              const r = (-qb - Math.sqrt(disc)) / (2 * qa);
+              alpha = Math.max(0, Math.min(1, r));
+            }
+          }
+          if (alpha < bestAlpha) {
+            bestAlpha = alpha;
+            pendingExactGhost = {
+              x: prevCbX + mx * alpha,
+              y: prevCbY + my * alpha,
+              z: prevCbZ + mz * alpha,
+            };
+            pendingTargetPrePos = { id: ob.id, x: ob.pos.x, y: ob.pos.y, z: ob.pos.z };
+          }
+        }
+      }
+
       resolveBallCollisions(
         simBalls,
         this.conditions.ballFrictionCoeff,
@@ -274,35 +326,69 @@ export class BilliardPhysicsEngine {
           events,
           cushionMap
         );
-        stepPocketGravityAndCapture(simBalls[i], previewDt, this.table, t, events);
+        stepPocketGravityAndCapture(
+          simBalls[i],
+          previewDt,
+          this.table,
+          t,
+          events,
+          rollFriction
+        );
       }
 
+      let recordCbNow = false;
+      let recordTbNow = false;
       for (let e = prevEvtLen; e < events.length; e++) {
         const ev = events[e];
         if (ev.type === 'ball_ball' && (ev.ballA === cueBall.id || ev.ballB === cueBall.id)) {
           ballHits++;
+          recordCbNow = true;
           if (firstTargetBallId === null) {
             firstTargetBallId = ev.ballA === cueBall.id ? ev.ballB! : ev.ballA;
-            ghostBallCenter = { x: cueBall.pos.x, y: cueBall.pos.y, z: cueBall.pos.z };
+            ghostBallCenter =
+              pendingExactGhost && pendingTargetPrePos?.id === firstTargetBallId
+                ? pendingExactGhost
+                : { x: cueBall.pos.x, y: cueBall.pos.y, z: cueBall.pos.z };
+            cueBallPath.push({
+              ballId: cueBall.id,
+              t,
+              x: ghostBallCenter.x,
+              y: ghostBallCenter.y,
+              z: ghostBallCenter.z,
+              phase: cueBall.phase,
+            });
             const tb = simBalls.find((b) => b.id === firstTargetBallId);
             if (tb) {
+              const startX =
+                pendingTargetPrePos?.id === tb.id ? pendingTargetPrePos.x : tb.pos.x;
+              const startY =
+                pendingTargetPrePos?.id === tb.id ? pendingTargetPrePos.y : tb.pos.y;
+              const startZ =
+                pendingTargetPrePos?.id === tb.id ? pendingTargetPrePos.z : tb.pos.z;
               targetBallPath.push({
                 ballId: tb.id,
                 t,
-                x: tb.pos.x,
-                y: tb.pos.y,
-                z: tb.pos.z,
+                x: startX,
+                y: startY,
+                z: startZ,
                 phase: tb.phase,
               });
             }
           }
-        } else if (ev.type === 'ball_cushion' && ev.ballA === cueBall.id) {
-          railHits++;
+        } else if (ev.type === 'ball_cushion' || ev.type === 'ball_jaw') {
+          if (ev.ballA === cueBall.id) {
+            railHits++;
+            recordCbNow = true;
+          } else if (ev.ballA === firstTargetBallId) {
+            recordTbNow = true;
+          }
+        } else if (ev.type === 'ball_potted' && ev.ballA === firstTargetBallId) {
+          recordTbNow = true;
         }
       }
 
-      if (step % 12 === 0) {
-        if (cueBall.phase !== 'potted') {
+      if (recordCbNow || recordTbNow || step % 8 === 0) {
+        if ((recordCbNow || step % 8 === 0) && ballHits < 2 && cueBall.phase !== 'potted') {
           cueBallPath.push({
             ballId: cueBall.id,
             t,
@@ -312,9 +398,13 @@ export class BilliardPhysicsEngine {
             phase: cueBall.phase,
           });
         }
-        if (firstTargetBallId !== null) {
+        if (firstTargetBallId !== null && (recordTbNow || step % 8 === 0)) {
           const tb = simBalls.find((b) => b.id === firstTargetBallId);
-          if (tb && tb.phase !== 'potted' && tb.phase !== 'stationary') {
+          if (tb && (recordTbNow || (tb.phase !== 'potted' && tb.phase !== 'stationary'))) {
+            const prevPt = targetBallPath[targetBallPath.length - 1];
+            if (prevPt) {
+              targetPathLenM += Math.hypot(tb.pos.x - prevPt.x, tb.pos.z - prevPt.z);
+            }
             targetBallPath.push({
               ballId: tb.id,
               t,
@@ -327,7 +417,21 @@ export class BilliardPhysicsEngine {
         }
       }
 
-      if (ballHits >= 2 || railHits >= 4 || areAllBallsSettled(simBalls)) {
+      const tbActive =
+        firstTargetBallId !== null
+          ? simBalls.find((b) => b.id === firstTargetBallId)
+          : null;
+      const tbDone =
+        !tbActive ||
+        tbActive.phase === 'potted' ||
+        tbActive.phase === 'stationary' ||
+        targetPathLenM >= 3.4;
+
+      if (
+        (ballHits >= 2 && tbDone) ||
+        (railHits >= 4 && tbDone) ||
+        areAllBallsSettled(simBalls)
+      ) {
         break;
       }
     }
@@ -344,6 +448,7 @@ export class BilliardPhysicsEngine {
 
   private stepSingleSubstep(dt: number, recordFrames: boolean): void {
     this.simTime += dt;
+    const rollFriction = CLOTH_PHYSICS[this.conditions.clothSpeed].rollingFriction;
 
     for (let i = 0; i < this.balls.length; i++) {
       stepBallClothDynamics(
@@ -352,7 +457,8 @@ export class BilliardPhysicsEngine {
         this.table,
         this.conditions.clothSpeed,
         this.simTime,
-        this.currentShotEvents
+        this.currentShotEvents,
+        this.conditions.hallTheme
       );
     }
 
@@ -378,7 +484,8 @@ export class BilliardPhysicsEngine {
         dt,
         this.table,
         this.simTime,
-        this.currentShotEvents
+        this.currentShotEvents,
+        rollFriction
       );
     }
 

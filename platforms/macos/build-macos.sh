@@ -5,9 +5,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_DIR="$ROOT_DIR/PureCue.app"
 BUILD_TMP="$ROOT_DIR/platforms/macos/build"
 
-echo "==> [1/4] Ensuring web assets in dist/ are built..."
-if [ ! -f "$ROOT_DIR/dist/index.html" ]; then
+echo "==> [1/4] Ensuring web assets in dist/ are up-to-date..."
+if [ "${SKIP_WEB_BUILD:-0}" != "1" ]; then
   (cd "$ROOT_DIR" && npm run build)
+elif [ ! -f "$ROOT_DIR/dist/index.html" ]; then
+  echo "ERROR: SKIP_WEB_BUILD=1 set, but dist/index.html is missing!" >&2
+  exit 1
 fi
 
 echo "==> [2/4] Preparing PureCue.app bundle structure..."
@@ -18,6 +21,8 @@ mkdir -p "$BUILD_TMP/AppIcon.iconset"
 
 cp "$ROOT_DIR/platforms/macos/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp -R "$ROOT_DIR/dist/"* "$APP_DIR/Contents/Resources/web/"
+# Strip any legacy unused 4K PBR JPG folder if present so bundle stays lean (~45 MB)
+rm -rf "$APP_DIR/Contents/Resources/web/assets/pbr"
 
 echo "==> [3/4] Generating native macOS AppIcon.icns..."
 swift "$ROOT_DIR/platforms/macos/GenerateIcon.swift" "$BUILD_TMP/icon_1024.png"
