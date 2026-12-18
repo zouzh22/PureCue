@@ -1,7 +1,7 @@
 # PureCue 台球模拟器 · 项目记忆与工程规范
 
 ## 一、项目定位与架构约定
-- **项目名称**：`PureCue Simulator`（开源第一人称刚体物理台球模拟器，MIT License）。
+- **项目名称**：`PureCue Simulator`（开源第一人称刚体物理台球模拟器，MIT License，GitHub 仓库：`git@github.com:zouzh22/PureCue.git` / https://github.com/zouzh22/PureCue）。
 - **核心架构**：
   - **2000 Hz (`Δt = 0.5 ms`) 全三维球房边界刚体物理核**：塞偏 (`Squirt`)、扎杆弧线 (`Swerve/Massé`)、石板弹性跳球 (`Jump`)、碰撞摩擦带球 (`CIT/SIT`)、斯诺克定向顺毛漂移、含库鼻/石板双接触力矩的 `Mathavan` 库边黏弹性反弹与 `C¹` 圆弧紧袋口晃袋 (`Jaw Rattle`)、石板圆孔三维重力倾覆落袋（与 `.glb` 实体袋口曲线 `0.000 mm` 同源对齐），以及**跳球出界三维自由落体、木库顶/实木地板/护墙板弹性反弹与全 8 种台球规则自动判罚置回**。
   - **实体 CAD + Blender 4.2 `.glb` 建模与无雾影通透光学管线**：通过 `manifold3d` 实体布尔与 Blender 4.2 LTS 导出 5 张锦标赛 `.glb` 球台（[cad_build_tables.py](scripts/cad_build_tables.py)，经 [verify_table_geometry.py](scripts/verify_table_geometry.py) 检验台面共面误差 `0.0 um`、每台 `222/222` 袋口垂直落球射线无遮挡）+ 6 类 PolyHaven CC0 精模球房家具 `.glb`（[fetch_hall_models.py](scripts/fetch_hall_models.py)）+ 双 UV 通道（`UV0` 全桌标线/聚光 AO + `UV1` `16 tiles/m` 精纺羊毛斜纹微距法线与硬木棕眼微法线）+ **ShootersPool 风格高斯羽化光学瞄准线与 3D 菲涅尔透视假想球着色器** + `4x MSAA + SMAA + ACES Filmic`（彻底移除导致近景球杆黑雾阴影的 `N8AO` 与暗角滤镜）。
