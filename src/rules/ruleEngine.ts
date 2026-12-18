@@ -312,16 +312,20 @@ export class CueSportRuleEngine {
   }
 
   private evaluatePracticeShot(postBalls: BallState[], events: PhysicsEvent[]): ShotOutcomeSummary {
+    this.isBreakShot = false;
     const cueBall = postBalls.find((b) => b.id === this.activeCueBallId);
     const potted = events.filter((e) => e.type === 'ball_potted');
     const cueScratched = cueBall?.phase === 'potted';
+    const firstHit = this.findFirstCueBallContact(this.activeCueBallId, events);
+    const noHitFoul = !cueScratched && firstHit === null;
 
     if (cueScratched && cueBall) {
       this.respotBallSafely(cueBall, postBalls, { x: this.table.headStringX - 0.12, z: 0 });
       this.ballInHand = this.table.dZoneRadius > 0 ? 'd_zone' : 'anywhere';
+    } else if (noHitFoul) {
+      this.ballInHand = this.table.dZoneRadius > 0 ? 'd_zone' : 'anywhere';
     }
 
-    // In Snooker practice, still respot colors if reds remain so colors clearance drills feel authentic!
     if (this.discipline === 'snooker15' || this.discipline === 'snooker6') {
       const redsLeft = postBalls.some((b) => b.spec.group === 'red' && b.phase !== 'potted');
       if (redsLeft) {
@@ -335,28 +339,45 @@ export class CueSportRuleEngine {
     }
 
     const pottedObjects = potted.filter((p) => p.ballA !== this.activeCueBallId);
-    if (pottedObjects.length > 0 && !cueScratched) {
+    const isFoul = Boolean(cueScratched || noHitFoul);
+    if (pottedObjects.length > 0 && !isFoul) {
       this.currentBreak += pottedObjects.length;
-    } else if (cueScratched) {
+      this.scores[0] += pottedObjects.length;
+    } else if (isFoul || pottedObjects.length === 0) {
       this.currentBreak = 0;
     }
 
+    const remainingObjects = postBalls.filter(
+      (b) => b.id !== this.activeCueBallId && b.phase !== 'potted'
+    );
+    const clearedAll =
+      remainingObjects.length === 0 &&
+      this.discipline !== 'carom3' &&
+      this.discipline !== 'carom1';
+    if (clearedAll) {
+      this.frameOver = true;
+    }
+
     return {
-      isLegal: !cueScratched,
-      isFoul: Boolean(cueScratched),
-      foulReasonZh: cueScratched ? '母球洗袋 (练习模式已自动取回自由球)' : null,
-      pointsAwarded: pottedObjects.length,
+      isLegal: !isFoul,
+      isFoul,
+      foulReasonZh: cueScratched ? '母球落袋犯规' : noHitFoul ? '空杆犯规' : null,
+      pointsAwarded: isFoul ? 0 : pottedObjects.length,
       foulPointsToOpponent: 0,
       turnContinues: true,
-      frameOver: false,
+      frameOver: clearedAll,
       matchOver: false,
-      frameWinnerIndex: null,
-      bannerTitleZh: cueScratched
-        ? '母球落袋 · 自由球放置'
-        : pottedObjects.length > 0
-          ? `精准进球 (+${pottedObjects.length})`
-          : '练习出杆完成',
-      bannerDetailZh: '单人练球模式：可按 R 键一键复原上一杆重练，或按 B 打开任意摆球沙盒。',
+      frameWinnerIndex: clearedAll ? 0 : null,
+      bannerTitleZh: clearedAll
+        ? '清台完成'
+        : cueScratched
+          ? '犯规 · 母球落袋'
+          : noHitFoul
+            ? '犯规 · 未碰目标球'
+            : pottedObjects.length > 0
+              ? `进球 +${pottedObjects.length}`
+              : '',
+      bannerDetailZh: isFoul ? '按住 M 放置自由球' : '',
     };
   }
 

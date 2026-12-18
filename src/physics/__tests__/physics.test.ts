@@ -268,4 +268,66 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
       true
     );
   });
+
+  it('9. C1-rounded pocket jaws cleanly accept playable pots across Heyball, Snooker, Pool & tight 68mm Pyramid', () => {
+    for (const disc of ['heyball', 'snooker15', 'american9', 'pyramid'] as const) {
+      const table = buildTableBlueprint(disc);
+      const cond = getDefaultTableConditions(disc);
+      const engine = new BilliardPhysicsEngine(table, cond);
+      const cue = getDefaultCueForDiscipline(disc);
+
+      const tr = table.pockets.find((p) => p.id === 'pocket_TR')!;
+      const sx = table.playLength * 0.5 - 0.52;
+      const sz = -table.playWidth * 0.5 + 0.52;
+      const aim = Math.atan2(tr.aimTargetZ - sz, tr.aimTargetX - sx);
+
+      engine.setBalls([makeBall(1, sx, sz, table.ballDiameter, table.ballMass)]);
+      const res = engine.simulateFullShotSync(
+        {
+          cueBallId: 1,
+          aimAzimuthRad: aim,
+          elevationDeg: 0,
+          tipOffsetX: 0,
+          tipOffsetY: 0,
+          cueSpeedMs: 1.85,
+        },
+        cue
+      );
+      expect(res.postBalls[0].phase).toBe('potted');
+    }
+  });
+
+  it('10. Break shot allows 360° unrestricted backward shot and triggers normal empty-hit foul in solo practice', async () => {
+    const { CueSportRuleEngine } = await import('../../rules/ruleEngine');
+    const { getDefaultRulesForDiscipline } = await import('../../core/equipment');
+
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const rules = new CueSportRuleEngine(
+      'heyball',
+      'practice',
+      getDefaultRulesForDiscipline('heyball'),
+      table
+    );
+    const preBalls = rules.startNewFrame(0);
+    const engine = new BilliardPhysicsEngine(table, cond);
+    engine.setBalls(preBalls);
+
+    // Player aims backward toward head cushion (missing the rack) on the opening break shot!
+    const res = engine.simulateFullShotSync(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: Math.PI * 0.86,
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 0.68,
+      },
+      getDefaultCueForDiscipline('heyball')
+    );
+
+    const outcome = rules.evaluateCompletedShot(preBalls, res.postBalls, res.events);
+    expect(outcome.isFoul).toBe(true);
+    expect(rules.ballInHand).toBe('anywhere');
+  });
 });

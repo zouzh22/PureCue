@@ -51,14 +51,14 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     hasDirectionalNap: false,
     baseCornerMouth: 0.085,
     baseMiddleMouth: 0.092,
-    cornerJawRadius: 0.04,
-    middleJawRadius: 0.034,
-    cornerShelfDepth: 0.034,
-    middleShelfDepth: 0.02,
+    cornerJawRadius: 0.044,
+    middleJawRadius: 0.036,
+    cornerShelfDepth: 0.032,
+    middleShelfDepth: 0.018,
   },
   american_9ft: {
     id: 'american_9ft',
-    nameZh: '美式普尔标准 9 尺赛台 (WPA 折角袋口)',
+    nameZh: '美式普尔标准 9 尺赛台 (WPA 圆润导角宽袋)',
     nameEn: 'American 9ft Pro-Cut Pool Table (WPA)',
     playLength: 2.54,
     playWidth: 1.27,
@@ -73,9 +73,9 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     dZoneRadius: 0,
     hasDirectionalNap: false,
     baseCornerMouth: 0.112,
-    baseMiddleMouth: 0.124,
-    cornerJawRadius: 0.006,
-    middleJawRadius: 0.006,
+    baseMiddleMouth: 0.122,
+    cornerJawRadius: 0.02,
+    middleJawRadius: 0.018,
     cornerShelfDepth: 0.026,
     middleShelfDepth: 0.014,
   },
@@ -97,10 +97,10 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     hasDirectionalNap: true,
     baseCornerMouth: 0.085,
     baseMiddleMouth: 0.091,
-    cornerJawRadius: 0.044,
-    middleJawRadius: 0.036,
-    cornerShelfDepth: 0.036,
-    middleShelfDepth: 0.02,
+    cornerJawRadius: 0.048,
+    middleJawRadius: 0.038,
+    cornerShelfDepth: 0.034,
+    middleShelfDepth: 0.018,
   },
   pyramid_12ft: {
     id: 'pyramid_12ft',
@@ -120,10 +120,10 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     hasDirectionalNap: false,
     baseCornerMouth: 0.073, // Only ~5mm wider than 68mm ball!
     baseMiddleMouth: 0.083,
-    cornerJawRadius: 0.008,
-    middleJawRadius: 0.008,
-    cornerShelfDepth: 0.028,
-    middleShelfDepth: 0.016,
+    cornerJawRadius: 0.016,
+    middleJawRadius: 0.015,
+    cornerShelfDepth: 0.026,
+    middleShelfDepth: 0.015,
   },
   carom_10ft: {
     id: 'carom_10ft',
@@ -251,18 +251,40 @@ export function buildTableBlueprint(
   const rCorner = raw.cornerJawRadius;
   const rMid = raw.middleJawRadius;
 
-  // Compute exact rail cut distances from corner and middle centers
+  // Unified C1-continuous jaw sweep & throat parameters shared 1:1 with OpenCASCADE Solid CAD:
+  const isFullRounded = raw.jawStyle === 'rounded_snooker';
+  const alphaCorner =
+    ((isFullRounded ? 82 : raw.jawStyle === 'angled_pool' ? 39 : 41) * Math.PI) / 180;
+  const cornerThroatLen = isFullRounded ? 0.036 : 0.042;
+  const alphaMid =
+    ((isFullRounded ? 90 : raw.jawStyle === 'angled_pool' ? 76 : 80) * Math.PI) / 180;
+  const midThroatLen = isFullRounded ? 0.032 : 0.034;
+
   let cornerCut: number;
   let middleCut: number;
 
-  if (raw.jawStyle === 'rounded_snooker') {
-    // Exact C1 tangent formula: sqrt(2)*(cornerCut + rCorner) - 2*rCorner = cornerMouth
+  if (isFullRounded) {
+    // Minimum opening occurs on the smooth rounded jaw knuckle at theta = 45 deg:
     cornerCut = (cornerMouth + 2 * rCorner) / Math.SQRT2 - rCorner;
     middleCut = middleMouth / 2 + rMid;
   } else {
-    // Angled straight-cut jaws (American Pool / Russian Pyramid)
-    cornerCut = (cornerMouth / Math.SQRT2) * 1.06 + rCorner;
-    middleCut = middleMouth * 0.56 + rMid;
+    // Pro-cut converging jaw (alphaCorner < 45 deg): guarantee back-throat remains >= minPlayableMouth + 2mm!
+    const deltaCorner = Math.PI / 4 - alphaCorner;
+    const minBackHalf = Math.max(
+      cornerMouth * 0.5 -
+        (raw.jawStyle === 'angled_pool' ? cornerThroatLen * Math.sin(deltaCorner) : 0),
+      minPlayableMouth * 0.5 + 0.0012
+    );
+    const entryHalf = minBackHalf + cornerThroatLen * Math.sin(deltaCorner);
+    cornerCut = (entryHalf + rCorner * Math.cos(deltaCorner)) * Math.SQRT2 - rCorner;
+
+    const minMidBackHalf = Math.max(
+      middleMouth * 0.5 -
+        (raw.jawStyle === 'angled_pool' ? midThroatLen * Math.cos(alphaMid) : 0),
+      (minPlayableMouth + 0.004) * 0.5
+    );
+    const midEntryHalf = minMidBackHalf + midThroatLen * Math.cos(alphaMid);
+    middleCut = midEntryHalf + rMid * Math.sin(alphaMid);
   }
 
   // 6 Main Cushion Banks:
@@ -302,8 +324,12 @@ export function buildTableBlueprint(
     const cornerZ = c.sz * hz;
     const diagUnit = Math.SQRT1_2;
 
-    const fallRadius = Math.max(cornerMouth * 0.56, raw.ballDiameter * 0.62);
-    const fallDiagDist = raw.cornerShelfDepth + fallRadius * 0.78;
+    const fallRadius = Math.max(cornerMouth * 0.64, raw.ballDiameter * 0.96);
+    const throatDiagOffset = (rCorner - cornerCut) * diagUnit;
+    const fallDiagDist = Math.max(
+      0.032,
+      throatDiagOffset + raw.cornerShelfDepth * 0.55 + fallRadius
+    );
     const fallCenterX = cornerX + c.sx * diagUnit * fallDiagDist;
     const fallCenterZ = cornerZ + c.sz * diagUnit * fallDiagDist;
 
@@ -316,150 +342,88 @@ export function buildTableBlueprint(
       fallCenterX,
       fallCenterZ,
       fallRadius,
-      basketRadius: fallRadius + raw.ballDiameter * 0.36,
+      basketRadius: fallRadius + 0.002,
       mouthWidth: cornerMouth,
       aimTargetX: cornerX - c.sx * raw.ballDiameter * 0.18,
       aimTargetZ: cornerZ - c.sz * raw.ballDiameter * 0.18,
     });
 
-    if (raw.jawStyle === 'rounded_snooker') {
-      // Long-rail rounded jaw circle center
-      const lcx = c.sx * (hx - cornerCut);
-      const lcz = c.sz * (hz + rCorner);
-      // Tangent at (lcx, c.sz * hz) -> angle pointing -c.sz along Z, sweeping 55 deg into throat
-      const lBaseAngle = Math.atan2(-c.sz, 0);
-      const lEndAngle = Math.atan2(-c.sz * 0.57, c.sx * 0.82);
-      arcs.push({
-        id: `arc_corner_${c.id}_long`,
-        cushionBankIndex: c.longBank,
-        cx: lcx,
-        cz: lcz,
-        radius: rCorner,
-        startAngle: lBaseAngle,
-        endAngle: lEndAngle,
-        isJawKnuckle: true,
-      });
+    // Unified C1-continuous rounded jaw knuckle arc + C1-tangent throat guide wall (all pocketed tables!)
+    const lcx = c.sx * (hx - cornerCut);
+    const lcz = c.sz * (hz + rCorner);
+    const lBaseAngle = Math.atan2(-c.sz, 0);
+    const lEndAngle = Math.atan2(
+      -c.sz * Math.cos(alphaCorner),
+      c.sx * Math.sin(alphaCorner)
+    );
+    arcs.push({
+      id: `arc_corner_${c.id}_long`,
+      cushionBankIndex: c.longBank,
+      cx: lcx,
+      cz: lcz,
+      radius: rCorner,
+      startAngle: lBaseAngle,
+      endAngle: lEndAngle,
+      isJawKnuckle: true,
+    });
 
-      // Throat guide wall extending from end of long-rail arc back into pocket basket
-      const lax = lcx + rCorner * Math.cos(lEndAngle);
-      const laz = lcz + rCorner * Math.sin(lEndAngle);
-      const lbx = lax + c.sx * diagUnit * 0.065;
-      const lbz = laz + c.sz * diagUnit * 0.065;
-      segments.push(
-        makeSegment(
-          `throat_corner_${c.id}_long`,
-          c.longBank,
-          lax,
-          laz,
-          lbx,
-          lbz,
-          c.sx * 0.5,
-          -c.sz * 0.5,
-          true
-        )
-      );
+    const lax = lcx + rCorner * Math.cos(lEndAngle);
+    const laz = lcz + rCorner * Math.sin(lEndAngle);
+    const ltx = c.sx * Math.cos(alphaCorner);
+    const ltz = c.sz * Math.sin(alphaCorner);
+    const lbx = lax + ltx * cornerThroatLen;
+    const lbz = laz + ltz * cornerThroatLen;
+    segments.push(
+      makeSegment(
+        `throat_corner_${c.id}_long`,
+        c.longBank,
+        lax,
+        laz,
+        lbx,
+        lbz,
+        c.sx * Math.sin(alphaCorner),
+        -c.sz * Math.cos(alphaCorner),
+        true
+      )
+    );
 
-      // Short-rail rounded jaw circle center
-      const scx = c.sx * (hx + rCorner);
-      const scz = c.sz * (hz - cornerCut);
-      const sBaseAngle = Math.atan2(0, -c.sx);
-      const sEndAngle = Math.atan2(c.sz * 0.82, -c.sx * 0.57);
-      arcs.push({
-        id: `arc_corner_${c.id}_short`,
-        cushionBankIndex: c.shortBank,
-        cx: scx,
-        cz: scz,
-        radius: rCorner,
-        startAngle: sBaseAngle,
-        endAngle: sEndAngle,
-        isJawKnuckle: true,
-      });
+    const scx = c.sx * (hx + rCorner);
+    const scz = c.sz * (hz - cornerCut);
+    const sBaseAngle = Math.atan2(0, -c.sx);
+    const sEndAngle = Math.atan2(
+      c.sz * Math.sin(alphaCorner),
+      -c.sx * Math.cos(alphaCorner)
+    );
+    arcs.push({
+      id: `arc_corner_${c.id}_short`,
+      cushionBankIndex: c.shortBank,
+      cx: scx,
+      cz: scz,
+      radius: rCorner,
+      startAngle: sBaseAngle,
+      endAngle: sEndAngle,
+      isJawKnuckle: true,
+    });
 
-      const sax = scx + rCorner * Math.cos(sEndAngle);
-      const saz = scz + rCorner * Math.sin(sEndAngle);
-      const sbx = sax + c.sx * diagUnit * 0.065;
-      const sbz = saz + c.sz * diagUnit * 0.065;
-      segments.push(
-        makeSegment(
-          `throat_corner_${c.id}_short`,
-          c.shortBank,
-          sax,
-          saz,
-          sbx,
-          sbz,
-          -c.sx * 0.5,
-          c.sz * 0.5,
-          true
-        )
-      );
-    } else {
-      // Angled straight-cut facing with small protective knuckle arc at cushion tip
-      const throatHalf = cornerMouth * 0.45;
-      const throatDepth = 0.072;
-
-      // Long-rail knuckle + angled facing
-      const tipLongX = c.sx * (hx - cornerCut);
-      const tipLongZ = c.sz * hz;
-      arcs.push({
-        id: `knuckle_corner_${c.id}_long`,
-        cushionBankIndex: c.longBank,
-        cx: tipLongX,
-        cz: tipLongZ + c.sz * rCorner,
-        radius: rCorner,
-        startAngle: Math.atan2(-c.sz, 0),
-        endAngle: Math.atan2(-c.sz * 0.5, c.sx * 0.866),
-        isJawKnuckle: true,
-      });
-      const throatCenterX = cornerX + c.sx * diagUnit * throatDepth;
-      const throatCenterZ = cornerZ + c.sz * diagUnit * throatDepth;
-      // Offset perpendicular to diagonal (+sx, -sz)/sqrt(2)
-      const perpX = c.sx * diagUnit;
-      const perpZ = -c.sz * diagUnit;
-      const backLongX = throatCenterX - perpX * throatHalf;
-      const backLongZ = throatCenterZ - perpZ * throatHalf;
-      segments.push(
-        makeSegment(
-          `facing_corner_${c.id}_long`,
-          c.longBank,
-          tipLongX,
-          tipLongZ,
-          backLongX,
-          backLongZ,
-          perpX,
-          perpZ,
-          true
-        )
-      );
-
-      // Short-rail knuckle + angled facing
-      const tipShortX = c.sx * hx;
-      const tipShortZ = c.sz * (hz - cornerCut);
-      arcs.push({
-        id: `knuckle_corner_${c.id}_short`,
-        cushionBankIndex: c.shortBank,
-        cx: tipShortX + c.sx * rCorner,
-        cz: tipShortZ,
-        radius: rCorner,
-        startAngle: Math.atan2(0, -c.sx),
-        endAngle: Math.atan2(c.sz * 0.866, -c.sx * 0.5),
-        isJawKnuckle: true,
-      });
-      const backShortX = throatCenterX + perpX * throatHalf;
-      const backShortZ = throatCenterZ + perpZ * throatHalf;
-      segments.push(
-        makeSegment(
-          `facing_corner_${c.id}_short`,
-          c.shortBank,
-          tipShortX,
-          tipShortZ,
-          backShortX,
-          backShortZ,
-          -perpX,
-          -perpZ,
-          true
-        )
-      );
-    }
+    const sax = scx + rCorner * Math.cos(sEndAngle);
+    const saz = scz + rCorner * Math.sin(sEndAngle);
+    const stx = c.sx * Math.sin(alphaCorner);
+    const stz = c.sz * Math.cos(alphaCorner);
+    const sbx = sax + stx * cornerThroatLen;
+    const sbz = saz + stz * cornerThroatLen;
+    segments.push(
+      makeSegment(
+        `throat_corner_${c.id}_short`,
+        c.shortBank,
+        sax,
+        saz,
+        sbx,
+        sbz,
+        -c.sx * Math.cos(alphaCorner),
+        c.sz * Math.sin(alphaCorner),
+        true
+      )
+    );
   }
 
   // Build 2 Middle Pockets: TM (idx 1, sz = -1) and BM (idx 4, sz = +1)
@@ -470,8 +434,8 @@ export function buildTableBlueprint(
 
   for (const m of midDefs) {
     const midZ = m.sz * hz;
-    const fallRadius = Math.max(middleMouth * 0.53, raw.ballDiameter * 0.62);
-    const fallCenterZ = midZ + m.sz * (raw.middleShelfDepth + fallRadius * 0.82);
+    const fallRadius = Math.max(middleMouth * 0.61, raw.ballDiameter * 0.96);
+    const fallCenterZ = midZ + m.sz * (raw.middleShelfDepth * 0.55 + fallRadius);
 
     pockets.push({
       id: `pocket_${m.id}`,
@@ -482,7 +446,7 @@ export function buildTableBlueprint(
       fallCenterX: 0,
       fallCenterZ,
       fallRadius,
-      basketRadius: fallRadius + raw.ballDiameter * 0.34,
+      basketRadius: fallRadius + 0.002,
       mouthWidth: middleMouth,
       aimTargetX: 0,
       aimTargetZ: midZ + m.sz * raw.ballDiameter * 0.08,
@@ -490,67 +454,42 @@ export function buildTableBlueprint(
 
     for (const side of [-1, 1] as const) {
       const bank = side < 0 ? m.leftBank : m.rightBank;
-      if (raw.jawStyle === 'rounded_snooker') {
-        const cx = side * middleCut;
-        const cz = m.sz * (hz + rMid);
-        const startAngle = Math.atan2(-m.sz, 0);
-        const endAngle = Math.atan2(0, -side);
-        arcs.push({
-          id: `arc_mid_${m.id}_${side < 0 ? 'L' : 'R'}`,
-          cushionBankIndex: bank,
-          cx,
-          cz,
-          radius: rMid,
-          startAngle,
-          endAngle,
-          isJawKnuckle: true,
-        });
-        const ax = side * (middleMouth / 2);
-        const az = cz;
-        const bx = ax;
-        const bz = cz + m.sz * 0.055;
-        segments.push(
-          makeSegment(
-            `throat_mid_${m.id}_${side < 0 ? 'L' : 'R'}`,
-            bank,
-            ax,
-            az,
-            bx,
-            bz,
-            -side,
-            0,
-            true
-          )
-        );
-      } else {
-        const tipX = side * middleCut;
-        const tipZ = midZ;
-        arcs.push({
-          id: `knuckle_mid_${m.id}_${side < 0 ? 'L' : 'R'}`,
-          cushionBankIndex: bank,
-          cx: tipX,
-          cz: tipZ + m.sz * rMid,
-          radius: rMid,
-          startAngle: Math.atan2(-m.sz, 0),
-          endAngle: Math.atan2(0, -side),
-          isJawKnuckle: true,
-        });
-        const throatBackX = side * (middleMouth * 0.46);
-        const throatBackZ = midZ + m.sz * 0.068;
-        segments.push(
-          makeSegment(
-            `facing_mid_${m.id}_${side < 0 ? 'L' : 'R'}`,
-            bank,
-            tipX,
-            tipZ,
-            throatBackX,
-            throatBackZ,
-            -side,
-            0,
-            true
-          )
-        );
-      }
+      const cx = side * middleCut;
+      const cz = m.sz * (hz + rMid);
+      const startAngle = Math.atan2(-m.sz, 0);
+      const endAngle = Math.atan2(
+        -m.sz * Math.cos(alphaMid),
+        -side * Math.sin(alphaMid)
+      );
+      arcs.push({
+        id: `arc_mid_${m.id}_${side < 0 ? 'L' : 'R'}`,
+        cushionBankIndex: bank,
+        cx,
+        cz,
+        radius: rMid,
+        startAngle,
+        endAngle,
+        isJawKnuckle: true,
+      });
+      const ax = cx + rMid * Math.cos(endAngle);
+      const az = cz + rMid * Math.sin(endAngle);
+      const tx = -side * Math.cos(alphaMid);
+      const tz = m.sz * Math.sin(alphaMid);
+      const bx = ax + tx * midThroatLen;
+      const bz = az + tz * midThroatLen;
+      segments.push(
+        makeSegment(
+          `throat_mid_${m.id}_${side < 0 ? 'L' : 'R'}`,
+          bank,
+          ax,
+          az,
+          bx,
+          bz,
+          -side * Math.sin(alphaMid),
+          -m.sz * Math.cos(alphaMid),
+          true
+        )
+      );
     }
   }
 

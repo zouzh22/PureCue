@@ -222,14 +222,24 @@ export function resolveCushionCollisions(
     ball.vel.y = approachSpeed > 6.8 ? Math.min(0.35, (approachSpeed - 6.8) * 0.08) : 0;
   }
 
-  // Torque on sphere from elevated contact point rContact x Jfull
-  const Jtorque = {
-    x: c.nx * Jn + tx * JtHoriz,
-    y: JtVert - Jn * (dyNose / R) * 0.38,
-    z: c.nz * Jn + tz * JtHoriz,
+  // Torque on sphere (Mathavan 2010 two-contact cushion nose + slate-pinch dynamics):
+  // Note: radial normal impulse passes through the sphere center (rContact x Jn_radial == 0).
+  // Rolling conversion & English spin transfer arise purely from:
+  // (1) horizontal & vertical tangential rubber friction (JtHoriz, JtVert) at rContact, AND
+  // (2) bottom-slate horizontal cloth pinch friction (mu_pinch * Jn * sin(alpha)) at rBottom = (0, -R, 0).
+  const sinAlpha = Math.max(0, dyNose / R);
+  const pinchFrictionJ = 0.18 * Jn * sinAlpha;
+  // Slate pinch opposes horizontal forward skid along -c.n, driving smooth natural outgoing roll:
+  const JrubberTangential = {
+    x: tx * JtHoriz,
+    y: JtVert,
+    z: tz * JtHoriz,
   };
-  const dOmega = v3Scale(v3Cross(rContact, Jtorque), 1 / I);
-  ball.angVel = v3Add(ball.angVel, dOmega);
+  const dOmegaRubber = v3Scale(v3Cross(rContact, JrubberTangential), 1 / I);
+  const rBottom = { x: 0, y: -R, z: 0 };
+  const Jpinch = { x: c.nx * pinchFrictionJ * 0.35, y: 0, z: c.nz * pinchFrictionJ * 0.35 };
+  const dOmegaPinch = v3Scale(v3Cross(rBottom, Jpinch), 1 / I);
+  ball.angVel = v3Add(ball.angVel, v3Add(dOmegaRubber, dOmegaPinch));
 
   if (ball.phase !== 'airborne') {
     ball.phase = 'sliding';

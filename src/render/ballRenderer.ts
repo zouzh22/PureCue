@@ -32,7 +32,7 @@ export class BallRenderer {
 
   constructor() {
     this.group.name = 'BallsAndTrajectoriesGroup';
-    this.sphereGeom = new THREE.SphereGeometry(this.currentRadius, 44, 32);
+    this.sphereGeom = new THREE.SphereGeometry(this.currentRadius, 64, 48);
     this.shadowGeom = new THREE.PlaneGeometry(1, 1);
 
     this.selectionRing = new THREE.Group();
@@ -77,7 +77,7 @@ export class BallRenderer {
 
     this.currentRadius = balls[0].radius;
     this.sphereGeom.dispose();
-    this.sphereGeom = new THREE.SphereGeometry(this.currentRadius, 44, 32);
+    this.sphereGeom = new THREE.SphereGeometry(this.currentRadius, 64, 48);
 
     const shadowTex = ProceduralTextureFactory.getBallContactShadowTexture();
     const microRoughTex = ProceduralTextureFactory.getBallMicroRoughnessTexture();
@@ -87,14 +87,14 @@ export class BallRenderer {
       const mat = new THREE.MeshPhysicalMaterial({
         map: tex,
         roughnessMap: microRoughTex,
-        roughness: 0.11,
+        roughness: 0.095,
         metalness: 0.0,
         clearcoat: 1.0,
         clearcoatRoughnessMap: microRoughTex,
-        clearcoatRoughness: 0.045,
-        reflectivity: 0.94,
+        clearcoatRoughness: 0.038,
+        reflectivity: 0.96,
         ior: 1.58,
-        envMapIntensity: 1.2,
+        envMapIntensity: 3.4,
       });
 
       const mesh = new THREE.Mesh(this.sphereGeom, mat);
@@ -277,17 +277,6 @@ export class BallRenderer {
       const maxSegments = 1 + (opts.cushionBounces ?? 0);
 
       for (let seg = 0; seg < maxSegments && remLen > 0.01; seg++) {
-        // On first segment, stop cleanly at Ghost Ball center if hitting an object ball!
-        if (seg === 0 && prediction?.ghostBallCenter) {
-          const dGhost = Math.hypot(
-            prediction.ghostBallCenter.x - curX,
-            prediction.ghostBallCenter.z - curZ
-          );
-          const step = Math.min(remLen, dGhost);
-          aimPoly.push(new THREE.Vector3(curX + dirX * step, guideY, curZ + dirZ * step));
-          break;
-        }
-
         let tx = Infinity;
         let tz = Infinity;
         if (Math.abs(dirX) > 1e-5) {
@@ -300,6 +289,19 @@ export class BallRenderer {
         }
         const tHit = Math.min(tx, tz);
         if (!Number.isFinite(tHit) || tHit <= 0) break;
+
+        // Stop cleanly at Ghost Ball center if it lies along this ray segment before the cushion!
+        if (prediction?.ghostBallCenter) {
+          const dxG = prediction.ghostBallCenter.x - curX;
+          const dzG = prediction.ghostBallCenter.z - curZ;
+          const dGhost = Math.hypot(dxG, dzG);
+          const alignDot = dGhost > 1e-4 ? (dxG * dirX + dzG * dirZ) / dGhost : 0;
+          if (dGhost > 1e-4 && alignDot > 0.985 && dGhost <= tHit + 0.005) {
+            const step = Math.min(remLen, dGhost);
+            aimPoly.push(new THREE.Vector3(curX + dirX * step, guideY, curZ + dirZ * step));
+            break;
+          }
+        }
 
         if (remLen <= tHit) {
           aimPoly.push(new THREE.Vector3(curX + dirX * remLen, guideY, curZ + dirZ * remLen));

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { HallThemeId } from '../core/types';
 
@@ -50,9 +51,12 @@ export class PbrAssetLoader {
 
   private static texLoader = new THREE.TextureLoader(PbrAssetLoader.manager);
   private static rgbeLoader = new RGBELoader(PbrAssetLoader.manager);
+  private static gltfLoader = new GLTFLoader(PbrAssetLoader.manager);
 
   private static pbrCache = new Map<string, PbrTextureSet>();
   private static hdriCache = new Map<HallThemeId, THREE.DataTexture>();
+  private static glbCache = new Map<string, THREE.Group>();
+  private static glbInflight = new Map<string, Array<(sceneClone: THREE.Group) => void>>();
 
   public static whenIdle(): Promise<void> {
     if (this.pendingCount <= 0) {
@@ -128,6 +132,65 @@ export class PbrAssetLoader {
       undefined,
       () => {
         // Fallback already active from procedural studio canopy probe
+      }
+    );
+  }
+
+  /**
+   * Loads and caches a binary `.glb` 3D CAD/artist model (tracked by `whenIdle()`),
+   * returning an independent `THREE.Group` clone ready for material binding or placement.
+   */
+  public static loadGlbClone(
+    url: string,
+    onLoaded: (root: THREE.Group) => void,
+    onError?: () => void
+  ): void {
+    const cached = this.glbCache.get(url);
+    if (cached) {
+      onLoaded(cached.clone(true));
+      return;
+    }
+
+    const waiting = this.glbInflight.get(url);
+    if (waiting) {
+      waiting.push(onLoaded);
+      return;
+    }
+
+    this.glbInflight.set(url, [onLoaded]);
+    this.gltfLoader.load(
+      url,
+      (gltf) => {
+        gltf.scene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          if (mesh.geometry) {
+            mesh.geometry.userData = {
+              ...mesh.geometry.userData,
+              keepInGlbCache: true,
+            };
+          }
+          if (mesh.material) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) {
+              mat.userData = {
+                ...mat.userData,
+                keepInGlbCache: true,
+              };
+            }
+          }
+        });
+        this.glbCache.set(url, gltf.scene);
+        const cbs = this.glbInflight.get(url) ?? [];
+        this.glbInflight.delete(url);
+        for (const cb of cbs) {
+          cb(gltf.scene.clone(true));
+        }
+      },
+      undefined,
+      () => {
+        this.glbInflight.delete(url);
+        if (onError) onError();
       }
     );
   }

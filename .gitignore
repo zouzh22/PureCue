@@ -7,6 +7,10 @@ PureCue.app/
 public/assets/hdri/
 public/assets/pbr/
 public/assets/audio/
+public/assets/models/
 qa_screenshots/
+qa_renders/
 .libs/
+.venv/
+.tools/
 coverage/

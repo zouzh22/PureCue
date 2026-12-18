@@ -24,6 +24,8 @@ export class ProceduralTextureFactory {
   private static cueSpliceCache = new Map<string, THREE.CanvasTexture>();
   private static woodCache = new Map<string, THREE.CanvasTexture>();
   private static baizeNormalCache: THREE.CanvasTexture | null = null;
+  private static baizeRoughCache: THREE.CanvasTexture | null = null;
+  private static woodPoreNormalCache: THREE.CanvasTexture | null = null;
   private static contactShadowTex: THREE.CanvasTexture | null = null;
 
   public static getBallTexture(spec: BallVisualSpec, discipline: DisciplineId): THREE.CanvasTexture {
@@ -243,11 +245,13 @@ export class ProceduralTextureFactory {
   }
 
   /**
-   * Fine worsted wool baize micro-weave normal map (Strachan 6811 / Simonis 860 tight twill).
+   * Sub-0.06 mm Macro Worsted Wool Baize Twill Normal Map (Strachan 6811 / Simonis 860).
+   * Bound to `tex.channel = 1` (`uv1` metric coordinates at 16 tiles/m -> ~0.95 mm yarn pitch!)
+   * so zooming practically flush against the cloth reveals crisp intertwined wool threads.
    */
   public static getWorstedBaizeNormalTexture(): THREE.CanvasTexture {
     if (this.baizeNormalCache) return this.baizeNormalCache;
-    const S = 256;
+    const S = 512;
     const canvas = document.createElement('canvas');
     canvas.width = S;
     canvas.height = S;
@@ -255,19 +259,43 @@ export class ProceduralTextureFactory {
     const img = ctx.createImageData(S, S);
     const d = img.data;
 
+    // Generate heightfield first, then take central differences for physically accurate OpenGL normals!
+    const h = new Float32Array(S * S);
+    const tau = Math.PI * 2;
+    // Period = 8 px (512 / 8 = 64 seamlessly tiled threads per 6.25 cm tile -> 0.97 mm true yarn pitch!)
+    const kYarn = tau / 8.0;
+    const kTwist = tau / 3.2;
+
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
-        // Subtle 2x2 diagonal worsted twill weave + micro wool fuzz
-        const twill = Math.sin((x + y) * (Math.PI * 0.5)) * 11;
-        const warp = Math.cos(x * Math.PI) * 6;
-        const weft = Math.sin(y * Math.PI) * 6;
-        const hash = (((x * 73856093) ^ (y * 19349663)) & 255) / 255 - 0.5;
-        const nx = Math.max(0, Math.min(255, Math.round(128 + twill + warp + hash * 12)));
-        const ny = Math.max(0, Math.min(255, Math.round(128 - twill + weft + hash * 12)));
-        const idx = (y * S + x) * 4;
+        // 2x2 diagonal worsted twill weave + warp/weft crowns + spun wool micro-fuzz
+        const diagTwill = Math.cos((x + y) * (kYarn * 0.5));
+        const warpCrown = Math.cos(x * kYarn);
+        const weftCrown = Math.cos(y * kYarn);
+        const yarnSelect = diagTwill >= 0 ? warpCrown * 0.62 + weftCrown * 0.25 : weftCrown * 0.62 + warpCrown * 0.25;
+        const fiberTwist = Math.sin((x * 0.7 - y * 1.1) * kTwist) * 0.16;
+        const h1 = (((x * 73856093) ^ (y * 19349663)) & 1023) / 1023 - 0.5;
+        const h2 = ((((x + 3) * 83492791) ^ ((y + 7) * 2971215073)) & 1023) / 1023 - 0.5;
+        h[y * S + x] = diagTwill * 0.42 + yarnSelect * 0.48 + fiberTwist + (h1 * 0.22 + h2 * 0.12);
+      }
+    }
+
+    const strength = 38.0;
+    for (let y = 0; y < S; y++) {
+      const ym = ((y - 1 + S) % S) * S;
+      const yp = ((y + 1) % S) * S;
+      const y0 = y * S;
+      for (let x = 0; x < S; x++) {
+        const xm = (x - 1 + S) % S;
+        const xp = (x + 1) % S;
+        const dhdx = (h[y0 + xp] - h[y0 + xm]) * 0.5;
+        const dhdy = (h[yp + x] - h[ym + x]) * 0.5;
+        const nx = Math.max(0, Math.min(255, Math.round(128 - dhdx * strength)));
+        const ny = Math.max(0, Math.min(255, Math.round(128 + dhdy * strength)));
+        const idx = (y0 + x) * 4;
         d[idx] = nx;
         d[idx + 1] = ny;
-        d[idx + 2] = 248;
+        d[idx + 2] = 244;
         d[idx + 3] = 255;
       }
     }
@@ -276,10 +304,116 @@ export class ProceduralTextureFactory {
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(64, 32);
-    tex.anisotropy = 8;
+    tex.channel = 1; // Bound to metric UV1!
+    tex.anisotropy = 16;
     tex.needsUpdate = true;
     this.baizeNormalCache = tex;
+    return tex;
+  }
+
+  /**
+   * Sub-0.06 mm Macro Worsted Wool Micro-Roughness Map (`tex.channel = 1` / `uv1`).
+   */
+  public static getWorstedBaizeRoughnessTexture(): THREE.CanvasTexture {
+    if (this.baizeRoughCache) return this.baizeRoughCache;
+    const S = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = S;
+    canvas.height = S;
+    const ctx = canvas.getContext('2d')!;
+    const img = ctx.createImageData(S, S);
+    const d = img.data;
+    const kYarn = (Math.PI * 2) / 8.0;
+
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        const twill = Math.cos((x + y) * (kYarn * 0.5));
+        const crown = Math.max(Math.cos(x * kYarn), Math.cos(y * kYarn));
+        const fuzz = (((x * 19349663) ^ (y * 83492791)) & 255) / 255 - 0.5;
+        // High matte wool roughness [208..252] -> [0.81..0.99]: yarn crowns catch subtle light, valleys stay deep matte!
+        const val = Math.max(204, Math.min(254, Math.round(232 - crown * 15 - twill * 8 + fuzz * 12)));
+        const idx = (y * S + x) * 4;
+        d[idx] = val;
+        d[idx + 1] = val;
+        d[idx + 2] = val;
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.channel = 1;
+    tex.anisotropy = 16;
+    tex.needsUpdate = true;
+    this.baizeRoughCache = tex;
+    return tex;
+  }
+
+  /**
+   * Cabinetmaker Hardwood Open-Pore Micro-Normal Map (`tex.channel = 1` / `uv1` at 10 tiles/m).
+   */
+  public static getHardwoodPoreNormalTexture(): THREE.CanvasTexture {
+    if (this.woodPoreNormalCache) return this.woodPoreNormalCache;
+    const S = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = S;
+    canvas.height = S;
+    const ctx = canvas.getContext('2d')!;
+
+    // Build heightfield canvas with elongated dark wood vessel pores along U
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, S, S);
+    let rng = 918273;
+    for (let i = 0; i < 1400; i++) {
+      rng = (rng * 1664525 + 1013904223) >>> 0;
+      const px = rng % S;
+      rng = (rng * 1664525 + 1013904223) >>> 0;
+      const py = rng % S;
+      const len = 10 + (rng % 26);
+      ctx.strokeStyle = i % 5 === 0 ? 'rgba(155,155,155,0.28)' : 'rgba(55,55,55,0.45)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + len, py + ((i % 3) - 1) * 0.4);
+      ctx.stroke();
+      if (px + len > S) {
+        ctx.beginPath();
+        ctx.moveTo(px - S, py);
+        ctx.lineTo(px - S + len, py);
+        ctx.stroke();
+      }
+    }
+
+    const src = ctx.getImageData(0, 0, S, S).data;
+    const out = ctx.createImageData(S, S);
+    const od = out.data;
+    for (let y = 0; y < S; y++) {
+      const ym = ((y - 1 + S) % S) * S;
+      const yp = ((y + 1) % S) * S;
+      const y0 = y * S;
+      for (let x = 0; x < S; x++) {
+        const xm = (x - 1 + S) % S;
+        const xp = (x + 1) % S;
+        const dx = (src[(y0 + xp) * 4] - src[(y0 + xm) * 4]) * 0.45;
+        const dy = (src[(yp + x) * 4] - src[(ym + x) * 4]) * 0.85;
+        const idx = (y0 + x) * 4;
+        od[idx] = Math.max(0, Math.min(255, Math.round(128 - dx)));
+        od[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy)));
+        od[idx + 2] = 248;
+        od[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(out, 0, 0);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.channel = 1;
+    tex.anisotropy = 16;
+    tex.needsUpdate = true;
+    this.woodPoreNormalCache = tex;
     return tex;
   }
 
@@ -288,8 +422,8 @@ export class ProceduralTextureFactory {
     colorPreset: ClothColorPreset,
     discipline: DisciplineId
   ): THREE.CanvasTexture {
-    const W = 2048;
-    const H = 1024;
+    const W = 4096;
+    const H = 2048;
     const canvas = document.createElement('canvas');
     canvas.width = W;
     canvas.height = H;
@@ -299,18 +433,39 @@ export class ProceduralTextureFactory {
     ctx.fillStyle = baseHex;
     ctx.fillRect(0, 0, W, H);
 
-    // Overhead luminaire soft rectangular falloff
-    const canopyGrad = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.08, W * 0.5, H * 0.5, W * 0.68);
-    canopyGrad.addColorStop(0, 'rgba(255, 252, 240, 0.06)');
-    canopyGrad.addColorStop(0.7, 'rgba(0, 0, 0, 0.0)');
-    canopyGrad.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
-    ctx.fillStyle = canopyGrad;
+    // Subtle 3-shade overhead billiard chandelier spotlight falloff (rich saturated center, deep vignette toward rails)
+    for (const cxFrac of [0.23, 0.5, 0.77]) {
+      const spot = ctx.createRadialGradient(
+        W * cxFrac,
+        H * 0.5,
+        W * 0.02,
+        W * cxFrac,
+        H * 0.5,
+        W * 0.28
+      );
+      spot.addColorStop(0, 'rgba(255, 246, 220, 0.055)');
+      spot.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+      ctx.fillStyle = spot;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    const edgeVig = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.22, W * 0.5, H * 0.5, W * 0.66);
+    edgeVig.addColorStop(0, 'rgba(0, 0, 0, 0.0)');
+    edgeVig.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+    ctx.fillStyle = edgeVig;
     ctx.fillRect(0, 0, W, H);
 
-    // Directional brushed wool nap lines
-    ctx.strokeStyle = 'rgba(255,255,255,0.013)';
+    // Fine directional brushed worsted wool nap lines + subtle micro-grain
+    ctx.strokeStyle = 'rgba(255,255,255,0.016)';
     ctx.lineWidth = 1;
-    for (let y = 0; y < H; y += 2) {
+    for (let y = 0; y < H; y += 3) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,0.024)';
+    for (let y = 1; y < H; y += 3) {
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(W, y);
@@ -322,14 +477,14 @@ export class ProceduralTextureFactory {
     const scalePxPerMX = W / table.playLength;
     const scalePxPerMZ = H / table.playWidth;
 
-    // Baked K-66 Cushion-Nose Overhang Soft Shadow Skirt
-    const aoMarginX = Math.round(0.052 * scalePxPerMX);
-    const aoMarginY = Math.round(0.052 * scalePxPerMZ);
+    // Deep K-66 Cushion-Nose Overhang Soft Contact AO Skirt
+    const aoMarginX = Math.round(0.058 * scalePxPerMX);
+    const aoMarginY = Math.round(0.058 * scalePxPerMZ);
 
     const drawEdgeAO = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
       const g = ctx.createLinearGradient(x0, y0, x1, y1);
-      g.addColorStop(0, 'rgba(0, 0, 0, 0.44)');
-      g.addColorStop(0.42, 'rgba(0, 0, 0, 0.14)');
+      g.addColorStop(0, 'rgba(0, 0, 0, 0.56)');
+      g.addColorStop(0.38, 'rgba(0, 0, 0, 0.20)');
       g.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
       ctx.fillStyle = g;
       ctx.fillRect(rx, ry, rw, rh);
@@ -339,10 +494,27 @@ export class ProceduralTextureFactory {
     drawEdgeAO(0, 0, aoMarginX, 0, 0, 0, aoMarginX, H);
     drawEdgeAO(W, 0, W - aoMarginX, 0, W - aoMarginX, 0, aoMarginX, H);
 
-    // Regulation Cloth Lines & Spots
-    ctx.strokeStyle = 'rgba(242, 244, 236, 0.56)';
-    ctx.fillStyle = 'rgba(242, 244, 236, 0.68)';
-    ctx.lineWidth = 2.4;
+    // Pocket Mouth Subtle Wear & Deep Throat Shadow Vignettes
+    if (table.hasPockets) {
+      for (const p of table.pockets) {
+        const px = toPxX(p.fallCenterX);
+        const py = toPxY(p.fallCenterZ);
+        const pr = p.fallRadius * scalePxPerMX * 2.1;
+        const pg = ctx.createRadialGradient(px, py, pr * 0.35, px, py, pr);
+        pg.addColorStop(0, 'rgba(0, 0, 0, 0.55)');
+        pg.addColorStop(0.6, 'rgba(0, 0, 0, 0.18)');
+        pg.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+        ctx.fillStyle = pg;
+        ctx.beginPath();
+        ctx.arc(px, py, pr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Regulation Cloth Lines & Spots (4096px razor-sharp crispness)
+    ctx.strokeStyle = 'rgba(242, 244, 236, 0.52)';
+    ctx.fillStyle = 'rgba(242, 244, 236, 0.66)';
+    ctx.lineWidth = 3.4;
 
     if (discipline === 'snooker15' || discipline === 'snooker6') {
       const bx = toPxX(table.headStringX);

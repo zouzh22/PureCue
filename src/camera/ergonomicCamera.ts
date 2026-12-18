@@ -35,19 +35,18 @@ export interface ControllerCallbacks {
 }
 
 /**
- * PureCue V3 First-Person Raw-Mouse & Camera-Relative Chord Controller:
+ * PureCue V4 ShootersPool-Authentic Spherical Cue-Ball Orbit & Camera-Relative Controller:
  *
- * Key Invariants Guaranteed Across ALL 360° Camera Orientations & Postures:
- * 1. Zero-Lag Input: Processes immediate frame deltas with zero raycast horizon singularities
- *    and zero IPC backlog coasting.
- * 2. 100% Camera-Relative `Hold M + Move Mouse` Ball Placement:
- *    Extracts the live horizontal Screen-Right `(rx, rz)` and Screen-Forward `(fx, fz) = (rz, -rx)`
- *    vectors directly from `camera.matrixWorld` on every delta, so moving the mouse Right/Up/Left/Down
- *    ALWAYS moves the ball Right/Forward/Left/Backward relative to what is currently on your screen,
- *    with smooth sliding around obstacle balls and zone boundaries.
- * 3. 100% View-Aligned `Hold V + Move Mouse` & `WASD` Free Perspective:
- *    NEVER resets `freeWalkYaw` to world origin `(0, 0)`. Turning your view and then holding `V`
- *    (or pressing `WASD`) ALWAYS translates strictly along your NEW current viewing direction.
+ * 1. Unlimited 360° Horizontal Rotation (`aimAzimuthRad` unclamped in `(-∞, +∞)`):
+ *    Players can spin freely 360° on ANY shot (including break shots).
+ * 2. True Cue-Ball Centered Spherical Vertical Orbit (`orbitPitchDeg` in `[3.2°, 76.0°]`):
+ *    Moving Mouse Y orbits the camera smoothly on a sphere centered at the Cue Ball—from ultra-low
+ *    `3.2°` chin-on-cue macro aiming all the way up to `76°` tactical bird's-eye survey—with
+ *    unified non-inverted gaze pitch (`dy > 0` pitches gaze down = camera rises up over cue ball;
+ *    `dy < 0` pitches gaze up = camera lowers down behind cue shaft).
+ * 3. Natural Progressive Stroke Kinematics (`Hold S + Mouse`):
+ *    Zero-crossing interpolated velocity with physical backswing speed envelope so soft touch shots,
+ *    crisp `1.8~2.6 m/s` positional strokes, and full `30cm` power breaks feel natural and weighty.
  */
 export class ErgonomicCameraController {
   public camera: THREE.PerspectiveCamera;
@@ -55,8 +54,13 @@ export class ErgonomicCameraController {
   public ergonomics: CameraErgonomicsConfig;
 
   public posture: PlayerPosture = 'stance';
-  public aimAzimuthRad = 0;
-  public pitchTiltRad = 0;
+  public menuCinemaActive = false;
+  private cinemaAngleRad = -0.58;
+
+  public aimAzimuthRad = 0; // Unclamped (-inf, +inf) 360° rotation!
+  public orbitPitchDeg = 8.5; // Continuous spherical orbit elevation [3.2° .. 76.0°] around cue ball!
+  private smoothedOrbitPitchDeg = 8.5;
+
   public userElevationDeg = 0;
   public effectiveElevationDeg = 0;
   public bridgeDistanceM = 0.24;
@@ -64,16 +68,16 @@ export class ErgonomicCameraController {
   public tipOffsetY = 0;
 
   public lockedSpeedCapMs = 0;
-  public selectedSpeedMs = 2.8;
+  public selectedSpeedMs = 2.4;
 
   public pullBackMeters = 0;
-  public isStrokingMode = false; // Hold 'S'
-  public isAdjustingSpin = false; // Hold 'E'
-  public isAdjustingBridge = false; // Hold 'B'
-  public isFreeViewing = false; // Hold 'V'
-  public isMovingBallKey = false; // Hold 'M'
-  public isHoldingHelp = false; // Hold 'H'
-  public isZoomDragging = false; // Hold LMB
+  public isStrokingMode = false;
+  public isAdjustingSpin = false;
+  public isAdjustingBridge = false;
+  public isFreeViewing = false;
+  public isMovingBallKey = false;
+  public isHoldingHelp = false;
+  public isZoomDragging = false;
   public isPointerLocked = false;
 
   public lastSpinEditTime = -9999;
@@ -82,7 +86,6 @@ export class ErgonomicCameraController {
   public zoomFovOffsetDeg = 0;
   public sandboxDragEnabled = false;
 
-  private stanceBlend = 1.0;
   public freeWalkPos = new THREE.Vector3(-2.1, 0.82, 0);
   public freeWalkYaw = 0;
   public freeWalkPitch = -0.28;
@@ -96,7 +99,7 @@ export class ErgonomicCameraController {
 
   private animStrokeActive = false;
   private animStrokeTime = 0;
-  private animTargetSpeedMs = 2.8;
+  private animTargetSpeedMs = 2.4;
 
   private keysDown = new Set<string>();
   private hasLastClientPos = false;
@@ -104,8 +107,6 @@ export class ErgonomicCameraController {
   private lastClientY = 0;
   private activeMoveBallId: number | null = null;
 
-  // Live scene snapshot references updated every frame so immediate mouse deltas
-  // can translate balls in 0ms without frame-delayed NDC raycast artifacts!
   private liveBallsRef: BallState[] = [];
   private liveActiveCueBallId = 0;
   private liveTableRef: TableBlueprint | null = null;
@@ -130,7 +131,6 @@ export class ErgonomicCameraController {
 
   public alignAimTowardPoint(cueBallPos: Vec3, targetX: number, targetZ: number): void {
     this.aimAzimuthRad = Math.atan2(targetZ - cueBallPos.z, targetX - cueBallPos.x);
-    this.pitchTiltRad = 0;
     this.callbacks.onAimOrSpinChanged();
   }
 
@@ -140,6 +140,10 @@ export class ErgonomicCameraController {
     this.userElevationDeg = 0;
     this.bridgeDistanceM = 0.24;
     this.callbacks.onAimOrSpinChanged();
+  }
+
+  public snapOrbitNow(): void {
+    this.smoothedOrbitPitchDeg = this.orbitPitchDeg;
   }
 
   public requestTablePointerLock(): void {
@@ -154,18 +158,22 @@ export class ErgonomicCameraController {
         if (req && typeof (req as Promise<void>).catch === 'function') {
           (req as Promise<void>).catch(() => {
             try {
-              const fallback = this.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
+              const fallback = this.domElement.requestPointerLock?.() as unknown as
+                | Promise<void>
+                | undefined;
               if (fallback && typeof fallback.catch === 'function') {
                 fallback.catch(() => {});
               }
             } catch {
-              // Ignore browser gesture requirement until next canvas click
+              // Ignore browser gesture check
             }
           });
         }
       } catch {
         try {
-          const fallback = this.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
+          const fallback = this.domElement.requestPointerLock?.() as unknown as
+            | Promise<void>
+            | undefined;
           if (fallback && typeof fallback.catch === 'function') {
             fallback.catch(() => {});
           }
@@ -177,6 +185,7 @@ export class ErgonomicCameraController {
   }
 
   public releasePointerLock(): void {
+    document.body.classList.remove('pointer-locked');
     if (document.pointerLockElement || this.isPointerLocked) {
       try {
         document.exitPointerLock();
@@ -202,59 +211,54 @@ export class ErgonomicCameraController {
     if (p === 'free_walk' && this.posture !== 'free_walk') {
       this.camera.updateMatrixWorld();
       this.freeWalkPos.copy(this.camera.position);
-      // Lift smoothly to comfortable standing/walking eye height if coming from low 15cm stance
-      if (this.freeWalkPos.y < 0.62) {
-        this.freeWalkPos.y = 0.72;
+      if (this.freeWalkPos.y < 0.58) {
+        this.freeWalkPos.y = 0.68;
       }
       const dir = new THREE.Vector3();
       this.camera.getWorldDirection(dir);
-      // Preserve exact horizontal viewing direction (even if coming from overhead_2d!)
       const horizLen = Math.hypot(dir.x, dir.z);
       if (horizLen > 1e-3) {
         this.freeWalkYaw = Math.atan2(dir.z, dir.x);
-        this.freeWalkPitch = Math.max(-0.55, Math.min(0.45, Math.asin(Math.max(-0.95, Math.min(0.95, dir.y)))));
+        this.freeWalkPitch = Math.max(
+          -0.85,
+          Math.min(0.45, Math.asin(Math.max(-0.95, Math.min(0.95, dir.y))))
+        );
       } else {
         this.freeWalkYaw = this.aimAzimuthRad;
         this.freeWalkPitch = -0.26;
       }
-    } else if ((p === 'stance' || p === 'standing_line') && this.posture === 'free_walk') {
-      // If returning from free_walk back into stance, naturally align cue aim toward where the player
-      // walked behind the cue ball (if looking roughly across the cue ball), keeping transition seamless!
-      const cb = this.liveBallsRef.find(
-        (b) => b.id === this.liveActiveCueBallId && b.phase !== 'potted'
-      );
-      if (cb) {
-        const toCbX = cb.pos.x - this.freeWalkPos.x;
-        const toCbZ = cb.pos.z - this.freeWalkPos.z;
-        const distToCb = Math.hypot(toCbX, toCbZ);
-        if (distToCb > 0.18) {
-          const angleToCb = Math.atan2(toCbZ, toCbX);
-          let diff = angleToCb - this.freeWalkYaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          // If the player was looking toward the cue ball (within ±45°), adopt their new sightline!
-          if (Math.abs(diff) < Math.PI * 0.28) {
-            this.aimAzimuthRad = this.freeWalkYaw;
-            this.callbacks.onAimOrSpinChanged();
+    } else if (p === 'standing_line') {
+      this.orbitPitchDeg = 28.0;
+    } else if (p === 'stance') {
+      if (this.posture === 'standing_line' || this.orbitPitchDeg > 22) {
+        this.orbitPitchDeg = 8.5;
+      }
+      if (this.posture === 'free_walk') {
+        const cb = this.liveBallsRef.find(
+          (b) => b.id === this.liveActiveCueBallId && b.phase !== 'potted'
+        );
+        if (cb) {
+          const toCbX = cb.pos.x - this.freeWalkPos.x;
+          const toCbZ = cb.pos.z - this.freeWalkPos.z;
+          if (Math.hypot(toCbX, toCbZ) > 0.18) {
+            const angleToCb = Math.atan2(toCbZ, toCbX);
+            let diff = angleToCb - this.freeWalkYaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            if (Math.abs(diff) < Math.PI * 0.28) {
+              this.aimAzimuthRad = this.freeWalkYaw;
+              this.callbacks.onAimOrSpinChanged();
+            }
           }
         }
       }
     }
-    if (p === 'stance') {
-      this.pitchTiltRad = 0;
-    }
     this.posture = p;
   }
 
-  /**
-   * Computes the exact horizontal Screen-Right `(rx, rz)` and Screen-Forward `(fx, fz)` unit vectors
-   * from the live camera world matrix. Works identically across Stance, Standing, Free-Walk,
-   * AND 90° straight-down Overhead 2D view with zero gimbal lock.
-   */
   public getCameraHorizontalBasis(): { rx: number; rz: number; fx: number; fz: number } {
     this.camera.updateMatrixWorld();
     const e = this.camera.matrixWorld.elements;
-    // Column 0 of camera.matrixWorld is world-space Camera Right (+X_screen)
     let rx = e[0];
     let rz = e[2];
     const rLen = Math.hypot(rx, rz);
@@ -265,7 +269,6 @@ export class ErgonomicCameraController {
       rx = -Math.sin(this.aimAzimuthRad);
       rz = Math.cos(this.aimAzimuthRad);
     }
-    // In Three.js Y-up right-handed coordinates: WorldUp (0,1,0) × ScreenRight (rx, 0, rz) = (rz, 0, -rx)
     const fx = rz;
     const fz = -rx;
     return { rx, rz, fx, fz };
@@ -285,8 +288,30 @@ export class ErgonomicCameraController {
     this.liveBallInHandZone = ballInHandZone;
     this.liveCanPlayerAim = canPlayerAim;
 
+    // Live Animated 3D Main Menu Camera Orbit!
+    if (this.menuCinemaActive) {
+      this.cinemaAngleRad += dt * 0.11;
+      const radX = table.playLength * 0.68 + 0.65;
+      const radZ = table.playWidth * 0.72 + 0.62;
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = 40;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(
+        Math.cos(this.cinemaAngleRad) * radX,
+        0.74 + Math.sin(this.cinemaAngleRad * 0.7) * 0.12,
+        Math.sin(this.cinemaAngleRad) * radZ
+      );
+      this.camera.lookAt(table.playLength * 0.08, 0.04, 0);
+      return;
+    }
+
     const cueBall =
-      balls.find((b) => b.id === activeCueBallId && b.phase !== 'potted') ?? balls[0];
+      balls.find(
+        (b) =>
+          b.id === activeCueBallId &&
+          b.phase !== 'potted' &&
+          b.phase !== 'falling_pocket'
+      ) ?? balls.find((b) => b.phase !== 'potted' && b.phase !== 'falling_pocket');
 
     const minGuardDeg = cueBall
       ? this.computeMinimumClearanceElevation(cueBall, balls, table, this.aimAzimuthRad)
@@ -322,9 +347,6 @@ export class ErgonomicCameraController {
       this.pullBackMeters += (0 - this.pullBackMeters) * Math.min(1, dt * 16);
     }
 
-    const targetStanceBlend = this.posture === 'stance' ? 1.0 : 0.0;
-    this.stanceBlend += (targetStanceBlend - this.stanceBlend) * Math.min(1, dt * 11);
-
     if (this.posture === 'overhead_2d') {
       const fov = 39;
       this.camera.fov = fov;
@@ -340,7 +362,7 @@ export class ErgonomicCameraController {
     this.camera.up.set(0, 1, 0);
 
     if (this.posture === 'free_walk') {
-      const fov = Math.max(20, Math.min(64, this.ergonomics.surveyFovDeg + this.zoomFovOffsetDeg));
+      const fov = Math.max(18, Math.min(64, this.ergonomics.surveyFovDeg + this.zoomFovOffsetDeg));
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
       this.camera.position.copy(this.freeWalkPos);
@@ -355,6 +377,10 @@ export class ErgonomicCameraController {
 
     if (!cueBall) return;
 
+    // Smoothly track user's spherical orbit pitch around the cue ball [3.2° .. 76.0°]
+    this.smoothedOrbitPitchDeg +=
+      (this.orbitPitchDeg - this.smoothedOrbitPitchDeg) * Math.min(1, dt * 24);
+
     const az = this.aimAzimuthRad;
     const fx = Math.cos(az);
     const fz = Math.sin(az);
@@ -363,50 +389,51 @@ export class ErgonomicCameraController {
 
     const chinM = this.ergonomics.chinHeightCm * 0.01;
     const eyeOffsetM = this.ergonomics.dominantEyeOffsetMm * 0.001;
-    const elevRad = (this.effectiveElevationDeg * Math.PI) / 180;
-    const elevSin = Math.sin(elevRad);
-    const elevLiftM = elevSin * 0.62;
+
+    // Combine user camera orbit pitch with cue-butt elevation clearance when jacked up > 6 deg
+    const cueElevRad = (this.effectiveElevationDeg * Math.PI) / 180;
+    const cueElevSin = Math.sin(cueElevRad);
+    const minPitchForCueDeg = this.effectiveElevationDeg * 0.58 + 3.2;
+    const effPitchDeg = Math.max(this.smoothedOrbitPitchDeg, minPitchForCueDeg);
+    const phiRad = (effPitchDeg * Math.PI) / 180;
+
+    // Normalized orbit height parameter t in [0, 1]
+    const tOrbit = Math.max(0, Math.min(1, (effPitchDeg - 3.2) / (76.0 - 3.2)));
+
+    // Spherical radius D(phi) centered on cueBall.pos:
+    // Tight 0.58~0.68m behind bridge at low aiming angle -> expands smoothly to 1.68m high bird's-eye survey
+    const baseStanceDist = 0.32 + this.bridgeDistanceM + chinM * 0.7;
+    const sphereRadius = baseStanceDist + 1.04 * Math.pow(tOrbit, 0.85);
+
+    const horizBack = Math.cos(phiRad) * sphereRadius;
+    const vertOffset = Math.sin(phiRad) * sphereRadius + chinM * 0.32 * (1 - tOrbit);
+
     const elevSideClearM =
       this.effectiveElevationDeg > 6
-        ? -Math.sin(((this.effectiveElevationDeg - 6) * Math.PI) / 180) * 0.105
+        ? -Math.sin(((this.effectiveElevationDeg - 6) * Math.PI) / 180) * 0.1 * (1 - tOrbit * 0.6)
         : 0;
+    const latOffset = (eyeOffsetM + elevSideClearM) * (1 - tOrbit * 0.7);
 
-    const stanceDistBack = (0.34 + this.bridgeDistanceM + chinM * 0.85) * (1 + 0.1 * elevSin);
-    const pitchLift = this.ergonomics.lockPitchInStance
-      ? 0
-      : Math.max(-0.03, this.pitchTiltRad * 0.24);
-    const stanceEyeY = cueBall.pos.y + chinM + 0.03 + elevLiftM + pitchLift;
+    const camX = cueBall.pos.x - fx * horizBack + rx * latOffset;
+    const camZ = cueBall.pos.z - fz * horizBack + rz * latOffset;
+    const camY = Math.max(cueBall.pos.y + 0.022, cueBall.pos.y + vertOffset);
+    this.camera.position.set(camX, camY, camZ);
 
-    const standDistBack = 1.26;
-    const standEyeY = 0.66 + this.pitchTiltRad * 0.45;
-
-    const b = this.stanceBlend;
-    const distBack = standDistBack + (stanceDistBack - standDistBack) * b;
-    const eyeY = Math.max(cueBall.pos.y + 0.025, standEyeY + (stanceEyeY - standEyeY) * b);
-    const latOffset = (eyeOffsetM + elevSideClearM) * b;
-
-    const camX = cueBall.pos.x - fx * distBack + rx * latOffset;
-    const camZ = cueBall.pos.z - fz * distBack + rz * latOffset;
-    this.camera.position.set(camX, eyeY, camZ);
-
-    const rawFocusDist = this.computeNaturalGazeDistance(cueBall, balls, fx, fz);
-    const elevGazeWeight = Math.min(0.94, elevSin * 1.35) * b;
-    const focusDist = rawFocusDist * (1 - elevGazeWeight) + 0.15 * elevGazeWeight;
-    const lookDist = 0.85 + (focusDist - 0.85) * b;
-    const pitchLookY =
-      this.ergonomics.lockPitchInStance && b > 0.8 ? 0 : this.pitchTiltRad * 0.42;
-    const lookY = cueBall.pos.y * (1.12 * b + 0.65 * (1 - b)) + pitchLookY;
-
+    // Spherical Pivot Gaze Target:
+    // Anchored near the Cue Ball so rotating Left/Right/Up/Down truly pivots AROUND the Cue Ball!
+    // At low aiming angles (tOrbit -> 0), shifts slightly ahead along the shot line (0.24m) for comfortable down-table sight;
+    // as you orbit upward (tOrbit -> 1), locks straight onto cueBall.pos!
+    const forwardLeadM = 0.24 * Math.pow(1 - tOrbit, 1.5) * (1 - cueElevSin * 0.5);
     this.camera.lookAt(
-      cueBall.pos.x + fx * lookDist + rx * latOffset * 0.25,
-      lookY,
-      cueBall.pos.z + fz * lookDist + rz * latOffset * 0.25
+      cueBall.pos.x + fx * forwardLeadM + rx * latOffset * 0.2,
+      cueBall.pos.y * 1.05,
+      cueBall.pos.z + fz * forwardLeadM + rz * latOffset * 0.2
     );
 
     const baseFov =
-      this.ergonomics.surveyFovDeg +
-      (this.ergonomics.stanceFovDeg - this.ergonomics.surveyFovDeg) * b;
-    const finalFov = Math.max(19, Math.min(62, baseFov + this.zoomFovOffsetDeg));
+      this.ergonomics.stanceFovDeg +
+      (this.ergonomics.surveyFovDeg - this.ergonomics.stanceFovDeg) * tOrbit;
+    const finalFov = Math.max(15, Math.min(62, baseFov + this.zoomFovOffsetDeg));
     if (Math.abs(this.camera.fov - finalFov) > 0.02) {
       this.camera.fov = finalFov;
       this.camera.updateProjectionMatrix();
@@ -420,13 +447,13 @@ export class ErgonomicCameraController {
     activeCueBallId: number
   ): void {
     if (this.posture === 'overhead_2d' || this.posture === 'free_walk') return;
-    if (simTime < 0.32) return;
+    if (simTime < 0.34) return;
 
-    const riseAlpha = Math.min(1, (simTime - 0.32) / 0.85);
+    const riseAlpha = Math.min(1, (simTime - 0.34) / 0.9);
     const smoothRise = riseAlpha * riseAlpha * (3 - 2 * riseAlpha);
 
-    if (smoothRise > 0.05 && this.camera.position.y < 0.58) {
-      this.camera.position.y += (0.58 - this.camera.position.y) * Math.min(1, dt * 2.4);
+    if (smoothRise > 0.05 && this.camera.position.y < 0.56) {
+      this.camera.position.y += (0.56 - this.camera.position.y) * Math.min(1, dt * 2.2);
     }
 
     const cb = balls.find((b) => b.id === activeCueBallId && b.phase !== 'potted');
@@ -437,7 +464,7 @@ export class ErgonomicCameraController {
       this.camera.getWorldDirection(curDir);
       const curTarget = this.camera.position.clone().addScaledVector(curDir, 1.8);
       const desiredTarget = new THREE.Vector3(focusX, cb.radius, focusZ);
-      curTarget.lerp(desiredTarget, Math.min(1, dt * 3.2));
+      curTarget.lerp(desiredTarget, Math.min(1, dt * 3.0));
       this.camera.lookAt(curTarget);
     }
   }
@@ -445,6 +472,7 @@ export class ErgonomicCameraController {
   private bindEvents(): void {
     document.addEventListener('pointerlockchange', () => {
       this.isPointerLocked = document.pointerLockElement === this.domElement;
+      document.body.classList.toggle('pointer-locked', this.isPointerLocked);
     });
 
     (window as unknown as Record<string, unknown>).__NATIVE_MOUSE_DELTA__ = (
@@ -474,6 +502,13 @@ export class ErgonomicCameraController {
 
       if (this.callbacks.isMenuOpen()) return;
       this.keysDown.add(e.code);
+
+      if (
+        !this.isPointerLocked &&
+        (window as unknown as Record<string, unknown>).__IS_NATIVE_MACOS_APP__
+      ) {
+        this.requestTablePointerLock();
+      }
 
       if (e.code === 'KeyG' && !e.repeat) {
         this.callbacks.onCycleAimAidPreset();
@@ -519,10 +554,15 @@ export class ErgonomicCameraController {
         this.setPosture(this.posture === 'overhead_2d' ? 'stance' : 'overhead_2d');
       } else if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
-        if (this.posture === 'stance') this.setPosture('standing_line');
-        else this.setPosture('stance');
+        if (this.posture === 'free_walk' || this.posture === 'overhead_2d') {
+          this.setPosture('stance');
+        } else if (this.orbitPitchDeg < 18) {
+          this.orbitPitchDeg = 30.0;
+        } else {
+          this.orbitPitchDeg = 8.5;
+        }
       } else if (e.code === 'KeyZ' && !e.repeat) {
-        this.zoomFovOffsetDeg = this.zoomFovOffsetDeg < -8 ? 0 : -18;
+        this.zoomFovOffsetDeg = this.zoomFovOffsetDeg < -8 ? 0 : -20;
       } else if (e.code === 'KeyC' && !e.repeat) {
         this.callbacks.onChalkCue();
       } else if (e.code === 'KeyR' && !e.repeat) {
@@ -591,7 +631,6 @@ export class ErgonomicCameraController {
       if (e.button === 0) {
         this.isZoomDragging = true;
       } else if (e.button === 2) {
-        // Right mouse drag = intuitive free camera translation around current view!
         this.isFreeViewing = true;
         if (this.posture !== 'free_walk') {
           this.setPosture('free_walk');
@@ -638,15 +677,15 @@ export class ErgonomicCameraController {
         if (this.callbacks.isMenuOpen()) return;
         e.preventDefault();
         if (this.isFreeViewing && this.posture === 'free_walk') {
-          // Holding V + Wheel smoothly adjusts camera height!
           this.freeWalkPos.y = Math.max(
-            0.16,
+            0.14,
             Math.min(2.35, this.freeWalkPos.y - e.deltaY * 0.0018 * this.ergonomics.freeLookSensitivity)
           );
           return;
         }
+        // Allow deep macro zoom (-25 deg -> 16 deg ultra-telephoto macro inspection of cloth & balls!)
         this.zoomFovOffsetDeg = Math.max(
-          -23,
+          -25,
           Math.min(14, this.zoomFovOffsetDeg + e.deltaY * 0.018 * this.ergonomics.zoomSensitivity)
         );
       },
@@ -690,51 +729,71 @@ export class ErgonomicCameraController {
     this.lateralAccumPx = 0;
   }
 
+  /**
+   * Realistic Progressive Billiard Cue Delivery Kinematics:
+   * - Physical travel scale `0.00095 m/px` gives realistic backswing feel (~100px = 9.5cm, ~320px = 30cm).
+   * - Exact zero-crossing interpolation at `pull = 0` eliminates single-frame overshoot spikes.
+   * - Backswing length naturally bounds peak cue speed (a 5cm short tap cannot accidentally fire a 10m/s break!).
+   * - Progressive Gamma (~1.35) places ordinary relaxed strokes cleanly in `1.4 ~ 2.6 m/s` positional range.
+   */
   public feedManualStrokeDelta(dyPx: number, dxPx = 0): void {
     if (!this.isStrokingMode || this.animStrokeActive) return;
 
     const dirSign = this.ergonomics.invertPullDirection ? -1 : 1;
     const strokeGain = this.ergonomics.strokeSpeedSensitivity;
-    const deltaPull = dyPx * 0.00145 * dirSign * strokeGain;
+    const deltaPull = dyPx * 0.00095 * dirSign * strokeGain;
     const prevPull = this.pullBackMeters;
     const nextPull = this.pullBackMeters + deltaPull;
     const now = performance.now();
 
     this.lateralAccumPx = this.lateralAccumPx * 0.85 + dxPx;
-    this.strokeHistory.push({ t: now, pullM: nextPull, latPx: this.lateralAccumPx });
-    if (this.strokeHistory.length > 24) this.strokeHistory.shift();
+    this.strokeHistory.push({ t: now, pullM: Math.max(0, nextPull), latPx: this.lateralAccumPx });
+    if (this.strokeHistory.length > 28) this.strokeHistory.shift();
 
     if (nextPull > this.maxPullDuringStrokeM) {
-      this.maxPullDuringStrokeM = nextPull;
+      this.maxPullDuringStrokeM = Math.min(0.36, nextPull);
     }
 
-    if (prevPull > 0.0035 && nextPull <= 0 && this.maxPullDuringStrokeM > 0.015) {
-      let lookback = this.strokeHistory[0];
-      for (let i = this.strokeHistory.length - 1; i >= 0; i--) {
-        if (now - this.strokeHistory[i].t <= 55) {
-          lookback = this.strokeHistory[i];
+    if (prevPull > 0.003 && nextPull <= 0 && this.maxPullDuringStrokeM > 0.014) {
+      // Exact linear zero-crossing time interpolation within final step
+      const prevSample =
+        this.strokeHistory.length >= 2
+          ? this.strokeHistory[this.strokeHistory.length - 2]
+          : { t: now - 12, pullM: prevPull };
+      const stepSpan = Math.max(1e-5, prevPull - nextPull);
+      const zeroFrac = Math.max(0.1, Math.min(1.0, prevPull / stepSpan));
+      const tImpact = prevSample.t + (now - prevSample.t) * zeroFrac;
+
+      // Look back over a smooth 55ms forward delivery window
+      let anchor = this.strokeHistory[0];
+      for (let i = this.strokeHistory.length - 2; i >= 0; i--) {
+        if (tImpact - this.strokeHistory[i].t <= 60 && this.strokeHistory[i].pullM > 0.005) {
+          anchor = this.strokeHistory[i];
         }
       }
-      const dtSec = Math.max(0.008, (now - lookback.t) * 0.001);
-      const rawVel = Math.max(0.15, (lookback.pullM - nextPull) / dtSec);
 
-      const normalized = Math.min(1.35, rawVel / 6.2);
-      let cueSpeedMs =
-        10.4 * Math.pow(normalized, this.ergonomics.strokePowerCurveGamma);
-      cueSpeedMs = Math.max(0.28, Math.min(11.4, cueSpeedMs));
+      const dtSec = Math.max(0.014, (tImpact - anchor.t) * 0.001);
+      const rawVel = Math.max(0.1, anchor.pullM / dtSec); // true meters/sec up to pull=0
+
+      const normalized = Math.min(1.25, rawVel / 6.5);
+      const gamma = Math.max(0.8, this.ergonomics.strokePowerCurveGamma);
+      const backswingCapMs = 0.55 + 22.5 * Math.pow(this.maxPullDuringStrokeM, 0.95);
+
+      let cueSpeedMs = Math.min(backswingCapMs, 7.4 * Math.pow(normalized, gamma));
+      cueSpeedMs = Math.max(0.22, Math.min(8.6, cueSpeedMs));
 
       if (this.lockedSpeedCapMs > 0) {
         cueSpeedMs = this.lockedSpeedCapMs;
       }
 
       const latErrRad = this.ergonomics.strictStrokeDeviation
-        ? Math.max(-0.035, Math.min(0.035, this.lateralAccumPx * 0.00026))
+        ? Math.max(-0.032, Math.min(0.032, this.lateralAccumPx * 0.00024))
         : 0;
-      const latDeg = (this.lateralAccumPx * 0.00026 * 180) / Math.PI;
+      const latDeg = (this.lateralAccumPx * 0.00024 * 180) / Math.PI;
       const backCm = Math.round(this.maxPullDuringStrokeM * 100);
       const absLat = Math.abs(latDeg);
       const tempoRatingZh =
-        absLat < 0.25 ? '出杆笔直' : absLat < 0.7 ? '轻微侧偏' : '出杆偏斜';
+        absLat < 0.25 ? '笔直' : absLat < 0.7 ? '微偏' : '偏斜';
 
       this.pullBackMeters = 0;
       this.isStrokingMode = false;
@@ -749,7 +808,7 @@ export class ErgonomicCameraController {
       return;
     }
 
-    this.pullBackMeters = Math.max(0, Math.min(0.35, nextPull));
+    this.pullBackMeters = Math.max(0, Math.min(0.36, nextPull));
   }
 
   public handleMouseDelta(dx: number, dy: number): void {
@@ -759,7 +818,7 @@ export class ErgonomicCameraController {
       this.keysDown.has('ControlLeft');
     const fineMult = fine ? this.ergonomics.fineAimMultiplier : 1.0;
 
-    // 1. Hold 'S' -> Real Cue Stroke
+    // 1. Hold 'S' -> Progressive Cue Stroke
     if (this.isStrokingMode) {
       this.feedManualStrokeDelta(dy, dx);
       return;
@@ -793,22 +852,22 @@ export class ErgonomicCameraController {
       return;
     }
 
-    // 4. Hold 'M' -> Direct 1:1 Camera-Relative Tangent-Plane Ball Placement (ZERO deadzone, ZERO jump!)
+    // 4. Hold 'M' -> 100% Camera-Relative Tangent-Plane Ball Placement
     if (this.isMovingBallKey) {
       this.applyDirectCameraRelativeBallMove(dx, dy, fineMult);
       return;
     }
 
-    // 5. Hold Left-Click + Mouse Y -> Smooth Optical Zoom (+ fine aim on Mouse X)
+    // 5. Hold Left-Click + Mouse Y -> Smooth Deep Macro Optical Zoom (+ fine aim on Mouse X)
     if (this.isZoomDragging) {
       this.zoomFovOffsetDeg = Math.max(
-        -23,
+        -25,
         Math.min(14, this.zoomFovOffsetDeg + dy * 0.085 * this.ergonomics.zoomSensitivity)
       );
       if (this.posture === 'free_walk') {
         this.freeWalkYaw += dx * 0.002 * this.ergonomics.aimYawSensitivity * fineMult;
       } else {
-        const zoomScale = Math.max(0.35, (this.camera.fov || 42) / 42);
+        const zoomScale = Math.max(0.28, (this.camera.fov || 41) / 41);
         this.aimAzimuthRad +=
           dx * 0.0018 * this.ergonomics.aimYawSensitivity * fineMult * zoomScale;
         this.callbacks.onAimOrSpinChanged();
@@ -823,10 +882,6 @@ export class ErgonomicCameraController {
       }
       const lookSens = this.ergonomics.freeLookSensitivity * fineMult;
       if (this.isFreeViewing) {
-        // 100% Camera-Local Planar Translation:
-        // Move mouse Right (dx > 0) -> camera moves RIGHT relative to CURRENT view!
-        // Move mouse Forward/Up (dy < 0) -> camera moves FORWARD along CURRENT view!
-        // NEVER overwrite freeWalkYaw!
         const fx = Math.cos(this.freeWalkYaw);
         const fz = Math.sin(this.freeWalkYaw);
         const rx = -fz;
@@ -840,29 +895,34 @@ export class ErgonomicCameraController {
         this.freeWalkPos.x = Math.max(-maxX, Math.min(maxX, this.freeWalkPos.x));
         this.freeWalkPos.z = Math.max(-maxZ, Math.min(maxZ, this.freeWalkPos.z));
       } else {
-        // Released V while in free_walk -> natural 360° 1:1 FPS head look!
         this.freeWalkYaw += dx * 0.0022 * this.ergonomics.aimYawSensitivity * fineMult;
         const ySign = this.ergonomics.invertAimY ? 1 : -1;
         this.freeWalkPitch = Math.max(
-          -1.25,
-          Math.min(0.85, this.freeWalkPitch + ySign * dy * 0.002 * this.ergonomics.aimYawSensitivity * fineMult)
+          -1.35,
+          Math.min(
+            0.85,
+            this.freeWalkPitch + ySign * dy * 0.002 * this.ergonomics.aimYawSensitivity * fineMult
+          )
         );
       }
       return;
     }
 
-    // 7. Default Immediate Raw-Mouse First-Person Aiming (Zero buttons required)
-    const zoomDamping = Math.max(0.38, (this.camera.fov || 42) / 42);
+    // 7. Default ShootersPool 360° Unlimited Cue-Ball Spherical Orbit:
+    //    - Mouse X: unlimited 360° azimuth around cue ball
+    //    - Mouse Y: unified non-inverted spherical pitch orbit [3.2° .. 76.0°] centered on cue ball!
+    const zoomDamping = Math.max(0.3, (this.camera.fov || 41) / 41);
     this.aimAzimuthRad +=
-      dx * 0.00175 * this.ergonomics.aimYawSensitivity * fineMult * zoomDamping;
+      dx * 0.0018 * this.ergonomics.aimYawSensitivity * fineMult * zoomDamping;
 
-    if (!this.ergonomics.lockPitchInStance || this.posture !== 'stance') {
-      const ySign = this.ergonomics.invertAimY ? 1 : -1;
-      this.pitchTiltRad = Math.max(
-        -0.22,
+    if (!this.ergonomics.lockPitchInStance) {
+      const yDir = this.ergonomics.invertAimY ? -1 : 1;
+      this.orbitPitchDeg = Math.max(
+        3.2,
         Math.min(
-          0.36,
-          this.pitchTiltRad + ySign * dy * 0.0013 * this.ergonomics.aimPitchSensitivity * fineMult
+          76.0,
+          this.orbitPitchDeg +
+            yDir * dy * 0.115 * this.ergonomics.aimPitchSensitivity * fineMult * zoomDamping
         )
       );
     }
@@ -881,7 +941,6 @@ export class ErgonomicCameraController {
       if (this.liveBallInHandZone && !this.sandboxDragEnabled) {
         this.activeMoveBallId = this.liveActiveCueBallId;
       } else {
-        // In sandbox mode, pick the ball closest to the center of the current camera sightline
         this.camera.updateMatrixWorld();
         const camPos = this.camera.position;
         const camDir = new THREE.Vector3();
@@ -917,8 +976,6 @@ export class ErgonomicCameraController {
       targetBall.pos.y - this.camera.position.y,
       targetBall.pos.z - this.camera.position.z
     );
-    // Gentle distance-proportional linear gain (~1.6mm per pixel at normal stance distance):
-    // responds from the VERY FIRST pixel and stops instantaneously when mouse stops!
     const gain = 0.00155 * Math.max(0.55, Math.min(2.1, distToCam * 0.85)) * fineMult;
 
     const nextX = targetBall.pos.x + (rx * dx + fx * -dy) * gain;
@@ -926,8 +983,6 @@ export class ErgonomicCameraController {
 
     const zone = this.sandboxDragEnabled ? 'anywhere' : this.liveBallInHandZone || 'anywhere';
     this.moveBallSafelyWithSliding(targetBall, nextX, nextZ, balls, table, zone);
-
-    // If moving the cue ball while in stance, smoothly keep camera aimed so cue ball never walks behind camera
     this.callbacks.onAimOrSpinChanged();
   }
 
@@ -969,7 +1024,6 @@ export class ErgonomicCameraController {
     const R = table.ballDiameter / 2;
     let { x, z } = this.clampToAllowedZone(rawX, rawZ, R, table, zone);
 
-    // Smoothly slide around obstacle balls rather than freezing dead on contact!
     const minSep = table.ballDiameter + 0.0012;
     for (let iter = 0; iter < 2; iter++) {
       for (const other of balls) {
@@ -996,29 +1050,6 @@ export class ErgonomicCameraController {
       ball.pos.z = z;
       ball.pos.y = R;
     }
-  }
-
-  private computeNaturalGazeDistance(
-    cueBall: BallState,
-    balls: BallState[],
-    fx: number,
-    fz: number
-  ): number {
-    let nearestForward = 1.45;
-    let found = false;
-    for (const b of balls) {
-      if (b.id === cueBall.id || b.phase === 'potted') continue;
-      const dx = b.pos.x - cueBall.pos.x;
-      const dz = b.pos.z - cueBall.pos.z;
-      const forward = dx * fx + dz * fz;
-      if (forward <= 0.05) continue;
-      const lateral = Math.abs(dx * -fz + dz * fx);
-      if (lateral / forward < 0.25 && (!found || forward < nearestForward)) {
-        nearestForward = forward;
-        found = true;
-      }
-    }
-    return Math.max(0.88, Math.min(2.15, found ? nearestForward * 0.92 : 1.45));
   }
 
   private computeMinimumClearanceElevation(
@@ -1068,7 +1099,6 @@ export class ErgonomicCameraController {
   private processContinuousKeyboard(dt: number, table: TableBlueprint): void {
     const fine = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
 
-    // Allow W / A / D directly from stance to enter free_walk seamlessly if player wants FPS WASD walking!
     if (
       this.posture !== 'free_walk' &&
       (this.keysDown.has('KeyW') || this.keysDown.has('KeyA') || this.keysDown.has('KeyD')) &&
@@ -1079,7 +1109,6 @@ export class ErgonomicCameraController {
 
     if (this.posture === 'free_walk') {
       const speed = (fine ? 0.68 : 2.15) * this.ergonomics.freeLookSensitivity * dt;
-      // Strictly aligned to current freeWalkYaw!
       const fx = Math.cos(this.freeWalkYaw);
       const fz = Math.sin(this.freeWalkYaw);
       const rx = -fz;
@@ -1102,7 +1131,7 @@ export class ErgonomicCameraController {
         this.freeWalkPos.z -= rz * speed;
       }
       if (this.keysDown.has('KeyQ') && !this.isAdjustingSpin) {
-        this.freeWalkPos.y = Math.max(0.16, this.freeWalkPos.y - speed * 0.55);
+        this.freeWalkPos.y = Math.max(0.14, this.freeWalkPos.y - speed * 0.55);
       }
 
       const maxX = table.playLength * 0.5 + 2.55;

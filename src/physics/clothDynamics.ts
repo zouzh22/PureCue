@@ -121,7 +121,8 @@ export function stepBallClothDynamics(
     const speed = Math.hypot(ball.vel.x, ball.vel.z);
     if (speed > LINEAR_STOP_EPS) {
       ball.phase = 'rolling';
-      const rollDecel = cloth.rollingFriction * GRAVITY * dt;
+      const settleBoost = speed < 0.085 ? 1 + 0.16 * (1 - speed / 0.085) : 1.0;
+      const rollDecel = cloth.rollingFriction * settleBoost * GRAVITY * dt;
       if (speed <= rollDecel) {
         ball.vel.x = 0;
         ball.vel.z = 0;

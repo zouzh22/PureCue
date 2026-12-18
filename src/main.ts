@@ -37,13 +37,13 @@ import { SceneManager } from './render/sceneManager';
 import { ReplayCameraMode, ShotReplaySystem } from './replay/replaySystem';
 import { PRO_DRILLS, TrainingDrill } from './rules/drills';
 import { CueSportRuleEngine } from './rules/ruleEngine';
-import { DISCIPLINE_META, StudioHUDController } from './ui/hudController';
+import { StudioHUDController } from './ui/hudController';
 
-const STORAGE_KEY = 'purecue_sim_prefs_v3';
+const STORAGE_KEY = 'purecue_sim_prefs_v4';
 
 export class PureCueApplication {
   public discipline: DisciplineId = 'heyball';
-  public mode: GameMode = 'vs_ai';
+  public mode: GameMode = 'practice';
   public aiDifficulty: AIDifficulty = 'semipro';
 
   public table: TableBlueprint;
@@ -112,7 +112,15 @@ export class PureCueApplication {
     this.replay = new ShotReplaySystem();
 
     this.hud = new StudioHUDController(hudRoot, {
+      onOpenMainMenuCinema: () => {
+        if (this.camCtrl) {
+          this.camCtrl.menuCinemaActive = true;
+          this.camCtrl.releasePointerLock();
+        }
+      },
       onResumePlay: () => {
+        this.camCtrl.menuCinemaActive = false;
+        this.camCtrl.snapOrbitNow();
         this.camCtrl.requestTablePointerLock();
       },
       onStartNewMatch: (d, m, ai) => this.startNewMatch(d, m, ai),
@@ -173,7 +181,7 @@ export class PureCueApplication {
       onSavePositionBookmark: () => {
         this.bookmarkedBalls = cloneBalls(this.physics.balls);
         this.syncHudSnapshot();
-        this.hud.showBanner('已保存当前球型快照', '可随时在菜单读取快照复现此残局');
+        this.hud.showBanner('已保存球型', '', 1200);
       },
       onLoadPositionBookmark: () => {
         if (!this.bookmarkedBalls || this.physics.isRunning()) return;
@@ -218,7 +226,7 @@ export class PureCueApplication {
       },
       onOpenReplay: (shotIdx) => {
         if (this.shotHistory.length === 0) {
-          this.hud.showBanner('暂无回放记录', '完成击球后按 P 即可进入 120Hz 多机位回放');
+          this.hud.showBanner('暂无回放', '', 1200);
           return;
         }
         this.camCtrl.releasePointerLock();
@@ -305,11 +313,11 @@ export class PureCueApplication {
             'off',
           ];
           const names: Record<AimAidPresetId, string> = {
-            standard_dual: '标准双线 (主瞄准线 + 接触圆环 + 目标球线)',
-            short_club: '俱乐部短虚线',
-            corridor_drill: '双轨球宽防蹭走廊',
-            pro_master: '大师全路线 (含 2 库解球反弹预测)',
-            off: '纯净拟真 (已关闭辅助线)',
+            standard_dual: '标准双线',
+            short_club: '短虚线',
+            corridor_drill: '球宽走廊',
+            pro_master: '双库全线',
+            off: '关闭辅助线',
           };
           const idx = order.indexOf(this.trainingAids.aimPreset);
           const next = order[(idx + 1) % order.length];
@@ -317,7 +325,7 @@ export class PureCueApplication {
           this.aimPredictionDirty = true;
           this.persistPrefs();
           this.syncHudSnapshot();
-          this.hud.showBanner(`辅助线模式：${names[next]}`, '按 G 键随时切换 · Esc 菜单可无级调节长短与配色', 1800);
+          this.hud.showBanner(names[next], '', 1100);
         },
         onAimOrSpinChanged: () => {
           this.aimPredictionDirty = true;
@@ -335,7 +343,13 @@ export class PureCueApplication {
     const canvasEl = this.sceneMgr.renderer.domElement;
     canvasEl.addEventListener('mousedown', () => this.audio.unlock());
 
-    this.startNewMatch('heyball', 'vs_ai', 'semipro');
+    this.startNewMatch('heyball', 'practice', 'semipro');
+    const autoStart =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).has('autostart');
+    if (!autoStart) {
+      this.hud.openMainMenu();
+    }
     this.exposeAutomationAPI();
     this.animate();
   }
@@ -426,10 +440,6 @@ export class PureCueApplication {
     this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
 
     this.syncHudSnapshot();
-    this.hud.showBanner(
-      DISCIPLINE_META[discipline].titleZh,
-      '移动鼠标瞄准 · 按住 S 推拉出杆 · 按住 V 平移视角 · 按住 M 摆球 · 按 K 打开 3D 球杆库'
-    );
   }
 
   public startTrainingDrill(drill: TrainingDrill): void {
@@ -456,7 +466,7 @@ export class PureCueApplication {
     this.autoAimAtNearestLegalTarget();
     this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
     this.syncHudSnapshot();
-    this.hud.showBanner(drill.titleZh, drill.coachingTipZh, 4200);
+    this.hud.showBanner(drill.titleZh, '', 1600);
   }
 
   private chalkActiveCue(): void {
@@ -595,7 +605,13 @@ export class PureCueApplication {
       return;
     }
 
-    this.hud.showBanner(outcome.bannerTitleZh, outcome.isFoul ? (outcome.foulReasonZh ?? '') : '');
+    if (outcome.bannerTitleZh) {
+      this.hud.showBanner(
+        outcome.bannerTitleZh,
+        outcome.isFoul ? outcome.bannerDetailZh : '',
+        1600
+      );
+    }
 
     if (outcome.foulDecisions && outcome.foulDecisions.length > 1) {
       this.camCtrl.releasePointerLock();
@@ -748,7 +764,8 @@ export class PureCueApplication {
         this.handleShotSettled();
       }
     } else {
-      this.sceneMgr.ballRenderer.setGuidesVisible(true);
+      const inCinemaMenu = this.camCtrl.menuCinemaActive;
+      this.sceneMgr.ballRenderer.setGuidesVisible(!inCinemaMenu);
       const canAim = this.canHumanShootNow();
       this.camCtrl.update(
         dt,
@@ -762,7 +779,7 @@ export class PureCueApplication {
       const cb = this.physics.balls.find(
         (b) => b.id === this.rules.activeCueBallId && b.phase !== 'potted'
       );
-      if (cb && !this.rules.frameOver) {
+      if (cb && !this.rules.frameOver && !inCinemaMenu) {
         this.sceneMgr.cueRenderer.updatePose(
           cb.pos,
           cb.radius,

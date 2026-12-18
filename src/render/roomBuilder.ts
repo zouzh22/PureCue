@@ -1,6 +1,39 @@
 import * as THREE from 'three';
 import { HallThemeId, TableBlueprint } from '../core/types';
+import { PbrAssetLoader } from './pbrAssetLoader';
 import { ProceduralTextureFactory } from './proceduralTextures';
+
+function placeHallGlbProp(
+  parent: THREE.Group,
+  modelName: 'armchair' | 'barstool' | 'side_table' | 'credenza' | 'wall_sconce' | 'picture_frame',
+  x: number,
+  y: number,
+  z: number,
+  rotY: number,
+  scale = 1.0
+): void {
+  const anchor = new THREE.Group();
+  anchor.position.set(x, y, z);
+  anchor.rotation.y = rotY;
+  anchor.scale.setScalar(scale);
+  parent.add(anchor);
+
+  PbrAssetLoader.loadGlbClone(`./assets/models/hall/${modelName}.glb`, (prop) => {
+    if (parent.userData.disposed) return;
+    prop.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+        const mat = m.material as THREE.MeshStandardMaterial;
+        if (mat && 'envMapIntensity' in mat) {
+          mat.envMapIntensity = 0.85;
+        }
+      }
+    });
+    anchor.add(prop);
+  });
+}
 
 /**
  * PureCue V3 True 3D Architectural Billiard Venue Builder:
@@ -114,11 +147,11 @@ function buildClassicWalnutClub3D(
     clearcoatRoughness: 0.32,
   });
 
-  // Heritage matte British club olive-taupe plaster (calm, glare-free gallery backdrop behind balls!)
+  // Moody Low-Key British Club Olive-Charcoal Plaster (Dramatic ShootersPool spotlight contrast!)
   const upperWallMat = new THREE.MeshStandardMaterial({
-    color: 0x3b3d38,
-    roughness: 0.88,
-    envMapIntensity: 0.35,
+    color: 0x262925,
+    roughness: 0.91,
+    envMapIntensity: 0.22,
   });
 
   const brassMat = new THREE.MeshPhysicalMaterial({
@@ -280,125 +313,35 @@ function buildClassicWalnutClub3D(
     group.add(lens);
   }
 
-  // Balanced Warm Architectural Wash Lights
+  // Moody Low-Key Architectural Accent Wash (keeps walls in atmospheric shadow so the emerald table glows!)
   for (const [lx, lz, inten] of [
-    [-3.6, -4.0, 5.2],
-    [3.6, -4.0, 5.2],
-    [-3.6, 4.0, 5.2],
-    [3.6, 4.0, 5.2],
-    [-5.4, -1.9, 5.6],
-    [-5.4, 1.9, 5.6],
-    [5.4, -1.9, 5.6],
-    [5.4, 1.9, 5.6],
+    [-3.8, -4.1, 1.35],
+    [3.8, -4.1, 1.35],
+    [-3.8, 4.1, 1.35],
+    [3.8, 4.1, 1.35],
+    [-5.5, -2.0, 1.48],
+    [-5.5, 2.0, 1.48],
+    [5.5, -2.0, 1.48],
+    [5.5, 2.0, 1.48],
   ]) {
-    const pt = new THREE.PointLight(0xffe2b8, inten, 13.5, 1.15);
+    const pt = new THREE.PointLight(0xffdca8, inten, 8.8, 1.65);
     pt.position.set(lx, 2.35, lz);
     group.add(pt);
   }
 
-  // 4. Sculpted Brass & Frosted-Glass Double-Arm Wall Sconces
-  const buildWallSconce = (x: number, y: number, z: number, rotY: number) => {
-    const sc = new THREE.Group();
-    sc.position.set(x, y, z);
-    sc.rotation.y = rotY;
-
-    const backplate = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.02, 20), brassMat);
-    backplate.rotation.x = Math.PI / 2;
-    backplate.position.z = 0.05;
-    sc.add(backplate);
-
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.02, 0.12), brassMat);
-    arm.position.set(0, -0.02, 0.1);
-    sc.add(arm);
-
-    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.025, 0.05, 16), brassMat);
-    cup.position.set(0, 0.01, 0.15);
-    sc.add(cup);
-
-    const glassShade = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.078, 0.044, 0.2, 20),
-      downlightGlow
-    );
-    glassShade.position.set(0, 0.13, 0.15);
-    sc.add(glassShade);
-
-    const topRing = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.004, 8, 20), brassMat);
-    topRing.rotation.x = Math.PI / 2;
-    topRing.position.set(0, 0.23, 0.15);
-    sc.add(topRing);
-
-    group.add(sc);
-  };
-
+  // 4. Real Artist-Modeled CC0 3D Wall Sconces (`industrial_wall_sconce.glb`)
   for (const sx of [-3.45, 3.45]) {
-    buildWallSconce(sx, floorY + 2.18, -roomD * 0.5, 0);
+    placeHallGlbProp(group, 'wall_sconce', sx, floorY + 2.22, -roomD * 0.5 + 0.05, 0, 0.95);
   }
   for (const sz of [-1.9, 1.9]) {
-    buildWallSconce(roomW * 0.5, floorY + 2.12, sz, -Math.PI * 0.5);
-    buildWallSconce(-roomW * 0.5, floorY + 2.12, sz, Math.PI * 0.5);
+    placeHallGlbProp(group, 'wall_sconce', roomW * 0.5 - 0.05, floorY + 2.18, sz, -Math.PI * 0.5, 0.95);
+    placeHallGlbProp(group, 'wall_sconce', -roomW * 0.5 + 0.05, floorY + 2.18, sz, Math.PI * 0.5, 0.95);
   }
 
-  // 5. +X End Wall Centerpiece (Directly visible behind the 15-ball rack!):
-  //    Sculpted Mahogany Credenza Sideboard, Trophy Cup, & Framed Gold-Inlaid Patent Schematics
-  const credenza = new THREE.Group();
-  credenza.position.set(roomW * 0.5 - 0.34, floorY, 0);
-  const credBody = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.78, 2.75), mahogMat);
-  credBody.position.y = 0.45;
-  credBody.castShadow = true;
-  credenza.add(credBody);
-  const credTop = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.045, 2.86), walnutMat);
-  credTop.position.y = 0.86;
-  credenza.add(credTop);
-  // 4 Recessed cabinet doors with brass knobs
-  for (let d = 0; d < 4; d++) {
-    const dz = -0.96 + d * 0.64;
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.58, 0.54), darkMoldingMat);
-    door.position.set(-0.245, 0.45, dz);
-    credenza.add(door);
-    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 10), brassMat);
-    knob.position.set(-0.265, 0.45, dz + (d % 2 === 0 ? 0.18 : -0.18));
-    credenza.add(knob);
-  }
-  // Sculpted 3D Championship Silver/Brass Trophy Cup on Center of Credenza!
-  const trophyPts = [
-    new THREE.Vector2(0.055, 0),
-    new THREE.Vector2(0.048, 0.03),
-    new THREE.Vector2(0.018, 0.07),
-    new THREE.Vector2(0.018, 0.13),
-    new THREE.Vector2(0.072, 0.24),
-    new THREE.Vector2(0.082, 0.31),
-  ];
-  const trophy = new THREE.Mesh(new THREE.LatheGeometry(trophyPts, 24), brassMat);
-  trophy.position.set(0, 0.88, 0);
-  credenza.add(trophy);
-  group.add(credenza);
-
-  // 3 Framed Architectural Billiard Heritage Plaques on +X Wall (with 3D Mat Board & Gold Line Art)
-  for (const fz of [-1.05, 0, 1.05]) {
-    const artGrp = new THREE.Group();
-    artGrp.position.set(roomW * 0.5 - 0.06, floorY + 2.12, fz);
-    artGrp.rotation.y = -Math.PI * 0.5;
-
-    const frameOuter = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.68, 0.045), mahogMat);
-    artGrp.add(frameOuter);
-    const creamMat = new THREE.Mesh(
-      new THREE.BoxGeometry(0.74, 0.58, 0.05),
-      new THREE.MeshStandardMaterial({ color: 0xe6decb, roughness: 0.85 })
-    );
-    artGrp.add(creamMat);
-    const innerCanvas = new THREE.Mesh(
-      new THREE.BoxGeometry(0.58, 0.42, 0.054),
-      new THREE.MeshStandardMaterial({
-        color: fz === 0 ? 0x163826 : 0x1c2836,
-        roughness: 0.72,
-      })
-    );
-    artGrp.add(innerCanvas);
-    // Crisp 3D brass schematic border & center circle inside each framed print
-    const goldWire = new THREE.Mesh(new THREE.RingGeometry(0.08, 0.086, 24), brassMat);
-    goldWire.position.z = 0.029;
-    artGrp.add(goldWire);
-    group.add(artGrp);
+  // 5. +X End Wall Centerpiece: Real Artist-Modeled CC0 Credenza Cabinet (`credenza.glb`) & Ornate Picture Frames (`picture_frame.glb`)
+  placeHallGlbProp(group, 'credenza', roomW * 0.5 - 0.36, floorY, 0, -Math.PI * 0.5, 0.72);
+  for (const fz of [-1.15, 0, 1.15]) {
+    placeHallGlbProp(group, 'picture_frame', roomW * 0.5 - 0.055, floorY + 2.22, fz, -Math.PI * 0.5, 1.25);
   }
 
   // 6. +Z Side Wall: 3D Mullioned Club Window Bays with Wooden Venetian Blind Slats!
@@ -510,31 +453,16 @@ function buildClassicWalnutClub3D(
   }
   group.add(scoreBoard);
 
-  // 8. -X Wall Lounge Seating: Two Sculpted Leather Club Armchairs & Round Pedestal Cocktail Table
+  // 8. -X Wall Lounge Seating: Real Artist-Modeled CC0 Lounge Armchairs (`armchair.glb`), Round Table (`side_table.glb`) & Barstools (`barstool.glb`)
   for (const cz of [-1.25, 1.25]) {
-    group.add(buildSculptedClubArmchair(-roomW * 0.5 + 0.78, floorY, cz, Math.PI * 0.5, leatherMat, walnutMat, brassMat));
+    placeHallGlbProp(group, 'armchair', -roomW * 0.5 + 0.92, floorY, cz, Math.PI * 0.5, 0.78);
   }
-  const drinkTbl = new THREE.Group();
-  drinkTbl.position.set(-roomW * 0.5 + 0.78, floorY, 0);
-  const topDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.032, 24), mahogMat);
-  topDisc.position.y = 0.58;
-  drinkTbl.add(topDisc);
-  const topRim = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.008, 10, 28), brassMat);
-  topRim.rotation.x = Math.PI / 2;
-  topRim.position.y = 0.58;
-  drinkTbl.add(topRim);
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.052, 0.54, 16), walnutMat);
-  stem.position.y = 0.29;
-  drinkTbl.add(stem);
-  const baseDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.035, 20), brassMat);
-  baseDisc.position.y = 0.018;
-  drinkTbl.add(baseDisc);
-  group.add(drinkTbl);
+  placeHallGlbProp(group, 'side_table', -roomW * 0.5 + 0.92, floorY, 0, 0, 0.52);
 
-  // Two Tall Spectator Barstools with Brass Footrest Rings along -Z corner
   for (const sx of [-4.6, 4.6]) {
-    group.add(buildSpectatorBarstool(sx, floorY, -roomD * 0.5 + 0.72, leatherMat, walnutMat, brassMat));
+    placeHallGlbProp(group, 'barstool', sx, floorY, -roomD * 0.5 + 0.72, 0, 1.0);
   }
+  void leatherMat;
 
   // 9. Overhead 3-Shade Lathe-Turned Brass & Forest-Green Billiard Chandelier (`OverheadLuminaireGroup`)
   buildThreeShadeBrassChandelier(group, table.playLength * 0.74, 1.46, floorY + roomH, brassMat);
@@ -698,20 +626,10 @@ function buildCrucibleArena3D(
     }
   }
 
-  // Twin Pro Player Lounge Armchairs & Side Drink Tables inside Arena Floor
-  const leatherMat = new THREE.MeshPhysicalMaterial({ color: 0x3b2019, roughness: 0.46, clearcoat: 0.2 });
+  // Twin Pro Player Lounge Armchairs & Side Tables inside Arena Floor (Real CC0 `.glb` props)
   for (const sxSign of [-1, 1]) {
-    group.add(
-      buildSculptedClubArmchair(
-        sxSign * 1.6,
-        floorY,
-        -bHalfZ + 0.58,
-        0,
-        leatherMat,
-        barrierWoodMat,
-        brassMat
-      )
-    );
+    placeHallGlbProp(group, 'armchair', sxSign * 1.6, floorY, -bHalfZ + 0.72, 0, 0.78);
+    placeHallGlbProp(group, 'side_table', sxSign * 2.38, floorY, -bHalfZ + 0.72, 0, 0.45);
   }
 
   // Overhead 3D Aluminum Box-Truss Rig (`四方铝合金舞台灯光桁架`) + Enclosure
@@ -747,7 +665,7 @@ function buildCrucibleArena3D(
     [-4.5, 3.8],
     [4.5, 3.8],
   ]) {
-    const wash = new THREE.PointLight(0xa5c8ff, 4.2, 14.5, 1.15);
+    const wash = new THREE.PointLight(0xa5c8ff, 1.45, 11.0, 1.55);
     wash.position.set(lx, 2.6, lz);
     group.add(wash);
   }
@@ -792,8 +710,8 @@ function buildModernStudioLoft3D(
   const roomBox = new THREE.Mesh(
     new THREE.BoxGeometry(14.2, 4.1, 11.8),
     new THREE.MeshStandardMaterial({
-      color: 0x333944,
-      roughness: 0.86,
+      color: 0x222730,
+      roughness: 0.9,
       side: THREE.BackSide,
     })
   );
@@ -823,101 +741,21 @@ function buildModernStudioLoft3D(
     [-3.6, 3.6],
     [3.6, 3.6],
   ]) {
-    const pt = new THREE.PointLight(0xf3f6ff, 4.4, 13.5, 1.15);
+    const pt = new THREE.PointLight(0xebf2ff, 1.5, 9.5, 1.6);
     pt.position.set(lx, 2.4, lz);
     group.add(pt);
   }
+  placeHallGlbProp(group, 'armchair', -5.4, floorY, -1.4, Math.PI * 0.5, 0.78);
+  placeHallGlbProp(group, 'side_table', -5.4, floorY, 0, 0, 0.5);
+  placeHallGlbProp(group, 'armchair', -5.4, floorY, 1.4, Math.PI * 0.5, 0.78);
 
   const metalBlack = new THREE.MeshStandardMaterial({ color: 0x181b20, metalness: 0.7, roughness: 0.3 });
   buildArenaSoftboxCanopy(group, table.playLength * 0.78, 0.36, 1.48, floorY + 4.1, metalBlack);
 }
 
 /* =========================================================================
-   SHARED HIGH-DETAIL 3D FURNITURE & LUMINAIRE BUILDERS
+   SHARED OVERHEAD LUMINAIRE BUILDERS
    ========================================================================= */
-function buildSculptedClubArmchair(
-  x: number,
-  floorY: number,
-  z: number,
-  rotY: number,
-  leatherMat: THREE.Material,
-  woodMat: THREE.Material,
-  brassMat: THREE.Material
-): THREE.Group {
-  const ch = new THREE.Group();
-  ch.position.set(x, floorY, z);
-  ch.rotation.y = rotY;
-
-  // 4 Turned Wooden Legs with Brass Sabot Feet
-  for (const lx of [-0.3, 0.3]) {
-    for (const lz of [-0.26, 0.26]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.018, 0.18, 12), woodMat);
-      leg.position.set(lx, 0.1, lz);
-      ch.add(leg);
-      const sabot = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.03, 12), brassMat);
-      sabot.position.set(lx, 0.015, lz);
-      ch.add(sabot);
-    }
-  }
-
-  const baseFrame = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.12, 0.62), woodMat);
-  baseFrame.position.y = 0.24;
-  baseFrame.castShadow = true;
-  ch.add(baseFrame);
-
-  const seatCushion = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.13, 0.54), leatherMat);
-  seatCushion.position.set(0, 0.36, 0.03);
-  ch.add(seatCushion);
-
-  const backRest = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.52, 0.14), leatherMat);
-  backRest.position.set(0, 0.64, -0.23);
-  backRest.rotation.x = -0.14;
-  backRest.castShadow = true;
-  ch.add(backRest);
-
-  // Rolled Scroll Armrests
-  for (const sx of [-0.31, 0.31]) {
-    const armBody = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.24, 0.56), leatherMat);
-    armBody.position.set(sx, 0.42, 0.01);
-    ch.add(armBody);
-    const armRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.58, 16), leatherMat);
-    armRoll.rotation.x = Math.PI / 2;
-    armRoll.position.set(sx, 0.55, 0.01);
-    ch.add(armRoll);
-  }
-
-  return ch;
-}
-
-function buildSpectatorBarstool(
-  x: number,
-  floorY: number,
-  z: number,
-  leatherMat: THREE.Material,
-  woodMat: THREE.Material,
-  brassMat: THREE.Material
-): THREE.Group {
-  const st = new THREE.Group();
-  st.position.set(x, floorY, z);
-
-  for (let i = 0; i < 4; i++) {
-    const a = (i * Math.PI) / 2 + Math.PI / 4;
-    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.014, 0.68, 10), woodMat);
-    leg.position.set(Math.cos(a) * 0.15, 0.34, Math.sin(a) * 0.15);
-    st.add(leg);
-  }
-  const footRing = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.008, 8, 24), brassMat);
-  footRing.rotation.x = Math.PI / 2;
-  footRing.position.y = 0.24;
-  st.add(footRing);
-
-  const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.18, 0.09, 24), leatherMat);
-  seat.position.y = 0.72;
-  seat.castShadow = true;
-  st.add(seat);
-
-  return st;
-}
 
 function buildThreeShadeBrassChandelier(
   parent: THREE.Group,

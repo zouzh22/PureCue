@@ -121,9 +121,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         let bridgeJS = """
         window.__IS_NATIVE_MACOS_APP__ = true;
         Element.prototype.requestPointerLock = function() {
+          window.__NATIVE_POINTER_LOCKED__ = true;
+          if (document.body) document.body.classList.add('pointer-locked');
           window.webkit.messageHandlers.nativeLock.postMessage({ lock: true });
+          return Promise.resolve();
         };
         document.exitPointerLock = function() {
+          window.__NATIVE_POINTER_LOCKED__ = false;
+          if (document.body) document.body.classList.remove('pointer-locked');
           window.webkit.messageHandlers.nativeLock.postMessage({ lock: false });
         };
         """
@@ -185,14 +190,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 NSCursor.hide()
                 cursorHidden = true
             }
-            webView.evaluateJavaScript("window.__NATIVE_POINTER_LOCKED__ = true; if (window.__PURECUE__) window.__PURECUE__.app.camCtrl.isPointerLocked = true;", completionHandler: nil)
+            webView.evaluateJavaScript("window.__NATIVE_POINTER_LOCKED__ = true; document.body && document.body.classList.add('pointer-locked'); if (window.__PURECUE__) window.__PURECUE__.app.camCtrl.isPointerLocked = true;", completionHandler: nil)
         } else {
             CGAssociateMouseAndMouseCursorPosition(1)
             if cursorHidden {
                 NSCursor.unhide()
                 cursorHidden = false
             }
-            webView.evaluateJavaScript("window.__NATIVE_POINTER_LOCKED__ = false; if (window.__PURECUE__) window.__PURECUE__.app.camCtrl.isPointerLocked = false;", completionHandler: nil)
+            webView.evaluateJavaScript("window.__NATIVE_POINTER_LOCKED__ = false; document.body && document.body.classList.remove('pointer-locked'); if (window.__PURECUE__) window.__PURECUE__.app.camCtrl.isPointerLocked = false;", completionHandler: nil)
         }
     }
 
@@ -234,8 +239,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private func installRawMouseMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .keyDown]) { [weak self] event in
             guard let self = self else { return event }
-            if event.type == .keyDown && (event.keyCode == 53 || event.keyCode == 40) {
-                // Escape (53) or K (40, Cue Armory) immediately releases cursor lock
+            if self.mouseCaptured && event.type == .keyDown && (event.keyCode == 53 || event.keyCode == 40) {
+                // Escape (53) or K (40, Cue Armory) while playing immediately releases cursor lock
                 self.setMouseCapture(false)
                 return event
             }

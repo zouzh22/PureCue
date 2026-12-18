@@ -47,6 +47,7 @@ export class SceneManager {
 
   private canopyKeyLight: THREE.DirectionalLight;
   private canopyFillLight1: THREE.PointLight;
+  private canopyCenterLight: THREE.PointLight;
   private canopyFillLight2: THREE.PointLight;
   private ambientHemi: THREE.HemisphereLight;
 
@@ -86,24 +87,28 @@ export class SceneManager {
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.pmremGenerator.compileEquirectangularShader();
 
-    // Overhead Competition Canopy Key Shadow Caster
-    this.canopyKeyLight = new THREE.DirectionalLight(0xfffaf0, 2.25);
-    this.canopyKeyLight.position.set(0.08, 2.38, 0.06);
+    // Focused Overhead Billiard Canopy Lighting (High-Contrast ShootersPool Mood, Zero Milky Wash!)
+    this.canopyKeyLight = new THREE.DirectionalLight(0xfff6e5, 1.52);
+    this.canopyKeyLight.position.set(0.06, 2.38, 0.05);
     this.canopyKeyLight.castShadow = true;
-    this.canopyKeyLight.shadow.bias = -0.0003;
-    this.canopyKeyLight.shadow.normalBias = 0.004;
+    this.canopyKeyLight.shadow.bias = -0.00025;
+    this.canopyKeyLight.shadow.normalBias = 0.0035;
     this.scene.add(this.canopyKeyLight);
     this.scene.add(this.canopyKeyLight.target);
 
-    this.canopyFillLight1 = new THREE.PointLight(0xfff4e2, 2.2, 7.5, 1.35);
-    this.canopyFillLight1.position.set(-0.95, 1.44, 0);
+    this.canopyFillLight1 = new THREE.PointLight(0xffecd0, 0.92, 4.6, 1.75);
+    this.canopyFillLight1.position.set(-0.95, 1.42, 0);
     this.scene.add(this.canopyFillLight1);
 
-    this.canopyFillLight2 = new THREE.PointLight(0xfff4e2, 2.2, 7.5, 1.35);
-    this.canopyFillLight2.position.set(0.95, 1.44, 0);
+    this.canopyCenterLight = new THREE.PointLight(0xfff0d8, 0.96, 4.8, 1.75);
+    this.canopyCenterLight.position.set(0, 1.42, 0);
+    this.scene.add(this.canopyCenterLight);
+
+    this.canopyFillLight2 = new THREE.PointLight(0xffecd0, 0.92, 4.6, 1.75);
+    this.canopyFillLight2.position.set(0.95, 1.42, 0);
     this.scene.add(this.canopyFillLight2);
 
-    this.ambientHemi = new THREE.HemisphereLight(0xe4eeff, 0x2c3a2f, 0.72);
+    this.ambientHemi = new THREE.HemisphereLight(0xd4e0f0, 0x121814, 0.15);
     this.scene.add(this.ambientHemi);
 
     this.ballRenderer = new BallRenderer();
@@ -135,9 +140,9 @@ export class SceneManager {
         window.innerWidth,
         window.innerHeight
       );
-      this.n8aoPass.configuration.aoRadius = 0.28;
-      this.n8aoPass.configuration.distanceFalloff = 1.2;
-      this.n8aoPass.configuration.intensity = 1.85;
+      this.n8aoPass.configuration.aoRadius = 0.22;
+      this.n8aoPass.configuration.distanceFalloff = 1.0;
+      this.n8aoPass.configuration.intensity = 2.15;
       this.n8aoPass.setQualityMode('Medium');
       this.composer.addPass(this.n8aoPass);
     } catch {
@@ -145,9 +150,9 @@ export class SceneManager {
     }
 
     const bloom = new BloomEffect({
-      intensity: 0.36,
-      luminanceThreshold: 1.04,
-      luminanceSmoothing: 0.18,
+      intensity: 0.2,
+      luminanceThreshold: 1.32,
+      luminanceSmoothing: 0.16,
       mipmapBlur: true,
     });
 
@@ -156,8 +161,8 @@ export class SceneManager {
     });
 
     const vignette = new VignetteEffect({
-      offset: 0.36,
-      darkness: 0.34,
+      offset: 0.34,
+      darkness: 0.42,
     });
 
     const smaa = new SMAAEffect();
@@ -173,10 +178,12 @@ export class SceneManager {
     hallTheme: HallThemeId
   ): void {
     if (this.tableGroup) {
+      this.tableGroup.userData.disposed = true;
       this.scene.remove(this.tableGroup);
       this.disposeObject3D(this.tableGroup);
     }
     if (this.hallGroup) {
+      this.hallGroup.userData.disposed = true;
       this.scene.remove(this.hallGroup);
       this.disposeObject3D(this.hallGroup);
     }
@@ -198,20 +205,21 @@ export class SceneManager {
     sc.updateProjectionMatrix();
 
     const span = table.playLength * 0.28;
-    this.canopyFillLight1.position.set(-span, 1.44, 0);
-    this.canopyFillLight2.position.set(span, 1.44, 0);
+    this.canopyFillLight1.position.set(-span, 1.42, 0);
+    this.canopyCenterLight.position.set(0, 1.42, 0);
+    this.canopyFillLight2.position.set(span, 1.42, 0);
 
     // Immediate procedural canopy fallback envmap -> seamlessly upgraded once 32-bit .hdr finishes loading!
     const probeScene = buildEnvironmentProbeScene(hallTheme);
     if (this.envRT) this.envRT.dispose();
     this.envRT = this.pmremGenerator.fromScene(probeScene, 0.02);
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.92;
+    this.scene.environmentIntensity = 0.28;
     this.disposeObject3D(probeScene);
 
     PbrAssetLoader.loadHallHdri(hallTheme, this.pmremGenerator, (hdrEnvTex) => {
       this.scene.environment = hdrEnvTex;
-      this.scene.environmentIntensity = hallTheme === 'classic_club' ? 0.85 : 0.78;
+      this.scene.environmentIntensity = hallTheme === 'classic_club' ? 0.26 : 0.24;
     });
   }
 
@@ -222,7 +230,7 @@ export class SceneManager {
     if (preset === 'competitive_160') {
       this.usePostProcessing = false;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.06;
+      this.renderer.toneMappingExposure = 0.98;
       this.renderer.setPixelRatio(Math.min(dpr, 1.35));
       this.canopyKeyLight.shadow.mapSize.set(1024, 1024);
     } else if (preset === 'balanced_high') {
@@ -275,12 +283,15 @@ export class SceneManager {
   private disposeObject3D(root: THREE.Object3D): void {
     root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
-      if (mesh.geometry) mesh.geometry.dispose();
+      if (mesh.geometry && !mesh.geometry.userData?.keepInGlbCache) {
+        mesh.geometry.dispose();
+      }
       if (mesh.material) {
-        if (Array.isArray(mesh.material)) {
-          mesh.material.forEach((m) => m.dispose());
-        } else {
-          mesh.material.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (m && !m.userData?.keepInGlbCache) {
+            m.dispose();
+          }
         }
       }
     });
