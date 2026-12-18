@@ -49,12 +49,12 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     footSpotRatio: 0.25,
     dZoneRadius: 0,
     hasDirectionalNap: false,
-    baseCornerMouth: 0.085,
-    baseMiddleMouth: 0.092,
+    baseCornerMouth: 0.0885,
+    baseMiddleMouth: 0.098,
     cornerJawRadius: 0.044,
     middleJawRadius: 0.036,
-    cornerShelfDepth: 0.032,
-    middleShelfDepth: 0.018,
+    cornerShelfDepth: 0.018,
+    middleShelfDepth: 0.01,
   },
   american_9ft: {
     id: 'american_9ft',
@@ -72,12 +72,12 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     footSpotRatio: 0.25,
     dZoneRadius: 0,
     hasDirectionalNap: false,
-    baseCornerMouth: 0.112,
-    baseMiddleMouth: 0.122,
+    baseCornerMouth: 0.114,
+    baseMiddleMouth: 0.126,
     cornerJawRadius: 0.02,
     middleJawRadius: 0.018,
-    cornerShelfDepth: 0.026,
-    middleShelfDepth: 0.014,
+    cornerShelfDepth: 0.018,
+    middleShelfDepth: 0.01,
   },
   snooker_12ft: {
     id: 'snooker_12ft',
@@ -95,12 +95,12 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     footSpotRatio: 0.324 / 3.569, // Black spot: 324 mm from top cushion; Pyramid spot handled in rack
     dZoneRadius: 0.292, // Official 11.5 inches (292 mm) D radius
     hasDirectionalNap: true,
-    baseCornerMouth: 0.085,
-    baseMiddleMouth: 0.091,
+    baseCornerMouth: 0.0865,
+    baseMiddleMouth: 0.094,
     cornerJawRadius: 0.048,
     middleJawRadius: 0.038,
-    cornerShelfDepth: 0.034,
-    middleShelfDepth: 0.018,
+    cornerShelfDepth: 0.02,
+    middleShelfDepth: 0.009,
   },
   pyramid_12ft: {
     id: 'pyramid_12ft',
@@ -254,7 +254,7 @@ export function buildTableBlueprint(
   // Unified C1-continuous jaw sweep & throat parameters shared 1:1 with OpenCASCADE Solid CAD:
   const isFullRounded = raw.jawStyle === 'rounded_snooker';
   const alphaCorner =
-    ((isFullRounded ? 82 : raw.jawStyle === 'angled_pool' ? 39 : 41) * Math.PI) / 180;
+    ((isFullRounded ? 54 : raw.jawStyle === 'angled_pool' ? 39 : 41) * Math.PI) / 180;
   const cornerThroatLen = isFullRounded ? 0.036 : 0.042;
   const alphaMid =
     ((isFullRounded ? 90 : raw.jawStyle === 'angled_pool' ? 76 : 80) * Math.PI) / 180;
@@ -324,11 +324,14 @@ export function buildTableBlueprint(
     const cornerZ = c.sz * hz;
     const diagUnit = Math.SQRT1_2;
 
-    const fallRadius = Math.max(cornerMouth * 0.64, raw.ballDiameter * 0.96);
+    const isTightPyramid = raw.jawStyle === 'tight_pyramid';
+    const fallRadius = isTightPyramid
+      ? Math.max(cornerMouth * 0.64, raw.ballDiameter * 0.96)
+      : Math.max(cornerMouth * 0.67, raw.ballDiameter * 1.02);
     const throatDiagOffset = (rCorner - cornerCut) * diagUnit;
     const fallDiagDist = Math.max(
-      0.032,
-      throatDiagOffset + raw.cornerShelfDepth * 0.55 + fallRadius
+      isTightPyramid ? 0.033 : 0.024,
+      throatDiagOffset + raw.cornerShelfDepth * (isTightPyramid ? 0.55 : 0.25) + fallRadius
     );
     const fallCenterX = cornerX + c.sx * diagUnit * fallDiagDist;
     const fallCenterZ = cornerZ + c.sz * diagUnit * fallDiagDist;
@@ -433,9 +436,13 @@ export function buildTableBlueprint(
   ];
 
   for (const m of midDefs) {
+    const isTightPyramidMid = raw.jawStyle === 'tight_pyramid';
     const midZ = m.sz * hz;
-    const fallRadius = Math.max(middleMouth * 0.61, raw.ballDiameter * 0.96);
-    const fallCenterZ = midZ + m.sz * (raw.middleShelfDepth * 0.55 + fallRadius);
+    const fallRadius = isTightPyramidMid
+      ? Math.max(middleMouth * 0.61, raw.ballDiameter * 0.96)
+      : Math.max(middleMouth * 0.64, raw.ballDiameter * 1.02);
+    const fallCenterZ =
+      midZ + m.sz * (raw.middleShelfDepth * (isTightPyramidMid ? 0.55 : 0.25) + fallRadius);
 
     pockets.push({
       id: `pocket_${m.id}`,

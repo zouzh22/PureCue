@@ -38,6 +38,34 @@ export function stepPocketGravityAndCapture(
     if (ball.phase !== 'falling_pocket' && ball.pos.y > R * 1.45) {
       continue;
     }
+
+    // Physical 14mm cloth-covered Slate Pocket Entrance Bevel (`fallRadius .. fallRadius + 0.014m`):
+    // - Soft/medium jaw-grazing shots linger on the gentle ~6.5° stone bevel long enough for gravity
+    //   to pull them cleanly over the pocket lip ("温柔擦袋角吃袋 / 晃两下掉袋");
+    // - Hard slammed off-center shots cross the 14mm bevel in ~3ms, rattle between the jaws, and spit out!
+    const bevelWidth = 0.014;
+    if (
+      dist >= p.fallRadius &&
+      dist < p.fallRadius + bevelWidth &&
+      ball.phase !== 'falling_pocket' &&
+      ball.pos.y <= R + 0.0025
+    ) {
+      const bevelT = 1 - (dist - p.fallRadius) / bevelWidth; // 0 at outer bevel edge -> 1 at stone rim
+      const uxBevel = dist > 1e-6 ? dx / dist : 0;
+      const uzBevel = dist > 1e-6 ? dz / dist : 0;
+      // Only pull when ball is moving or perched well inside bevel (prevents motionless outer-edge creep)
+      const spd = Math.hypot(ball.vel.x, ball.vel.z);
+      if (spd > 0.012 || bevelT > 0.55) {
+        if (ball.phase === 'stationary' || ball.phase === 'spinning') {
+          ball.phase = 'sliding';
+        }
+        const bevelSlopeAccel = GRAVITY * 0.115 * bevelT; // ~6.6° maximum slate crown slope at rim
+        ball.vel.x -= uxBevel * bevelSlopeAccel * dt;
+        ball.vel.z -= uzBevel * bevelSlopeAccel * dt;
+      }
+      continue;
+    }
+
     if (dist >= p.fallRadius && ball.phase !== 'falling_pocket') {
       continue;
     }
@@ -61,25 +89,50 @@ export function stepPocketGravityAndCapture(
       const ux = dist > 1e-6 ? dx / dist : 0;
       const uz = dist > 1e-6 ? dz / dist : 0;
 
-      if (inwardOverhang < R * 0.92 && ball.pos.y > R * 0.35 && ball.phase !== 'falling_pocket') {
-        // Phase 1: Tipping smoothly over the circular stone slate lip!
-        const sinAlpha = Math.min(0.98, inwardOverhang / R);
-        const cosAlpha = Math.sqrt(1 - sinAlpha * sinAlpha);
-        const rimEquilibriumY = R * cosAlpha;
+      if (ball.phase !== 'falling_pocket') {
+        if (ball.phase === 'stationary' || ball.phase === 'spinning') {
+          ball.phase = 'sliding';
+        }
+        // True 1G vertical gravity over the pocket opening (fast rattling balls fly across chords
+        // with < 0.1mm drop and collide with the opposite jaw to rattle/spit out realistically!)
+        ball.vel.y -= GRAVITY * dt;
 
-        if (ball.pos.y <= rimEquilibriumY + 0.002) {
-          ball.pos.y = rimEquilibriumY;
-          if (ball.phase === 'stationary' || ball.phase === 'spinning') {
-            ball.phase = 'sliding';
+        // Upward normal support & inward tipping torque from the circular stone-cloth pocket rim
+        if (inwardOverhang < R * 0.98) {
+          const sinAlpha = Math.min(0.98, inwardOverhang / R);
+          const cosAlpha = Math.sqrt(1 - sinAlpha * sinAlpha);
+          const rimSupportY = R * cosAlpha;
+
+          if (ball.pos.y <= rimSupportY + 0.0004) {
+            ball.pos.y = rimSupportY;
+            const tipAccel = GRAVITY * sinAlpha * cosAlpha * 1.18;
+            ball.vel.x -= ux * tipAccel * dt;
+            ball.vel.z -= uz * tipAccel * dt;
+            const vInward = -(ball.vel.x * ux + ball.vel.z * uz);
+            const rimTangentVy = -Math.max(0, vInward) * (sinAlpha / Math.max(0.22, cosAlpha));
+            if (ball.vel.y < rimTangentVy) {
+              ball.vel.y = rimTangentVy;
+            }
           }
-          // Gravitational tipping acceleration inward toward hole center (-ux, -uz)
-          const tipAccel = GRAVITY * sinAlpha * cosAlpha * 1.15;
-          ball.vel.x -= ux * tipAccel * dt;
-          ball.vel.z -= uz * tipAccel * dt;
-          ball.vel.y = -Math.hypot(ball.vel.x, ball.vel.z) * (sinAlpha / Math.max(0.2, cosAlpha));
         }
 
-        if (inwardOverhang > R * 0.42 || ball.pos.y < R * 0.72) {
+        // Outer leather/brass pocket hood containment
+        const maxCenterDist = Math.max(0.004, p.basketRadius - R);
+        if (dist > maxCenterDist && dist > 1e-6) {
+          ball.pos.x = p.fallCenterX + ux * maxCenterDist;
+          ball.pos.z = p.fallCenterZ + uz * maxCenterDist;
+          const vRad = ball.vel.x * ux + ball.vel.z * uz;
+          if (vRad > 0) {
+            ball.vel.x -= 1.32 * vRad * ux;
+            ball.vel.z -= 1.32 * vRad * uz;
+            ball.vel.x *= 0.65;
+            ball.vel.z *= 0.65;
+          }
+        }
+
+        // Commit irreversibly to `falling_pocket` ONLY once the ball has physically dropped
+        // below the slate rim (`y < 0.72 * R`) OR cleared deep past the rim (`inwardOverhang > 1.08 * R`)!
+        if (ball.pos.y < R * 0.72 || inwardOverhang > R * 1.08) {
           ball.phase = 'falling_pocket';
         }
       } else {

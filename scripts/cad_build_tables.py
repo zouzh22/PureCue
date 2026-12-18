@@ -67,12 +67,12 @@ RAW_SPECS: Dict[str, RawTableSpec] = {
         cushionNoseHeightRatio=0.635,
         jawStyle="rounded_snooker",
         hasPockets=True,
-        baseCornerMouth=0.085,
-        baseMiddleMouth=0.092,
+        baseCornerMouth=0.0885,
+        baseMiddleMouth=0.098,
         cornerJawRadius=0.044,
         middleJawRadius=0.036,
-        cornerShelfDepth=0.032,
-        middleShelfDepth=0.018,
+        cornerShelfDepth=0.018,
+        middleShelfDepth=0.010,
     ),
     "american_9ft": RawTableSpec(
         id="american_9ft",
@@ -83,12 +83,12 @@ RAW_SPECS: Dict[str, RawTableSpec] = {
         cushionNoseHeightRatio=0.635,
         jawStyle="angled_pool",
         hasPockets=True,
-        baseCornerMouth=0.112,
-        baseMiddleMouth=0.122,
+        baseCornerMouth=0.114,
+        baseMiddleMouth=0.126,
         cornerJawRadius=0.020,
         middleJawRadius=0.018,
-        cornerShelfDepth=0.026,
-        middleShelfDepth=0.014,
+        cornerShelfDepth=0.018,
+        middleShelfDepth=0.010,
     ),
     "snooker_12ft": RawTableSpec(
         id="snooker_12ft",
@@ -99,12 +99,12 @@ RAW_SPECS: Dict[str, RawTableSpec] = {
         cushionNoseHeightRatio=0.628,
         jawStyle="rounded_snooker",
         hasPockets=True,
-        baseCornerMouth=0.085,
-        baseMiddleMouth=0.091,
+        baseCornerMouth=0.0865,
+        baseMiddleMouth=0.094,
         cornerJawRadius=0.048,
         middleJawRadius=0.038,
-        cornerShelfDepth=0.034,
-        middleShelfDepth=0.018,
+        cornerShelfDepth=0.020,
+        middleShelfDepth=0.009,
     ),
     "pyramid_12ft": RawTableSpec(
         id="pyramid_12ft",
@@ -203,7 +203,7 @@ def compute_table_blueprint(spec: RawTableSpec):
     rMid = spec.middleJawRadius
 
     isFullRounded = spec.jawStyle == "rounded_snooker"
-    alphaCorner = math.radians(82.0 if isFullRounded else (39.0 if spec.jawStyle == "angled_pool" else 41.0))
+    alphaCorner = math.radians(54.0 if isFullRounded else (39.0 if spec.jawStyle == "angled_pool" else 41.0))
     cornerThroatLen = 0.038 if isFullRounded else 0.046
     alphaMid = math.radians(90.0 if isFullRounded else (76.0 if spec.jawStyle == "angled_pool" else 80.0))
     midThroatLen = 0.034 if isFullRounded else 0.038
@@ -239,10 +239,18 @@ def compute_table_blueprint(spec: RawTableSpec):
         (3, "BL", -1, 1),
         (5, "BR", 1, 1),
     ]
+    isTightPyramid = spec.jawStyle == "tight_pyramid"
     for idx, pid, sx, sz in cornerDefs:
-        fallRadius = max(cornerMouth * 0.64, spec.ballDiameter * 0.96)
+        fallRadius = (
+            max(cornerMouth * 0.64, spec.ballDiameter * 0.96)
+            if isTightPyramid
+            else max(cornerMouth * 0.67, spec.ballDiameter * 1.02)
+        )
         throatDiagOffset = (rCorner - cornerCut) * diag
-        fallDiagDist = max(0.032, throatDiagOffset + spec.cornerShelfDepth * 0.55 + fallRadius)
+        fallDiagDist = max(
+            0.033 if isTightPyramid else 0.024,
+            throatDiagOffset + spec.cornerShelfDepth * (0.55 if isTightPyramid else 0.25) + fallRadius,
+        )
         fcx = sx * hx + sx * diag * fallDiagDist
         fcz = sz * hz + sz * diag * fallDiagDist
         pockets.append(
@@ -260,8 +268,12 @@ def compute_table_blueprint(spec: RawTableSpec):
         )
 
     for idx, pid, sz in [(1, "TM", -1), (4, "BM", 1)]:
-        fallRadius = max(middleMouth * 0.61, spec.ballDiameter * 0.96)
-        fcz = sz * hz + sz * (spec.middleShelfDepth * 0.55 + fallRadius)
+        fallRadius = (
+            max(middleMouth * 0.61, spec.ballDiameter * 0.96)
+            if isTightPyramid
+            else max(middleMouth * 0.64, spec.ballDiameter * 1.02)
+        )
+        fcz = sz * hz + sz * (spec.middleShelfDepth * (0.55 if isTightPyramid else 0.25) + fallRadius)
         pockets.append(
             PocketGeom(
                 id=f"pocket_{pid}",

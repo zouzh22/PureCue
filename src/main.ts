@@ -15,6 +15,15 @@ import {
   getDefaultRulesForDiscipline,
   getDefaultTableConditions,
 } from './core/equipment';
+import {
+  BilliardRoomConfig,
+  buildDefaultPresetRooms,
+  cloneRoomConfig,
+  createRoomForDiscipline,
+  deriveRuleEngineMode,
+  formatSeatDisplayName,
+  resolveNextFrameBreaker,
+} from './core/room';
 import { buildTableBlueprint } from './core/tables';
 import {
   AIDifficulty,
@@ -39,9 +48,11 @@ import { PRO_DRILLS, TrainingDrill } from './rules/drills';
 import { CueSportRuleEngine, RuleEngineStateSnapshot } from './rules/ruleEngine';
 import { StudioHUDController } from './ui/hudController';
 
-const STORAGE_KEY = 'purecue_sim_prefs_v5';
+const STORAGE_KEY = 'purecue_sim_prefs_v6';
 
 export class PureCueApplication {
+  public rooms: BilliardRoomConfig[];
+  public activeRoom: BilliardRoomConfig;
   public discipline: DisciplineId = 'heyball';
   public mode: GameMode = 'solo_match';
   public aiDifficulty: AIDifficulty = 'semipro';
@@ -76,7 +87,18 @@ export class PureCueApplication {
   private lastStrokeTelemetry: StrokeTelemetry | null = null;
 
   private aiTurnTimer: number | null = null;
+  private aiTurnToken = 0;
   private isAiThinkingOrAnimating = false;
+  private inAiSpectatorCam = false;
+  private lastFrameWinnerIdx: number | null = null;
+  private aiCuePose = {
+    active: false,
+    aimAzimuthRad: 0,
+    elevationDeg: 0,
+    tipOffsetX: 0,
+    tipOffsetY: 0,
+    pullBackMeters: 0,
+  };
   private aimPredictionDirty = true;
 
   private lastFrameTime = performance.now();
@@ -90,6 +112,8 @@ export class PureCueApplication {
     if (this.isQaMode) {
       document.body.classList.add('qa-mode');
     }
+    this.rooms = buildDefaultPresetRooms();
+    this.activeRoom = cloneRoomConfig(this.rooms[0]);
     this.ergonomics = { ...DEFAULT_CAMERA_ERGONOMICS };
     this.trainingAids = { ...DEFAULT_TRAINING_AIDS };
     this.cueCase = this.buildDefaultCueCase('heyball');
@@ -124,6 +148,9 @@ export class PureCueApplication {
         this.camCtrl.snapOrbitNow();
         this.camCtrl.requestTablePointerLock();
       },
+      onEnterRoom: (roomCfg) => this.enterRoom(roomCfg),
+      onSaveRoomConfig: (roomCfg, restartMatch) => this.applyRoomConfiguration(roomCfg, restartMatch),
+      onDeleteCustomRoom: (roomId) => this.deleteCustomRoom(roomId),
       onStartNewMatch: (d, m, ai) => this.startNewMatch(d, m, ai),
       onStartDrill: (dr) => this.startTrainingDrill(dr),
       onSelectCueSlot: (slot) => this.switchCueSlot(slot),
@@ -138,6 +165,9 @@ export class PureCueApplication {
       },
       onUpdateTableConditions: (newCond) => {
         this.conditions = newCond;
+        this.activeRoom.conditions = { ...newCond };
+        this.activeRoom.venueTheme = newCond.hallTheme;
+        this.upsertActiveRoomInList();
         this.table = buildTableBlueprint(this.discipline, this.conditions.pocketTightnessDeltaM);
         this.rules.table = this.table;
         this.physics.setTableAndConditions(this.table, this.conditions);
@@ -149,10 +179,14 @@ export class PureCueApplication {
         );
         this.audio.setHallAcoustics(this.conditions.hallTheme);
         this.aimPredictionDirty = true;
+        this.persistPrefs();
         this.syncHudSnapshot();
       },
       onUpdateCustomRules: (cfg) => {
         this.rules.config = cfg;
+        this.activeRoom.rules = { ...cfg };
+        this.upsertActiveRoomInList();
+        this.persistPrefs();
         this.syncHudSnapshot();
       },
       onUpdateErgonomics: (erg) => {
@@ -208,14 +242,28 @@ export class PureCueApplication {
           this.table,
           this.rules.ballInHand ? this.rules.activeCueBallId : false
         );
-        this.autoAimAtNearestLegalTarget();
-        this.maybeScheduleAITurn();
+        if (this.isCurrentTurnAI()) {
+          this.camCtrl.resetSpinAndElevation();
+          this.camCtrl.enterSpectatorFreeView(this.table);
+          this.inAiSpectatorCam = true;
+          this.maybeScheduleAITurn();
+        } else {
+          this.camCtrl.beginPostShotCameraGlide(true);
+          this.inAiSpectatorCam = false;
+          this.camCtrl.setPosture('stance');
+          this.camCtrl.resetSpinAndElevation();
+          this.autoAimAtNearestLegalTarget();
+        }
       },
       onNextFrameOrRematch: () => {
         if (this.rules.matchOver) {
-          this.startNewMatch(this.discipline, this.mode, this.aiDifficulty);
+          this.enterRoom(this.activeRoom);
         } else {
-          const nextBreaker = ((this.rules.framesWon[0] + this.rules.framesWon[1]) % 2) as 0 | 1;
+          const nextBreaker = resolveNextFrameBreaker(
+            this.activeRoom,
+            this.rules.framesWon,
+            this.lastFrameWinnerIdx
+          );
           const rack = this.rules.startNewFrame(nextBreaker);
           this.physics.setBalls(rack);
           this.preShotBallsBackup = cloneBalls(rack);
@@ -223,8 +271,16 @@ export class PureCueApplication {
           this.sceneMgr.ballRenderer.rebuildForBalls(this.physics.balls, this.discipline);
           this.sceneMgr.ballRenderer.setPostShotRibbon([], false);
           this.camCtrl.resetSpinAndElevation();
-          this.autoAimAtNearestLegalTarget();
-          this.maybeScheduleAITurn();
+          if (this.isCurrentTurnAI()) {
+            this.camCtrl.enterSpectatorFreeView(this.table);
+            this.inAiSpectatorCam = true;
+            this.maybeScheduleAITurn();
+          } else {
+            this.inAiSpectatorCam = false;
+            this.camCtrl.setPosture('stance');
+            this.autoAimAtNearestLegalTarget();
+            this.camCtrl.snapOrbitNow();
+          }
         }
       },
       onUndoLastShotFromModal: () => {
@@ -354,7 +410,7 @@ export class PureCueApplication {
     const canvasEl = this.sceneMgr.renderer.domElement;
     canvasEl.addEventListener('mousedown', () => this.audio.unlock());
 
-    this.startNewMatch('heyball', 'solo_match', 'semipro');
+    this.enterRoom(this.activeRoom);
     const autoStart =
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).has('autostart');
@@ -392,52 +448,128 @@ export class PureCueApplication {
     );
   }
 
-  public startNewMatch(
-    discipline: DisciplineId,
-    mode: GameMode,
-    aiDifficulty: AIDifficulty
-  ): void {
+  public isSeatAI(seatIdx: 0 | 1): boolean {
+    if (this.rules.isRulelessMode() || this.mode === 'drill') return false;
+    return this.activeRoom.seats[seatIdx].occupantType === 'ai_bot';
+  }
+
+  public isCurrentTurnAI(): boolean {
+    return !this.rules.frameOver && this.isSeatAI(this.rules.currentPlayer);
+  }
+
+  private upsertActiveRoomInList(): void {
+    const idx = this.rooms.findIndex((r) => r.roomId === this.activeRoom.roomId);
+    if (idx >= 0) {
+      this.rooms[idx] = cloneRoomConfig(this.activeRoom);
+    } else {
+      this.rooms.push(cloneRoomConfig(this.activeRoom));
+    }
+  }
+
+  public deleteCustomRoom(roomId: string): void {
+    const idx = this.rooms.findIndex((r) => r.roomId === roomId && r.isCustom);
+    if (idx < 0) return;
+    this.rooms.splice(idx, 1);
+    if (this.activeRoom.roomId === roomId) {
+      this.activeRoom = cloneRoomConfig(this.rooms[0]);
+    }
+    this.persistPrefs();
+    this.syncHudSnapshot();
+  }
+
+  public applyRoomConfiguration(roomCfg: BilliardRoomConfig, restartMatch: boolean): void {
+    const prevDisc = this.discipline;
+    const prevMode = this.mode;
+    this.activeRoom = cloneRoomConfig(roomCfg);
+    this.activeRoom.conditions.hallTheme = this.activeRoom.venueTheme;
+    this.upsertActiveRoomInList();
+    this.persistPrefs();
+
+    const nextMode = deriveRuleEngineMode(this.activeRoom);
+    if (restartMatch || prevDisc !== this.activeRoom.discipline || prevMode !== nextMode) {
+      this.enterRoom(this.activeRoom);
+      return;
+    }
+
+    // Live in-room update without wiping balls on table!
+    this.mode = nextMode;
+    this.rules.mode = nextMode;
+    this.rules.config = { ...this.activeRoom.rules };
+    this.rules.playerNames = [
+      formatSeatDisplayName(this.activeRoom.seats[0]),
+      formatSeatDisplayName(this.activeRoom.seats[1]),
+    ];
+    this.camCtrl.sandboxDragEnabled = this.rules.isRulelessMode();
+    this.conditions = { ...this.activeRoom.conditions };
+    this.table = buildTableBlueprint(this.discipline, this.conditions.pocketTightnessDeltaM);
+    this.rules.table = this.table;
+    this.physics.setTableAndConditions(this.table, this.conditions);
+    this.sceneMgr.rebuildTableAndHall(
+      this.table,
+      this.conditions.clothColor,
+      this.discipline,
+      this.conditions.hallTheme
+    );
+    this.audio.setHallAcoustics(this.conditions.hallTheme);
+    this.aimPredictionDirty = true;
+
+    if (this.isCurrentTurnAI() && !this.physics.isRunning()) {
+      this.camCtrl.enterSpectatorFreeView(this.table);
+      this.inAiSpectatorCam = true;
+      this.maybeScheduleAITurn();
+    }
+    this.syncHudSnapshot();
+  }
+
+  public enterRoom(roomCfg: BilliardRoomConfig): void {
     if (this.aiTurnTimer !== null) {
       window.clearTimeout(this.aiTurnTimer);
       this.aiTurnTimer = null;
     }
+    this.aiTurnToken++;
     this.isAiThinkingOrAnimating = false;
+    this.inAiSpectatorCam = false;
+    this.aiCuePose.active = false;
+    this.lastFrameWinnerIdx = null;
     this.replay.stopReplay();
+
+    this.activeRoom = cloneRoomConfig(roomCfg);
+    this.activeRoom.conditions.hallTheme = this.activeRoom.venueTheme;
+    this.upsertActiveRoomInList();
+    this.persistPrefs();
+
+    const discipline = this.activeRoom.discipline;
+    const mode = deriveRuleEngineMode(this.activeRoom);
     const isFreeSandbox = mode === 'free_sandbox' || mode === 'practice';
     this.camCtrl.sandboxDragEnabled = isFreeSandbox;
 
     this.discipline = discipline;
     this.mode = mode;
-    this.aiDifficulty = aiDifficulty;
+    const aiSeat = this.activeRoom.seats.find((s) => s.occupantType === 'ai_bot');
+    this.aiDifficulty = aiSeat ? aiSeat.aiDifficulty : 'semipro';
 
-    this.conditions = getDefaultTableConditions(discipline);
+    this.conditions = { ...this.activeRoom.conditions };
     this.table = buildTableBlueprint(discipline, this.conditions.pocketTightnessDeltaM);
     this.cueCase[0] = getDefaultCueForDiscipline(discipline);
-    this.cueCase[3] = { ...this.cueCase[0], name: `${this.cueCase[0].name.split(' · ')[0]} · 加长把`, hasExtension: true };
+    this.cueCase[3] = {
+      ...this.cueCase[0],
+      name: `${this.cueCase[0].name.split(' · ')[0]} · 加长把`,
+      hasExtension: true,
+    };
     this.activeCueSlot = 0;
 
     this.rules = new CueSportRuleEngine(
       discipline,
       mode,
-      getDefaultRulesForDiscipline(discipline),
+      { ...this.activeRoom.rules },
       this.table
     );
-    const aiZhMap: Record<AIDifficulty, string> = {
-      novice: '新手',
-      amateur: '进阶',
-      semipro: '高手',
-      master: '宗师',
-    };
-    this.rules.playerNames =
-      mode === 'vs_ai'
-        ? ['邹卓恒', `AI (${aiZhMap[aiDifficulty]})`]
-        : isFreeSandbox
-          ? ['自由练球', '自由台']
-          : mode === 'drill'
-            ? ['残局训练', '训练台']
-            : ['选手 1', '选手 2'];
+    this.rules.playerNames = [
+      formatSeatDisplayName(this.activeRoom.seats[0]),
+      formatSeatDisplayName(this.activeRoom.seats[1]),
+    ];
 
-    const openingBalls = this.rules.startNewFrame(0);
+    const openingBalls = this.rules.startNewFrame(this.activeRoom.firstBreaker);
     this.physics.setTableAndConditions(this.table, this.conditions);
     this.physics.setBalls(openingBalls);
     this.preShotBallsBackup = cloneBalls(openingBalls);
@@ -455,12 +587,65 @@ export class PureCueApplication {
     this.sceneMgr.cueRenderer.rebuildCueMesh(this.activeCue);
     this.audio.setHallAcoustics(this.conditions.hallTheme);
 
-    this.camCtrl.setPosture('stance');
-    this.camCtrl.resetSpinAndElevation();
-    this.autoAimAtNearestLegalTarget();
-    this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
+    if (this.isCurrentTurnAI()) {
+      this.camCtrl.resetSpinAndElevation();
+      this.camCtrl.enterSpectatorFreeView(this.table);
+      this.inAiSpectatorCam = true;
+      this.maybeScheduleAITurn();
+    } else {
+      this.camCtrl.setPosture('stance');
+      this.camCtrl.resetSpinAndElevation();
+      this.autoAimAtNearestLegalTarget();
+      this.camCtrl.snapOrbitNow();
+      this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
+    }
 
     this.syncHudSnapshot();
+  }
+
+  public startNewMatch(
+    discipline: DisciplineId,
+    mode: GameMode,
+    aiDifficulty: AIDifficulty
+  ): void {
+    if (mode === 'drill') {
+      // Handled directly below for tactical drills
+      const drillRoom = createRoomForDiscipline({
+        roomId: this.activeRoom.roomId,
+        roomName: this.activeRoom.roomName,
+        discipline,
+        venueTheme: this.conditions?.hallTheme ?? 'classic_club',
+        ruleMode: 'official_match',
+      });
+      this.enterRoom(drillRoom);
+      this.mode = 'drill';
+      this.rules.mode = 'drill';
+      this.rules.playerNames = ['残局训练', '训练台'];
+      this.syncHudSnapshot();
+      return;
+    }
+    const builtRoom = createRoomForDiscipline({
+      roomId: `quick_${discipline}_${mode}`,
+      roomName: `${discipline.toUpperCase()} 球房`,
+      discipline,
+      venueTheme: this.conditions?.hallTheme,
+      ruleMode: mode === 'free_sandbox' || mode === 'practice' ? 'free_table' : 'official_match',
+      seat1:
+        mode === 'vs_ai'
+          ? {
+              occupantType: 'ai_bot',
+              playerName: '',
+              aiDifficulty,
+              avatarHex: '#ef4444',
+            }
+          : {
+              occupantType: 'local_human',
+              playerName: '选手 2',
+              aiDifficulty,
+              avatarHex: '#f59e0b',
+            },
+    });
+    this.enterRoom(builtRoom);
   }
 
   public startTrainingDrill(drill: TrainingDrill): void {
@@ -486,6 +671,7 @@ export class PureCueApplication {
     this.preShotRulesBackup = this.rules.captureSnapshot();
     this.sceneMgr.ballRenderer.rebuildForBalls(this.physics.balls, this.discipline);
     this.autoAimAtNearestLegalTarget();
+    this.camCtrl.snapOrbitNow();
     this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
     this.syncHudSnapshot();
     this.hud.showBanner(drill.titleZh, '', 1600);
@@ -500,7 +686,8 @@ export class PureCueApplication {
 
   private retryLastShot(): void {
     if (
-      this.mode === 'vs_ai' ||
+      this.isSeatAI(0) ||
+      this.isSeatAI(1) ||
       this.physics.isRunning() ||
       this.preShotBallsBackup.length === 0 ||
       this.shotHistory.length === 0
@@ -517,6 +704,7 @@ export class PureCueApplication {
     this.physics.setBalls(this.preShotBallsBackup);
     this.camCtrl.resetSpinAndElevation();
     this.camCtrl.aimAzimuthRad = this.preShotAimAzimuthBackup;
+    this.camCtrl.snapOrbitNow();
     this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
     this.aimPredictionDirty = true;
     this.syncHudSnapshot();
@@ -537,33 +725,47 @@ export class PureCueApplication {
     if (this.physics.isRunning() || this.replay.isReplaying || this.rules.frameOver) return false;
     if (this.hud.isMenuOpen()) return false;
     if (this.isAiThinkingOrAnimating) return false;
-    if (this.mode === 'vs_ai' && this.rules.currentPlayer === 1) return false;
+    if (this.isCurrentTurnAI()) return false;
     return true;
   }
 
-  private fireLiveShot(cueSpeedMs: number, strokeAngleErrorRad = 0): void {
+  private fireLiveShot(
+    cueSpeedMs: number,
+    strokeAngleErrorRad = 0,
+    overrideStrike?: StrikeInput
+  ): void {
     this.audio.unlock();
     const wasBreak = this.rules.isBreakShot;
     this.preShotBallsBackup = cloneBalls(this.physics.balls);
     this.preShotRulesBackup = this.rules.captureSnapshot();
-    this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
+    if (!overrideStrike) {
+      this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
+    }
     this.rules.ballInHand = false;
     if (!this.rules.isRulelessMode()) {
       this.camCtrl.sandboxDragEnabled = false;
     }
     this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
 
-    this.rules.autoDetectSnookerNomination(this.physics.balls, this.camCtrl.aimAzimuthRad);
+    if (!overrideStrike) {
+      this.rules.autoDetectSnookerNomination(this.physics.balls, this.camCtrl.aimAzimuthRad);
+    }
 
-    const strike: StrikeInput = {
-      cueBallId: this.rules.activeCueBallId,
-      aimAzimuthRad: this.camCtrl.aimAzimuthRad,
-      elevationDeg: this.camCtrl.effectiveElevationDeg,
-      tipOffsetX: this.camCtrl.tipOffsetX,
-      tipOffsetY: this.camCtrl.tipOffsetY,
-      cueSpeedMs,
-      strokeAngleErrorRad,
-    };
+    const strike: StrikeInput = overrideStrike
+      ? {
+          ...overrideStrike,
+          cueSpeedMs,
+          strokeAngleErrorRad,
+        }
+      : {
+          cueBallId: this.rules.activeCueBallId,
+          aimAzimuthRad: this.camCtrl.aimAzimuthRad,
+          elevationDeg: this.camCtrl.effectiveElevationDeg,
+          tipOffsetX: this.camCtrl.tipOffsetX,
+          tipOffsetY: this.camCtrl.tipOffsetY,
+          cueSpeedMs,
+          strokeAngleErrorRad,
+        };
 
     const res = this.physics.executeStrike(strike, this.activeCue);
     this.activeStrikeRecordMeta = {
@@ -591,16 +793,21 @@ export class PureCueApplication {
   }
 
   private handleShotSettled(): void {
+    const prevPlayer = this.rules.currentPlayer;
+    const shooterName = this.rules.playerNames[prevPlayer];
     const postBalls = cloneBalls(this.physics.balls);
     const events = [...this.physics.currentShotEvents];
     const outcome = this.rules.evaluateCompletedShot(this.preShotBallsBackup, postBalls, events);
+    if (outcome.frameWinnerIndex !== null) {
+      this.lastFrameWinnerIdx = outcome.frameWinnerIndex;
+    }
 
     this.physics.setBalls(postBalls);
 
     if (this.activeStrikeRecordMeta) {
       const rec: ShotRecord = {
         shotNumber: this.shotHistory.length + 1,
-        playerName: this.rules.playerNames[this.rules.currentPlayer],
+        playerName: shooterName,
         discipline: this.discipline,
         strike: this.activeStrikeRecordMeta.strike,
         cueSpec: { ...this.activeCue },
@@ -631,6 +838,7 @@ export class PureCueApplication {
     );
 
     this.isAiThinkingOrAnimating = false;
+    this.aiCuePose.active = false;
     this.aimPredictionDirty = true;
 
     if (outcome.frameOver) {
@@ -653,27 +861,51 @@ export class PureCueApplication {
       return;
     }
 
-    // Always reset tip spin & manual cue elevation to clean center-ball standard stance after EVERY shot!
-    this.camCtrl.resetSpinAndElevation();
+    const playerSwitched = prevPlayer !== this.rules.currentPlayer;
+    const nextIsAi = this.isCurrentTurnAI();
 
-    this.autoAimAtNearestLegalTarget();
-    this.maybeScheduleAITurn();
+    if (nextIsAi) {
+      // Opponent AI's turn: smoothly transition player into 360° rotatable/walkable Spectator Free Camera!
+      this.camCtrl.resetSpinAndElevation();
+      this.camCtrl.enterSpectatorFreeView(this.table);
+      this.inAiSpectatorCam = true;
+      this.maybeScheduleAITurn();
+    } else {
+      // Human turn: capture current camera pose BEFORE mutating posture/azimuth so camera glides calmly!
+      this.camCtrl.beginPostShotCameraGlide(playerSwitched || this.inAiSpectatorCam);
+      if (this.inAiSpectatorCam || this.camCtrl.posture !== 'stance') {
+        this.inAiSpectatorCam = false;
+        this.camCtrl.setPosture('stance');
+      }
+      this.camCtrl.resetSpinAndElevation();
+      this.autoAimAtNearestLegalTarget();
+    }
     void this.lastStrokeTelemetry;
   }
 
   private maybeScheduleAITurn(): void {
-    if (this.mode !== 'vs_ai' || this.rules.currentPlayer !== 1 || this.rules.frameOver) {
+    if (!this.isCurrentTurnAI()) {
       return;
     }
     this.isAiThinkingOrAnimating = true;
+    this.inAiSpectatorCam = true;
+    this.camCtrl.enterSpectatorFreeView(this.table);
+    const token = ++this.aiTurnToken;
+    const activeSeat = this.activeRoom.seats[this.rules.currentPlayer];
+    const seatAiTier = activeSeat.aiDifficulty;
+
     this.aiTurnTimer = window.setTimeout(() => {
+      if (token !== this.aiTurnToken || !this.isCurrentTurnAI()) {
+        return;
+      }
+
       const plan = TacticalBilliardAI.planShot(
         this.physics.balls,
         this.rules,
         this.table,
         this.conditions,
         this.activeCue,
-        this.aiDifficulty
+        seatAiTier
       );
 
       if (plan.placedCueBallPos && this.rules.ballInHand) {
@@ -689,26 +921,55 @@ export class PureCueApplication {
         this.rules.nominatedColorId = plan.nominatedColorId;
       }
 
-      this.camCtrl.aimAzimuthRad = plan.strike.aimAzimuthRad;
-      this.camCtrl.tipOffsetX = plan.strike.tipOffsetX;
-      this.camCtrl.tipOffsetY = plan.strike.tipOffsetY;
-      this.camCtrl.userElevationDeg = plan.strike.elevationDeg;
       this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
 
+      const cb = this.physics.balls.find(
+        (b) => b.id === this.rules.activeCueBallId && b.phase !== 'potted'
+      );
+      const minClearDeg = cb
+        ? this.camCtrl.computeMinimumClearanceElevation(
+            cb,
+            this.physics.balls,
+            this.table,
+            plan.strike.aimAzimuthRad,
+            plan.strike.tipOffsetX,
+            plan.strike.tipOffsetY
+          )
+        : 0;
+      const visElevDeg = Math.max(minClearDeg, plan.strike.elevationDeg);
+      const effectiveStrike: StrikeInput = {
+        ...plan.strike,
+        elevationDeg: visElevDeg,
+      };
+
+      this.aiCuePose = {
+        active: true,
+        aimAzimuthRad: effectiveStrike.aimAzimuthRad,
+        elevationDeg: visElevDeg,
+        tipOffsetX: effectiveStrike.tipOffsetX,
+        tipOffsetY: effectiveStrike.tipOffsetY,
+        pullBackMeters: 0,
+      };
+
       let t = 0;
-      const pullAmp = Math.min(0.26, 0.06 + plan.strike.cueSpeedMs * 0.022);
+      const pullAmp = Math.min(0.26, 0.06 + effectiveStrike.cueSpeedMs * 0.022);
       const stepAnim = () => {
+        if (token !== this.aiTurnToken || !this.isCurrentTurnAI()) {
+          this.aiCuePose.active = false;
+          return;
+        }
         t += 0.016;
-        if (t < 0.45) {
-          this.camCtrl.pullBackMeters = Math.sin((t / 0.45) * Math.PI * 0.5) * pullAmp;
+        if (t < 0.48) {
+          this.aiCuePose.pullBackMeters = Math.sin((t / 0.48) * Math.PI * 0.5) * pullAmp;
           requestAnimationFrame(stepAnim);
-        } else if (t < 0.56) {
-          const u = (t - 0.45) / 0.11;
-          this.camCtrl.pullBackMeters = (1 - u * u) * pullAmp;
+        } else if (t < 0.6) {
+          const u = (t - 0.48) / 0.12;
+          this.aiCuePose.pullBackMeters = (1 - u * u) * pullAmp;
           requestAnimationFrame(stepAnim);
         } else {
-          this.camCtrl.pullBackMeters = 0;
-          this.fireLiveShot(plan.strike.cueSpeedMs, 0);
+          this.aiCuePose.pullBackMeters = 0;
+          this.aiCuePose.active = false;
+          this.fireLiveShot(effectiveStrike.cueSpeedMs, 0, effectiveStrike);
         }
       };
       requestAnimationFrame(stepAnim);
@@ -753,9 +1014,13 @@ export class PureCueApplication {
     this.lastFrameTime = now;
     this.smoothedFps = this.smoothedFps * 0.92 + (1 / dt) * 0.08;
 
-    this.sceneMgr.setOverheadLampVisible(
-      !this.replay.isReplaying && this.camCtrl.posture === 'overhead_2d' ? false : true
-    );
+    const hideLampForHighView =
+      !this.replay.isReplaying &&
+      !this.camCtrl.menuCinemaActive &&
+      (this.camCtrl.posture === 'overhead_2d' ||
+        this.camCtrl.isPanoramicOverview ||
+        this.sceneMgr.camera.position.y > 1.42);
+    this.sceneMgr.setOverheadLampVisible(!hideLampForHighView);
 
     // Modulate continuous rolling-cloth rumble audio!
     this.audio.updateRollingClothAudio(
@@ -788,7 +1053,8 @@ export class PureCueApplication {
         dt,
         this.physics.simTime,
         this.physics.balls,
-        this.rules.activeCueBallId
+        this.rules.activeCueBallId,
+        this.table
       );
       this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
       this.sceneMgr.cueRenderer.root.visible = false;
@@ -798,7 +1064,7 @@ export class PureCueApplication {
       }
     } else {
       const inCinemaMenu = this.camCtrl.menuCinemaActive;
-      this.sceneMgr.ballRenderer.setGuidesVisible(!inCinemaMenu);
+      const isAiTurn = this.isCurrentTurnAI();
       const canAim = this.canHumanShootNow();
       this.camCtrl.update(
         dt,
@@ -813,48 +1079,69 @@ export class PureCueApplication {
         (b) => b.id === this.rules.activeCueBallId && b.phase !== 'potted'
       );
       if (cb && !this.rules.frameOver && !inCinemaMenu) {
-        this.sceneMgr.cueRenderer.updatePose(
-          cb.pos,
-          cb.radius,
-          this.camCtrl.aimAzimuthRad,
-          this.camCtrl.effectiveElevationDeg,
-          this.camCtrl.tipOffsetX,
-          this.camCtrl.tipOffsetY,
-          this.camCtrl.pullBackMeters,
-          !this.camCtrl.isMovingBallKey
-        );
-
-        const anyAidActive =
-          this.trainingAids.aimPreset !== 'off' &&
-          (this.trainingAids.geometricAimLine ||
-            this.trainingAids.ghostBall ||
-            this.trainingAids.realDeflectedPath ||
-            this.trainingAids.objectBallPath);
-
-        if (anyAidActive && this.aimPredictionDirty) {
-          this.aimPredictionDirty = false;
-          const pred = this.physics.predictAimTrajectory(
-            {
-              cueBallId: cb.id,
-              aimAzimuthRad: this.camCtrl.aimAzimuthRad,
-              elevationDeg: this.camCtrl.effectiveElevationDeg,
-              tipOffsetX: this.camCtrl.tipOffsetX,
-              tipOffsetY: this.camCtrl.tipOffsetY,
-              cueSpeedMs: this.camCtrl.lockedSpeedCapMs > 0 ? this.camCtrl.lockedSpeedCapMs : 2.8,
-            },
-            this.activeCue
-          );
-          this.sceneMgr.ballRenderer.updateTrainingGuides(
+        if (isAiTurn) {
+          this.sceneMgr.ballRenderer.setGuidesVisible(false);
+          if (this.aiCuePose.active) {
+            this.sceneMgr.cueRenderer.updatePose(
+              cb.pos,
+              cb.radius,
+              this.aiCuePose.aimAzimuthRad,
+              this.aiCuePose.elevationDeg,
+              this.aiCuePose.tipOffsetX,
+              this.aiCuePose.tipOffsetY,
+              this.aiCuePose.pullBackMeters,
+              true
+            );
+          } else {
+            this.sceneMgr.cueRenderer.root.visible = false;
+          }
+        } else {
+          const hideDuringWalk = this.camCtrl.isMidTurnWalk();
+          this.sceneMgr.ballRenderer.setGuidesVisible(!hideDuringWalk);
+          this.sceneMgr.cueRenderer.updatePose(
             cb.pos,
+            cb.radius,
             this.camCtrl.aimAzimuthRad,
-            pred,
-            this.trainingAids,
-            this.table
+            this.camCtrl.effectiveElevationDeg,
+            this.camCtrl.tipOffsetX,
+            this.camCtrl.tipOffsetY,
+            this.camCtrl.pullBackMeters,
+            !this.camCtrl.isMovingBallKey && !hideDuringWalk
           );
-        } else if (!anyAidActive) {
-          this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
+
+          const anyAidActive =
+            this.trainingAids.aimPreset !== 'off' &&
+            (this.trainingAids.geometricAimLine ||
+              this.trainingAids.ghostBall ||
+              this.trainingAids.realDeflectedPath ||
+              this.trainingAids.objectBallPath);
+
+          if (anyAidActive && this.aimPredictionDirty) {
+            this.aimPredictionDirty = false;
+            const pred = this.physics.predictAimTrajectory(
+              {
+                cueBallId: cb.id,
+                aimAzimuthRad: this.camCtrl.aimAzimuthRad,
+                elevationDeg: this.camCtrl.effectiveElevationDeg,
+                tipOffsetX: this.camCtrl.tipOffsetX,
+                tipOffsetY: this.camCtrl.tipOffsetY,
+                cueSpeedMs: this.camCtrl.lockedSpeedCapMs > 0 ? this.camCtrl.lockedSpeedCapMs : 2.8,
+              },
+              this.activeCue
+            );
+            this.sceneMgr.ballRenderer.updateTrainingGuides(
+              cb.pos,
+              this.camCtrl.aimAzimuthRad,
+              pred,
+              this.trainingAids,
+              this.table
+            );
+          } else if (!anyAidActive) {
+            this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
+          }
         }
       } else {
+        this.sceneMgr.ballRenderer.setGuidesVisible(false);
         this.sceneMgr.cueRenderer.root.visible = false;
       }
     }
@@ -880,6 +1167,7 @@ export class PureCueApplication {
 
     this.hud.syncLiveHUD({
       fps: this.smoothedFps,
+      balls: this.physics.balls,
       tipOffsetX: this.camCtrl.tipOffsetX,
       tipOffsetY: this.camCtrl.tipOffsetY,
       effectiveElevDeg: this.camCtrl.effectiveElevationDeg,
@@ -912,10 +1200,13 @@ export class PureCueApplication {
 
   private syncHudSnapshot(): void {
     this.hud.bindStateSnapshot({
+      rooms: this.rooms,
+      activeRoom: this.activeRoom,
       discipline: this.discipline,
       mode: this.mode,
       aiDifficulty: this.aiDifficulty,
       rules: this.rules,
+      balls: this.physics.balls,
       cueCase: this.cueCase,
       activeCueSlot: this.activeCueSlot,
       conditions: this.conditions,
@@ -951,6 +1242,8 @@ export class PureCueApplication {
           ergonomics: this.ergonomics,
           trainingAids: this.trainingAids,
           cueCase: this.cueCase,
+          rooms: this.rooms,
+          activeRoomId: this.activeRoom.roomId,
         })
       );
     } catch {
@@ -967,6 +1260,11 @@ export class PureCueApplication {
       if (parsed.trainingAids) Object.assign(this.trainingAids, parsed.trainingAids);
       if (Array.isArray(parsed.cueCase) && parsed.cueCase.length === 4) {
         this.cueCase = parsed.cueCase as [CueSpec, CueSpec, CueSpec, CueSpec];
+      }
+      if (Array.isArray(parsed.rooms) && parsed.rooms.length >= 1) {
+        this.rooms = parsed.rooms as BilliardRoomConfig[];
+        const found = this.rooms.find((r) => r.roomId === parsed.activeRoomId);
+        this.activeRoom = cloneRoomConfig(found ?? this.rooms[0]);
       }
     } catch {
       // Ignore malformed storage

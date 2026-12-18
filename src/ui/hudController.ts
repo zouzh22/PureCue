@@ -3,13 +3,26 @@ import {
   CLOTH_COLORS,
   CLOTH_PHYSICS,
   CUE_PRESETS,
+  getDefaultRulesForDiscipline,
+  getDefaultTableConditions,
   TIP_PHYSICS,
 } from '../core/equipment';
+import {
+  AI_DIFFICULTY_ZH,
+  BilliardRoomConfig,
+  BreakOrderPolicy,
+  cloneRoomConfig,
+  createRoomForDiscipline,
+  formatSeatDisplayName,
+  RoomRuleMode,
+  SeatOccupantType,
+} from '../core/room';
 import {
   AIDifficulty,
   AimAidPresetId,
   AimLineColorPreset,
   AimLineStyle,
+  BallState,
   ButtWood,
   CameraErgonomicsConfig,
   ClothColorPreset,
@@ -64,6 +77,9 @@ export const DISCIPLINE_META: Record<
 export interface HUDActions {
   onOpenMainMenuCinema: () => void;
   onResumePlay: () => void;
+  onEnterRoom: (room: BilliardRoomConfig) => void;
+  onSaveRoomConfig: (room: BilliardRoomConfig, restartMatch: boolean) => void;
+  onDeleteCustomRoom: (roomId: string) => void;
   onStartNewMatch: (
     discipline: DisciplineId,
     mode: GameMode,
@@ -100,7 +116,10 @@ export interface HUDActions {
    VISUAL SVG MINIATURE TABLE & RACK ILLUSTRATIONS (Zero Text Bloat!)
    ========================================================================= */
 
-function renderDisciplinePosterSVG(disc: DisciplineId): string {
+function renderDisciplinePosterSVG(
+  disc: DisciplineId,
+  clothColorOverride?: ClothColorPreset
+): string {
   const clothMap: Record<DisciplineId, [string, string]> = {
     heyball: ['#146634', '#0c4020'],
     snooker15: ['#156b33', '#0b3e1c'],
@@ -111,7 +130,16 @@ function renderDisciplinePosterSVG(disc: DisciplineId): string {
     carom1: ['#6e1d2a', '#3d0e16'],
     pyramid: ['#115c36', '#09361f'],
   };
-  const [cLight, cDark] = clothMap[disc];
+  const overrideMap: Record<ClothColorPreset, [string, string]> = {
+    snooker_green: ['#156b33', '#0b3e1c'],
+    tv_blue: ['#155585', '#0b2f4d'],
+    burgundy: ['#6e1d2a', '#3d0e16'],
+    tournament_gray: ['#3b4754', '#1f262e'],
+    royal_purple: ['#4b2673', '#27123e'],
+  };
+  const [cLight, cDark] = clothColorOverride
+    ? overrideMap[clothColorOverride]
+    : clothMap[disc];
   const isCarom = disc === 'carom3' || disc === 'carom1';
   const railCol = isCarom || disc === 'american9' ? '#1f232b' : '#4a2b1b';
   const trimCol = isCarom || disc === 'american9' ? '#cbd5e1' : '#dcb258';
@@ -208,16 +236,60 @@ function renderDisciplinePosterSVG(disc: DisciplineId): string {
 
   return `<svg viewBox="0 0 200 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
-      <radialGradient id="g_${disc}" cx="50%" cy="50%" r="65%">
+      <radialGradient id="g_${disc}_${clothColorOverride ?? 'def'}" cx="50%" cy="50%" r="65%">
         <stop offset="0%" stop-color="${cLight}"/>
         <stop offset="100%" stop-color="${cDark}"/>
       </radialGradient>
     </defs>
     <rect x="4" y="4" width="192" height="92" rx="11" fill="${railCol}" stroke="${trimCol}" stroke-width="1.4"/>
-    <rect x="14" y="14" width="172" height="72" rx="4" fill="url(#g_${disc})"/>
+    <rect x="14" y="14" width="172" height="72" rx="4" fill="url(#g_${disc}_${clothColorOverride ?? 'def'})"/>
     ${linesSvg}
     ${pocketsSvg}
     ${ballsSvg}
+  </svg>`;
+}
+
+function renderMini3DBallSVG(ball: BallState): string {
+  const s = ball.spec;
+  const clipId = `mbc_${ball.id}`;
+  const isStripe = Boolean(s.isStripe);
+  const hasLabel = Boolean(s.label);
+  const isPyramid = s.group === 'pyramid';
+  const baseFill = isStripe ? '#f5efe0' : s.primaryColor;
+
+  const stripeBand = isStripe
+    ? `<rect x="0.5" y="4.8" width="17" height="8.4" fill="${s.primaryColor}"/>`
+    : '';
+  const caromDots =
+    s.hasDots && s.group === 'carom'
+      ? `<circle cx="12.2" cy="6.8" r="1.25" fill="${s.secondaryColor ?? '#dc2626'}"/>
+         <circle cx="6.2" cy="11.8" r="1.15" fill="${s.secondaryColor ?? '#dc2626'}"/>`
+      : '';
+  const numberBadge = hasLabel
+    ? isPyramid
+      ? `<text x="9" y="9.4" text-anchor="middle" dominant-baseline="central" font-size="6.6" font-weight="900" fill="#1e293b">${s.label}</text>`
+      : `<circle cx="9" cy="9" r="4.15" fill="#fbf9f2"/>
+         <text x="9" y="9.35" text-anchor="middle" dominant-baseline="central" font-size="${s.label.length > 1 ? '5.4' : '6.3'}" font-weight="900" fill="#0f172a">${s.label}</text>`
+    : '';
+
+  return `<svg viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <clipPath id="${clipId}"><circle cx="9" cy="9" r="8.1"/></clipPath>
+      <radialGradient id="sh_${clipId}" cx="34%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="rgba(255,255,255,0.26)"/>
+        <stop offset="62%" stop-color="rgba(0,0,0,0.0)"/>
+        <stop offset="100%" stop-color="rgba(0,0,0,0.46)"/>
+      </radialGradient>
+    </defs>
+    <g clip-path="url(#${clipId})">
+      <circle cx="9" cy="9" r="8.2" fill="${baseFill}"/>
+      ${stripeBand}
+      ${caromDots}
+      ${numberBadge}
+      <circle cx="9" cy="9" r="8.2" fill="url(#sh_${clipId})"/>
+      <ellipse cx="6.2" cy="4.9" rx="2.7" ry="1.55" transform="rotate(-24 6.2 4.9)" fill="rgba(255,255,255,0.52)"/>
+    </g>
+    <circle cx="9" cy="9" r="8.1" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.6"/>
   </svg>`;
 }
 
@@ -338,6 +410,8 @@ export class StudioHUDController {
   private frameSummaryTitle = '';
   private frameSummaryDetail = '';
   private hasEnteredTableOnce = false;
+  private editingRoomDraft: BilliardRoomConfig | null = null;
+  private editingIsNewRoom = false;
 
   constructor(root: HTMLElement, actions: HUDActions) {
     this.root = root;
@@ -348,17 +422,17 @@ export class StudioHUDController {
   private buildMinimalLiveDOM(): void {
     const keyRows = [
       ['移动鼠标 / Shift', '360° 瞄准与球面俯仰 / 慢速精瞄'],
-      ['按住 S + 鼠标', '前后拉杆与推杆击球'],
+      ['按住左键 / 点击右键', '前后拉近拉远 / 俯视全景'],
+      ['按住 S (+左/右键)', '线性出杆击球 (击球微调视角)'],
       ['按住 E / B + 鼠标', '高低左右打点 / 抬杆仰角'],
-      ['按住 V / WASD', '自由走动观察'],
+      ['按住 V / WASD / C', '自由走动观察 / 视角复位'],
       ['按住 M + 鼠标', '放置自由球'],
-      ['左键拖拽 / 滚轮', '微距变焦'],
       ['G / K / 1-4', '辅助线 / 球杆库 / 切杆'],
       ['Space / O / R / P', '高低视角 / 俯视图 / 重打 / 回放'],
     ];
 
     this.root.innerHTML = `
-      <div class="minimal-ticker" id="hud-ticker"></div>
+      <div class="sp-top-scoreboard" id="hud-ticker"></div>
 
       <div class="minimal-toast hidden" id="hud-toast">
         <div class="minimal-toast-title" id="hud-toast-title"></div>
@@ -501,10 +575,13 @@ export class StudioHUDController {
   }
 
   private stateSnapshot: {
+    rooms: BilliardRoomConfig[];
+    activeRoom: BilliardRoomConfig;
     discipline: DisciplineId;
     mode: GameMode;
     aiDifficulty: AIDifficulty;
     rules: CueSportRuleEngine;
+    balls: BallState[];
     cueCase: [CueSpec, CueSpec, CueSpec, CueSpec];
     activeCueSlot: number;
     conditions: TableConditionSpec;
@@ -525,6 +602,7 @@ export class StudioHUDController {
 
   public syncLiveHUD(params: {
     fps: number;
+    balls: BallState[];
     tipOffsetX: number;
     tipOffsetY: number;
     effectiveElevDeg: number;
@@ -539,6 +617,7 @@ export class StudioHUDController {
   }): void {
     if (!this.stateSnapshot) return;
     const {
+      activeRoom,
       discipline,
       mode,
       rules,
@@ -548,39 +627,42 @@ export class StudioHUDController {
       speedLockCapMs,
       replay,
     } = this.stateSnapshot;
+    const balls = params.balls;
     const cue = cueCase[activeCueSlot];
 
     this.tickerEl.style.opacity = String(ergonomics.hudMinimalOpacity);
 
-    const targetInfo = this.formatShortTargetInfo(rules);
-    const bihBadge = rules.ballInHand ? '自由球 (M)' : '';
+    const potMask = balls.map((b) => (b.phase === 'potted' ? '0' : '1')).join('');
+    const tickerSig = [
+      activeRoom.roomId,
+      rules.playerNames[0],
+      rules.playerNames[1],
+      rules.currentPlayer,
+      rules.scores[0],
+      rules.scores[1],
+      rules.framesWon[0],
+      rules.framesWon[1],
+      rules.config.raceTo,
+      rules.currentBreak,
+      discipline,
+      mode,
+      rules.poolOpenTable ? '1' : '0',
+      rules.playerGroups[0] ?? 'n',
+      rules.playerGroups[1] ?? 'n',
+      rules.snookerOnRed ? 'r' : 'c',
+      rules.nominatedColorId,
+      rules.clearanceColorIndex,
+      rules.isInClearancePhase ? '1' : '0',
+      rules.calledPocketIndex ?? 'n',
+      rules.activeCueBallId,
+      rules.ballInHand || '0',
+      potMask,
+    ].join('_');
 
-    const tickerSig = `${rules.currentPlayer}_${rules.scores[0]}_${rules.scores[1]}_${rules.framesWon[0]}_${rules.framesWon[1]}_${rules.currentBreak}_${discipline}_${mode}_${targetInfo}_${bihBadge}`;
     if (this.tickerEl.dataset.sig !== tickerSig) {
       this.tickerEl.dataset.sig = tickerSig;
       this.tickerEl.innerHTML = `
-        <div class="ticker-line">
-          <span class="ticker-player ${rules.currentPlayer === 0 ? 'active' : ''}">
-            ${rules.currentPlayer === 0 ? '<span class="ticker-turn-dot"></span>' : ''}
-            <span>${rules.playerNames[0]}</span>
-            <span class="ticker-score">${rules.scores[0]}</span>
-          </span>
-          ${
-            !rules.isRulelessMode() && mode !== 'drill'
-              ? `
-            <span class="ticker-sep">${rules.framesWon[0]}-${rules.framesWon[1]}</span>
-            <span class="ticker-player ${rules.currentPlayer === 1 ? 'active' : ''}">
-              <span class="ticker-score">${rules.scores[1]}</span>
-              <span>${rules.playerNames[1]}</span>
-              ${rules.currentPlayer === 1 ? '<span class="ticker-turn-dot"></span>' : ''}
-            </span>`
-              : ''
-          }
-          <span class="ticker-sep">|</span>
-          <span class="ticker-meta">${DISCIPLINE_META[discipline].shortZh}${targetInfo ? ` · ${targetInfo}` : ''}</span>
-          ${rules.currentBreak > 0 ? `<span class="ticker-badge">单杆 ${rules.currentBreak}</span>` : ''}
-          ${bihBadge ? `<span class="ticker-badge">${bihBadge}</span>` : ''}
-        </div>
+        ${this.buildTopCenterScoreboardHTML(activeRoom, rules, balls, discipline, mode)}
         ${this.buildContextualRuleChipsHTML(rules)}
       `;
 
@@ -706,28 +788,139 @@ export class StudioHUDController {
     </div>`;
   }
 
-  private formatShortTargetInfo(rules: CueSportRuleEngine): string {
-    if (rules.isRulelessMode()) return '无规则';
-    const grp = rules.playerGroups[rules.currentPlayer];
-    const snookerClearNames = ['黄', '绿', '棕', '蓝', '粉', '黑'];
-    switch (rules.discipline) {
-      case 'heyball':
-      case 'american8':
-        if (rules.isBreakShot) return '开球';
-        if (rules.poolOpenTable || !grp) return '开放台';
-        return grp === 'solids' ? '全色 (1-7)' : '花色 (9-15)';
-      case 'american9':
-        return rules.isBreakShot ? '开球' : '最小号球';
-      case 'snooker15':
-      case 'snooker6':
-        if (rules.isInClearancePhase) return snookerClearNames[rules.clearanceColorIndex] ?? '';
-        return rules.snookerOnRed ? '红球' : '彩球';
-      case 'pyramid':
-        return '';
-      case 'carom3':
-      case 'carom1':
-        return `${rules.config.caromRequiredCushions}库`;
+  private buildTopCenterScoreboardHTML(
+    room: BilliardRoomConfig,
+    rules: CueSportRuleEngine,
+    balls: BallState[],
+    discipline: DisciplineId,
+    mode: GameMode
+  ): string {
+    const byId = new Map<number, BallState>();
+    for (let i = 0; i < balls.length; i++) {
+      byId.set(balls[i].id, balls[i]);
     }
+
+    const renderSlot = (id: number, isTargetOn = false): string => {
+      const b = byId.get(id);
+      if (!b || b.phase === 'potted') {
+        return `<span class="sp-ball-slot empty" data-ball-slot="${id}"></span>`;
+      }
+      return `<span class="sp-ball-slot ${isTargetOn ? 'target-on' : ''}" data-ball-slot="${id}">${renderMini3DBallSVG(b)}</span>`;
+    };
+
+    const isFreeOrDrill = rules.isRulelessMode() || mode === 'drill';
+    const isPointsGame =
+      discipline === 'snooker15' ||
+      discipline === 'snooker6' ||
+      discipline === 'carom3' ||
+      discipline === 'carom1' ||
+      discipline === 'pyramid';
+
+    const p0Name = rules.playerNames[0];
+    const p1Name = rules.playerNames[1];
+    const p0Initial = room.seats[0].occupantType === 'ai_bot' ? 'AI' : (p0Name[0] ?? '1');
+    const p1Initial = room.seats[1].occupantType === 'ai_bot' ? 'AI' : (p1Name[0] ?? '2');
+    const p0Hex = room.seats[0].avatarHex || '#38bdf8';
+    const p1Hex = room.seats[1].avatarHex || '#f59e0b';
+
+    const bih0 = !isFreeOrDrill && rules.ballInHand && rules.currentPlayer === 0;
+    const bih1 = !isFreeOrDrill && rules.ballInHand && rules.currentPlayer === 1;
+    const brk0 = isPointsGame && rules.currentPlayer === 0 && rules.currentBreak > 0;
+    const brk1 = isPointsGame && rules.currentPlayer === 1 && rules.currentBreak > 0;
+
+    const upperHTML = isFreeOrDrill
+      ? `<div class="sp-upper-bar" style="grid-template-columns:1fr auto;">
+          <div class="sp-player-wing active">
+            <span class="sp-avatar-dot" style="background:${p0Hex};">${p0Initial}</span>
+            <span class="sp-player-name">${p0Name}</span>
+          </div>
+          <div class="sp-center-frames">
+            <span class="sp-race-target">${mode === 'drill' ? '残局' : '散台 (M)'}</span>
+          </div>
+        </div>`
+      : `<div class="sp-upper-bar">
+          <div class="sp-player-wing ${rules.currentPlayer === 0 ? 'active' : ''}">
+            <span class="sp-avatar-dot" style="background:${p0Hex};">${p0Initial}</span>
+            <span class="sp-player-name">${p0Name}</span>
+            ${rules.currentPlayer === 0 ? '<span class="sp-turn-bar"></span>' : ''}
+            ${bih0 ? '<span class="sp-bih-icon" title="自由球 (M)">M</span>' : ''}
+            ${isPointsGame ? `<span class="sp-pts-pill">${rules.scores[0]}</span>` : ''}
+            ${brk0 ? `<span class="sp-break-tag">+${rules.currentBreak}</span>` : ''}
+          </div>
+          <div class="sp-center-frames">
+            <span class="sp-frame-num">${rules.framesWon[0]}</span>
+            <span class="sp-race-target">(${rules.config.raceTo})</span>
+            <span class="sp-frame-num">${rules.framesWon[1]}</span>
+          </div>
+          <div class="sp-player-wing right ${rules.currentPlayer === 1 ? 'active' : ''}">
+            ${brk1 ? `<span class="sp-break-tag">+${rules.currentBreak}</span>` : ''}
+            ${isPointsGame ? `<span class="sp-pts-pill">${rules.scores[1]}</span>` : ''}
+            ${bih1 ? '<span class="sp-bih-icon" title="自由球 (M)">M</span>' : ''}
+            ${rules.currentPlayer === 1 ? '<span class="sp-turn-bar"></span>' : ''}
+            <span class="sp-player-name">${p1Name}</span>
+            <span class="sp-avatar-dot" style="background:${p1Hex};">${p1Initial}</span>
+          </div>
+        </div>`;
+
+    let ballsHTML = '';
+    if (discipline === 'heyball' || discipline === 'american8') {
+      // ShootersPool 15-Ball Layout: 7 Left | 8 Center | 7 Right (swaps cleanly if Player 1 claims Stripes!)
+      const p0Stripes = rules.playerGroups[0] === 'stripes';
+      const leftIds = p0Stripes ? [9, 10, 11, 12, 13, 14, 15] : [1, 2, 3, 4, 5, 6, 7];
+      const rightIds = p0Stripes ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
+      const activeIds = rules.currentPlayer === 0 ? leftIds : rightIds;
+      const activeGroupCleared =
+        !rules.poolOpenTable &&
+        rules.playerGroups[rules.currentPlayer] !== null &&
+        activeIds.every((id) => byId.get(id)?.phase === 'potted');
+
+      ballsHTML = `<div class="sp-balls-bar">
+        <div class="sp-ball-group left">${leftIds.map((id) => renderSlot(id)).join('')}</div>
+        <div class="sp-ball-group center">${renderSlot(8, activeGroupCleared)}</div>
+        <div class="sp-ball-group right">${rightIds.map((id) => renderSlot(id)).join('')}</div>
+      </div>`;
+    } else if (discipline === 'american9') {
+      let lowestId = -1;
+      for (let id = 1; id <= 9; id++) {
+        const b = byId.get(id);
+        if (b && b.phase !== 'potted') {
+          lowestId = id;
+          break;
+        }
+      }
+      const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+      ballsHTML = `<div class="sp-balls-bar single-row">
+        ${ids.map((id) => renderSlot(id, !isFreeOrDrill && id === lowestId)).join('')}
+      </div>`;
+    } else if (discipline === 'pyramid') {
+      const ids = Array.from({ length: 15 }, (_, i) => i + 1);
+      ballsHTML = `<div class="sp-balls-bar single-row">
+        ${ids.map((id) => renderSlot(id)).join('')}
+      </div>`;
+    } else if (discipline === 'snooker15' || discipline === 'snooker6') {
+      const numReds = discipline === 'snooker15' ? 15 : 6;
+      const redIds = Array.from({ length: numReds }, (_, i) => i + 1);
+      const colorIds = [22, 23, 24, 25, 26, 27];
+      const onColorId = rules.isInClearancePhase
+        ? colorIds[rules.clearanceColorIndex] ?? -1
+        : !rules.snookerOnRed
+          ? rules.nominatedColorId
+          : -1;
+      ballsHTML = `<div class="sp-balls-bar single-row">
+        ${redIds.map((id) => renderSlot(id)).join('')}
+        <span class="sp-tray-sep"></span>
+        ${colorIds.map((id) => renderSlot(id, !isFreeOrDrill && id === onColorId)).join('')}
+      </div>`;
+    } else {
+      // Carom 3-ball tray (0 = White P1, 2 = Red Center, 1 = Yellow P2)
+      ballsHTML = `<div class="sp-balls-bar">
+        <div class="sp-ball-group left">${renderSlot(0, rules.activeCueBallId === 0)}</div>
+        <div class="sp-ball-group center">${renderSlot(2)}</div>
+        <div class="sp-ball-group right">${renderSlot(1, rules.activeCueBallId === 1)}</div>
+      </div>`;
+    }
+
+    return `<div class="sp-score-capsule">${upperHTML}${ballsHTML}</div>`;
   }
 
   private syncReplayBarDOM(replay: ShotReplaySystem): void {
@@ -836,9 +1029,9 @@ export class StudioHUDController {
 
     const s = this.stateSnapshot;
     const tabs: Array<{ id: MenuTabId; label: string }> = [
+      { id: 'rules_venue', label: '球房设定' },
       { id: 'cue_armory', label: '球杆库' },
       { id: 'aim_aids', label: '辅助线' },
-      { id: 'rules_venue', label: '规则与球房' },
       { id: 'controls', label: '操控' },
     ];
 
@@ -848,7 +1041,7 @@ export class StudioHUDController {
           <div class="sim-menu-sidebar">
             <div>
               <div class="sim-brand-title">PURECUE</div>
-              <button class="sim-nav-btn" id="btn-goto-mainmenu">主菜单</button>
+              <button class="sim-nav-btn" id="btn-goto-mainmenu">球房大厅</button>
               ${tabs
                 .map(
                   (t) =>
@@ -864,9 +1057,13 @@ export class StudioHUDController {
     `;
 
     this.modalHostEl.querySelector('#btn-goto-mainmenu')!.addEventListener('click', () => {
+      this.editingRoomDraft = null;
+      this.editingIsNewRoom = false;
       this.openMainMenu();
     });
     this.modalHostEl.querySelector('#btn-sim-resume')!.addEventListener('click', () => {
+      this.editingRoomDraft = null;
+      this.editingIsNewRoom = false;
       this.closeModal();
       this.actions.onResumePlay();
     });
@@ -895,153 +1092,160 @@ export class StudioHUDController {
   }
 
   /* =========================================================================
-     OPENING LIVE-3D VISUAL MAIN MENU (Default: 单人练球, Visual Poster Cards!)
+     OPENING LIVE-3D BILLIARD ROOM LOBBY (`球房大厅` — Multiplayer-Ready Room Cards!)
      ========================================================================= */
   private renderOpeningMainMenu(
     s: NonNullable<StudioHUDController['stateSnapshot']>
   ): void {
-    let selMode: GameMode =
-      s.mode === 'drill' || s.mode === 'hotseat_2p'
-        ? 'solo_match'
-        : s.mode === 'practice'
-          ? 'free_sandbox'
-          : s.mode;
-    let selAi: AIDifficulty = s.aiDifficulty;
-
-    const disciplines: DisciplineId[] = [
-      'heyball',
-      'snooker15',
-      'snooker6',
-      'american9',
-      'american8',
-      'carom3',
-      'carom1',
-      'pyramid',
-    ];
-
-    const mount = () => {
-      this.modalHostEl.innerHTML = `
-        <div class="opening-menu-overlay hud-interactive">
-          <div class="opening-topbar">
-            <div class="opening-brand">
-              <span class="opening-brand-dot"></span>
-              <span>PURECUE</span>
-            </div>
-
-            <div class="mode-pill-group">
-              <button class="mode-pill ${selMode === 'solo_match' ? 'active' : ''}" data-omode="solo_match">单人练球</button>
-              <button class="mode-pill ${selMode === 'vs_ai' ? 'active' : ''}" data-omode="vs_ai">人机对战</button>
-              <button class="mode-pill ${selMode === 'free_sandbox' ? 'active' : ''}" data-omode="free_sandbox">自由无规则</button>
-              ${
-                selMode === 'vs_ai'
-                  ? `<div class="ai-tier-pills">
-                      ${(
-                        [
-                          ['novice', '新手'],
-                          ['amateur', '进阶'],
-                          ['semipro', '高手'],
-                          ['master', '宗师'],
-                        ] as Array<[AIDifficulty, string]>
-                      )
-                        .map(
-                          ([id, lbl]) =>
-                            `<button class="ai-tier-btn ${selAi === id ? 'active' : ''}" data-oai="${id}">${lbl}</button>`
-                        )
-                        .join('')}
-                    </div>`
-                  : ''
-              }
-            </div>
-
-            <div class="opening-nav-actions">
-              <button class="glass-action-btn" id="om-armory">球杆库</button>
-              <button class="glass-action-btn" id="om-settings">设置</button>
-              ${
-                this.hasEnteredTableOnce
-                  ? `<button class="glass-action-btn primary" id="om-resume">继续</button>`
-                  : ''
-              }
-            </div>
+    this.modalHostEl.innerHTML = `
+      <div class="opening-menu-overlay hud-interactive">
+        <div class="opening-topbar">
+          <div class="opening-brand">
+            <span class="opening-brand-dot"></span>
+            <span>PURECUE</span>
           </div>
 
-          <div class="opening-bottom-deck">
-            <div class="discipline-poster-grid">
-              ${disciplines
-                .map(
-                  (d) => `
-                <div class="discipline-poster-card ${s.discipline === d && this.hasEnteredTableOnce ? 'active' : ''}" data-odisc="${d}">
-                  <div class="poster-art-wrap">${renderDisciplinePosterSVG(d)}</div>
-                  <div class="poster-card-title">${DISCIPLINE_META[d].shortZh}</div>
-                </div>`
-                )
-                .join('')}
-            </div>
-
-            <details class="advanced-drawer" style="background:rgba(10,14,22,0.78);backdrop-filter:blur(12px);">
-              <summary><span class="drawer-arrow">▸</span><span>残局训练</span></summary>
-              <div class="advanced-drawer-body">
-                <div class="drill-mini-grid">
-                  ${PRO_DRILLS.map(
-                    (dr) => `
-                    <div class="drill-mini-card" data-odrill="${dr.id}">
-                      <span style="width:8px;height:8px;border-radius:50%;background:#38bdf8;flex-shrink:0;"></span>
-                      <span class="drill-mini-title">${dr.titleZh}</span>
-                    </div>`
-                  ).join('')}
-                </div>
-              </div>
-            </details>
+          <div class="opening-nav-actions">
+            <button class="glass-action-btn primary" id="om-new-room">+ 新建球房</button>
+            <button class="glass-action-btn" id="om-armory">球杆库</button>
+            <button class="glass-action-btn" id="om-settings">设置</button>
+            ${
+              this.hasEnteredTableOnce
+                ? `<button class="glass-action-btn" id="om-resume">返回球台</button>`
+                : ''
+            }
           </div>
         </div>
-      `;
 
-      this.modalHostEl.querySelectorAll('[data-omode]').forEach((b) =>
-        b.addEventListener('click', () => {
-          selMode = (b as HTMLElement).dataset.omode as GameMode;
-          mount();
-        })
-      );
-      this.modalHostEl.querySelectorAll('[data-oai]').forEach((b) =>
-        b.addEventListener('click', () => {
-          selAi = (b as HTMLElement).dataset.oai as AIDifficulty;
-          mount();
-        })
-      );
-      this.modalHostEl.querySelectorAll('[data-odisc]').forEach((card) =>
-        card.addEventListener('click', () => {
-          const disc = (card as HTMLElement).dataset.odisc as DisciplineId;
+        <div class="opening-bottom-deck">
+          <div class="discipline-poster-grid">
+            ${s.rooms
+              .map((rm) => {
+                const p0 = formatSeatDisplayName(rm.seats[0]);
+                const p1 = formatSeatDisplayName(rm.seats[1]);
+                const tag =
+                  rm.ruleMode === 'free_table'
+                    ? '散台'
+                    : rm.discipline === 'carom3' || rm.discipline === 'carom1'
+                      ? `${rm.rules.raceTo}分`
+                      : `抢${rm.rules.raceTo}`;
+                const isActive =
+                  this.hasEnteredTableOnce && s.activeRoom.roomId === rm.roomId;
+                return `
+                <div class="discipline-poster-card ${isActive ? 'active' : ''}" data-room-id="${rm.roomId}" data-odisc="${rm.discipline}">
+                  <button class="room-gear-btn" data-room-edit="${rm.roomId}" title="球房设定">⚙</button>
+                  <div class="poster-art-wrap">${renderDisciplinePosterSVG(rm.discipline, rm.conditions.clothColor)}</div>
+                  <div class="room-card-head">
+                    <div class="poster-card-title">${rm.roomName}</div>
+                    <span class="room-race-tag">${tag}</span>
+                  </div>
+                  <div class="room-seats-strip">
+                    <span class="room-seat-chip"><span class="room-seat-dot" style="background:${rm.seats[0].avatarHex};"></span>${p0}</span>
+                    ${
+                      rm.ruleMode === 'free_table'
+                        ? `<span style="color:#94a3b8;font-size:10.5px;">任意摆球</span>`
+                        : `<span style="color:#64748b;font-weight:700;font-size:10.5px;">VS</span>
+                           <span class="room-seat-chip"><span class="room-seat-dot" style="background:${rm.seats[1].avatarHex};"></span>${p1}</span>`
+                    }
+                  </div>
+                </div>`;
+              })
+              .join('')}
+          </div>
+
+          <details class="advanced-drawer" style="background:rgba(10,14,22,0.78);backdrop-filter:blur(12px);">
+            <summary><span class="drawer-arrow">▸</span><span>残局训练</span></summary>
+            <div class="advanced-drawer-body">
+              <div class="drill-mini-grid">
+                ${PRO_DRILLS.map(
+                  (dr) => `
+                  <div class="drill-mini-card" data-odrill="${dr.id}">
+                    <span style="width:8px;height:8px;border-radius:50%;background:#38bdf8;flex-shrink:0;"></span>
+                    <span class="drill-mini-title">${dr.titleZh}</span>
+                  </div>`
+                ).join('')}
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    `;
+
+    this.modalHostEl.querySelectorAll('[data-room-edit]').forEach((btn) =>
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rid = (btn as HTMLElement).dataset.roomEdit!;
+        const found = s.rooms.find((r) => r.roomId === rid);
+        if (found) {
+          this.editingRoomDraft = cloneRoomConfig(found);
+          this.editingIsNewRoom = false;
+          this.activeTab = 'rules_venue';
+          this.activeModal = 'pause_menu';
+          this.renderActiveModal();
+        }
+      })
+    );
+
+    this.modalHostEl.querySelectorAll('[data-room-id]').forEach((card) =>
+      card.addEventListener('click', () => {
+        const rid = (card as HTMLElement).dataset.roomId!;
+        const found = s.rooms.find((r) => r.roomId === rid);
+        if (found) {
+          this.editingRoomDraft = null;
+          this.editingIsNewRoom = false;
           this.closeModal();
-          this.actions.onStartNewMatch(disc, selMode, selAi);
+          this.actions.onEnterRoom(found);
           this.actions.onResumePlay();
-        })
-      );
-      this.modalHostEl.querySelectorAll('[data-odrill]').forEach((card) =>
-        card.addEventListener('click', () => {
-          const dr = PRO_DRILLS.find((x) => x.id === (card as HTMLElement).dataset.odrill);
-          if (dr) {
-            this.closeModal();
-            this.actions.onStartDrill(dr);
-            this.actions.onResumePlay();
-          }
-        })
-      );
-      this.modalHostEl.querySelector('#om-armory')!.addEventListener('click', () => {
-        this.activeTab = 'cue_armory';
-        this.activeModal = 'pause_menu';
-        this.renderActiveModal();
-      });
-      this.modalHostEl.querySelector('#om-settings')!.addEventListener('click', () => {
-        this.activeTab = 'controls';
-        this.activeModal = 'pause_menu';
-        this.renderActiveModal();
-      });
-      this.modalHostEl.querySelector('#om-resume')?.addEventListener('click', () => {
-        this.closeModal();
-        this.actions.onResumePlay();
-      });
-    };
+        }
+      })
+    );
 
-    mount();
+    this.modalHostEl.querySelector('#om-new-room')!.addEventListener('click', () => {
+      const nextNum = s.rooms.length + 1;
+      this.editingRoomDraft = createRoomForDiscipline({
+        roomId: `custom_room_${Date.now()}`,
+        roomName: `${nextNum}号厅 · 自定义球房`,
+        discipline: 'heyball',
+        venueTheme: 'classic_club',
+        raceTo: 7,
+        isCustom: true,
+      });
+      this.editingIsNewRoom = true;
+      this.activeTab = 'rules_venue';
+      this.activeModal = 'pause_menu';
+      this.renderActiveModal();
+    });
+
+    this.modalHostEl.querySelectorAll('[data-odrill]').forEach((card) =>
+      card.addEventListener('click', () => {
+        const dr = PRO_DRILLS.find((x) => x.id === (card as HTMLElement).dataset.odrill);
+        if (dr) {
+          this.closeModal();
+          this.actions.onStartDrill(dr);
+          this.actions.onResumePlay();
+        }
+      })
+    );
+
+    this.modalHostEl.querySelector('#om-armory')!.addEventListener('click', () => {
+      this.editingRoomDraft = null;
+      this.activeTab = 'cue_armory';
+      this.activeModal = 'pause_menu';
+      this.renderActiveModal();
+    });
+
+    this.modalHostEl.querySelector('#om-settings')!.addEventListener('click', () => {
+      this.editingRoomDraft = null;
+      this.activeTab = 'controls';
+      this.activeModal = 'pause_menu';
+      this.renderActiveModal();
+    });
+
+    this.modalHostEl.querySelector('#om-resume')?.addEventListener('click', () => {
+      this.editingRoomDraft = null;
+      this.closeModal();
+      this.actions.onResumePlay();
+    });
   }
 
   /* =========================================================================
@@ -1532,27 +1736,132 @@ export class StudioHUDController {
   }
 
   /* =========================================================================
-     TAB: RULES & VENUE (`规则与球房`)
+     TAB: BILLIARD ROOM ARCHITECT (`球房设定` — Table, Seats, Matchup & Rules!)
      ========================================================================= */
   private fillRulesVenueTab(
     body: HTMLElement,
     s: NonNullable<StudioHUDController['stateSnapshot']>
   ): void {
-    const cfg = { ...s.rules.config };
-    const cond = { ...s.conditions };
+    if (!this.editingRoomDraft) {
+      this.editingRoomDraft = cloneRoomConfig(s.activeRoom);
+      this.editingIsNewRoom = false;
+    }
+    const room = this.editingRoomDraft;
 
+    const disciplines: DisciplineId[] = [
+      'heyball',
+      'snooker15',
+      'snooker6',
+      'american9',
+      'american8',
+      'carom3',
+      'carom1',
+      'pyramid',
+    ];
     const venues: Array<[HallThemeId, string]> = [
       ['classic_club', '胡桃木会所'],
       ['crucible_arena', '世锦赛场馆'],
       ['modern_studio', '现代工坊'],
     ];
+    const aiTiers: Array<[AIDifficulty, string]> = [
+      ['novice', '新手'],
+      ['amateur', '进阶'],
+      ['semipro', '高手'],
+      ['master', '宗师'],
+    ];
+
+    const renderSeatCard = (idx: 0 | 1): string => {
+      const seat = room.seats[idx];
+      const isAi = seat.occupantType === 'ai_bot';
+      return `
+        <div class="room-seat-card">
+          <div class="room-seat-header">
+            <span class="room-seat-dot" style="width:12px;height:12px;background:${seat.avatarHex};"></span>
+            <input type="text" class="seat-name-input" data-seat-name="${idx}" maxlength="16" value="${seat.playerName}" placeholder="${isAi ? AI_DIFFICULTY_ZH[seat.aiDifficulty] : idx === 0 ? '邹卓恒' : '选手 2'}" />
+            <button class="seg-pill ${room.firstBreaker === idx ? 'active' : ''}" data-first-brk="${idx}">先开球</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <div class="seg-pills">
+              <button class="seg-pill ${!isAi ? 'active' : ''}" data-seat-occ="${idx}:local_human">本地玩家</button>
+              <button class="seg-pill ${isAi ? 'active' : ''}" data-seat-occ="${idx}:ai_bot">AI</button>
+            </div>
+            ${
+              isAi
+                ? `<div class="seg-pills">
+                    ${aiTiers
+                      .map(
+                        ([tid, tlbl]) =>
+                          `<button class="seg-pill ${seat.aiDifficulty === tid ? 'active' : ''}" data-seat-ai="${idx}:${tid}">${tlbl}</button>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    };
+
+    const isEditingActiveRoom = !this.editingIsNewRoom && room.roomId === s.activeRoom.roomId;
 
     body.innerHTML = `
+      <div class="room-top-bar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <input type="text" class="room-name-input" id="rm-title-in" maxlength="22" value="${room.roomName}" />
+          <div class="seg-pills">
+            <button class="seg-pill ${room.ruleMode === 'official_match' ? 'active' : ''}" data-rmode="official_match">标准对局</button>
+            <button class="seg-pill ${room.ruleMode === 'free_table' ? 'active' : ''}" data-rmode="free_table">自由散台</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:7px;align-items:center;">
+          ${
+            room.isCustom && !this.editingIsNewRoom && s.rooms.length > 1
+              ? `<button class="hud-btn" id="rm-delete-btn" style="color:#fca5a5;">删除球房</button>`
+              : ''
+          }
+          ${
+            isEditingActiveRoom
+              ? `<button class="hud-btn" id="rm-apply-live">应用设定</button>`
+              : ''
+          }
+          <button class="hud-btn primary" id="rm-enter-now">${this.editingIsNewRoom ? '创建并进入' : '开局 / 进入球房'}</button>
+        </div>
+      </div>
+
+      <div class="disc-mini-strip">
+        ${disciplines
+          .map(
+            (d) => `
+          <div class="disc-mini-tile ${room.discipline === d ? 'active' : ''}" data-rdisc="${d}">
+            ${renderDisciplinePosterSVG(d, room.discipline === d ? room.conditions.clothColor : undefined)}
+            <span class="disc-mini-lbl">${DISCIPLINE_META[d].shortZh}</span>
+          </div>`
+          )
+          .join('')}
+      </div>
+
+      ${
+        room.ruleMode === 'official_match'
+          ? `
+        <div class="room-vs-grid">
+          ${renderSeatCard(0)}
+          <div class="room-vs-center">
+            <button class="hud-btn" id="rm-swap-seats" title="交换左右席位">⇄ 换位</button>
+            <div class="seg-pills">
+              <button class="seg-pill ${room.breakOrder === 'alternate_breaks' ? 'active' : ''}" data-brkord="alternate_breaks">轮流开球</button>
+              <button class="seg-pill ${room.breakOrder === 'winner_breaks' ? 'active' : ''}" data-brkord="winner_breaks">胜方开球</button>
+            </div>
+          </div>
+          ${renderSeatCard(1)}
+        </div>`
+          : ''
+      }
+
       <div class="visual-card-row">
         ${venues
           .map(
             ([vid, title]) => `
-          <div class="visual-tile ${cond.hallTheme === vid ? 'active' : ''}" data-venue="${vid}">
+          <div class="visual-tile ${room.venueTheme === vid ? 'active' : ''}" data-venue="${vid}">
             <div class="visual-tile-art">${renderVenuePosterSVG(vid)}</div>
             <div class="visual-tile-title">${title}</div>
           </div>`
@@ -1561,13 +1870,19 @@ export class StudioHUDController {
       </div>
 
       <div class="settings-grid-2">
+        <div class="slider-row">
+          <span class="slider-row-label">抢局目标</span>
+          <input type="range" id="ri-race" min="1" max="35" step="1" value="${room.rules.raceTo}" />
+          <span class="slider-row-val" id="rv-race">${room.rules.raceTo}</span>
+        </div>
+
         <div class="option-row">
           <span class="slider-row-label">台布配色</span>
           <div class="dot-swatch-group">
             ${(Object.keys(CLOTH_COLORS) as ClothColorPreset[])
               .map(
                 (c) =>
-                  `<button class="dot-swatch ${cond.clothColor === c ? 'active' : ''}" data-ccol="${c}" style="background:${CLOTH_COLORS[c].mainHex};" title="${CLOTH_COLORS[c].labelZh}"></button>`
+                  `<button class="dot-swatch ${room.conditions.clothColor === c ? 'active' : ''}" data-ccol="${c}" style="background:${CLOTH_COLORS[c].mainHex};" title="${CLOTH_COLORS[c].labelZh}"></button>`
               )
               .join('')}
           </div>
@@ -1596,46 +1911,21 @@ export class StudioHUDController {
           <input type="range" id="t-vol" min="0" max="1" step="0.02" value="${s.volume}" />
           <span class="slider-row-val" id="l-vol">${Math.round(s.volume * 100)}%</span>
         </div>
-
-        <div class="slider-row">
-          <span class="slider-row-label">目标局数</span>
-          <input type="range" id="ri-race" min="1" max="35" step="1" value="${cfg.raceTo}" />
-          <span class="slider-row-val" id="rv-race">${cfg.raceTo}</span>
-        </div>
-
-        <div class="option-row">
-          <span class="slider-row-label">八球指袋</span>
-          <select id="ri-call">
-            <option value="none" ${cfg.callPocket === 'none' ? 'selected' : ''}>不指袋</option>
-            <option value="eight_only" ${cfg.callPocket === 'eight_only' ? 'selected' : ''}>仅黑八</option>
-            <option value="all_shots" ${cfg.callPocket === 'all_shots' ? 'selected' : ''}>每杆指袋</option>
-          </select>
-        </div>
-
-        <label class="toggle-row">
-          <span>三犯判负</span>
-          <input type="checkbox" id="ri-3f" ${cfg.threeFoulLoss ? 'checked' : ''} />
-        </label>
-
-        <label class="toggle-row">
-          <span>斯诺克复位与自由球</span>
-          <input type="checkbox" id="ri-snk" ${cfg.snookerMissRule ? 'checked' : ''} />
-        </label>
       </div>
 
       <details class="advanced-drawer">
-        <summary><span class="drawer-arrow">▸</span><span>高级物理</span></summary>
+        <summary><span class="drawer-arrow">▸</span><span>台面与赛规细则</span></summary>
         <div class="advanced-drawer-body">
           <div class="settings-grid-2">
             <div class="slider-row">
               <span class="slider-row-label">袋口松紧</span>
-              <input type="range" id="t-tight" min="-0.006" max="0.010" step="0.001" value="${cond.pocketTightnessDeltaM}" />
-              <span class="slider-row-val" id="l-tight">${cond.pocketTightnessDeltaM >= 0 ? '+' : ''}${Math.round(cond.pocketTightnessDeltaM * 1000)}mm</span>
+              <input type="range" id="t-tight" min="-0.006" max="0.010" step="0.001" value="${room.conditions.pocketTightnessDeltaM}" />
+              <span class="slider-row-val" id="l-tight">${room.conditions.pocketTightnessDeltaM >= 0 ? '+' : ''}${Math.round(room.conditions.pocketTightnessDeltaM * 1000)}mm</span>
             </div>
             <div class="slider-row">
               <span class="slider-row-label">库边弹性</span>
-              <input type="range" id="t-cush" min="0.85" max="1.08" step="0.01" value="${cond.cushionRestitutionScale}" />
-              <span class="slider-row-val" id="l-cush">${Math.round(cond.cushionRestitutionScale * 100)}%</span>
+              <input type="range" id="t-cush" min="0.85" max="1.08" step="0.01" value="${room.conditions.cushionRestitutionScale}" />
+              <span class="slider-row-val" id="l-cush">${Math.round(room.conditions.cushionRestitutionScale * 100)}%</span>
             </div>
             <div class="option-row">
               <span class="slider-row-label">台布速度</span>
@@ -1643,33 +1933,134 @@ export class StudioHUDController {
                 ${(Object.keys(CLOTH_PHYSICS) as ClothSpeedPreset[])
                   .map(
                     (sp) =>
-                      `<option value="${sp}" ${cond.clothSpeed === sp ? 'selected' : ''}>${CLOTH_PHYSICS[sp].labelZh.split(' ')[0]}</option>`
+                      `<option value="${sp}" ${room.conditions.clothSpeed === sp ? 'selected' : ''}>${CLOTH_PHYSICS[sp].labelZh.split(' ')[0]}</option>`
                   )
                   .join('')}
               </select>
             </div>
+            <div class="option-row">
+              <span class="slider-row-label">八球指袋</span>
+              <select id="ri-call">
+                <option value="none" ${room.rules.callPocket === 'none' ? 'selected' : ''}>不指袋</option>
+                <option value="eight_only" ${room.rules.callPocket === 'eight_only' ? 'selected' : ''}>仅黑八</option>
+                <option value="all_shots" ${room.rules.callPocket === 'all_shots' ? 'selected' : ''}>每杆指袋</option>
+              </select>
+            </div>
+            <label class="toggle-row">
+              <span>三犯判负</span>
+              <input type="checkbox" id="ri-3f" ${room.rules.threeFoulLoss ? 'checked' : ''} />
+            </label>
+            <label class="toggle-row">
+              <span>斯诺克复位与自由球</span>
+              <input type="checkbox" id="ri-snk" ${room.rules.snookerMissRule ? 'checked' : ''} />
+            </label>
             <div class="slider-row">
               <span class="slider-row-label">开伦库数</span>
-              <input type="range" id="ri-cc" min="0" max="5" step="1" value="${cfg.caromRequiredCushions}" />
-              <span class="slider-row-val" id="rv-cc">${cfg.caromRequiredCushions}库</span>
+              <input type="range" id="ri-cc" min="0" max="5" step="1" value="${room.rules.caromRequiredCushions}" />
+              <span class="slider-row-val" id="rv-cc">${room.rules.caromRequiredCushions}库</span>
             </div>
           </div>
         </div>
       </details>
     `;
 
+    body.querySelector('#rm-title-in')!.addEventListener('input', (e) => {
+      room.roomName = (e.target as HTMLInputElement).value;
+    });
+
+    body.querySelectorAll('[data-seat-name]').forEach((inp) =>
+      inp.addEventListener('input', (e) => {
+        const idx = Number((inp as HTMLElement).dataset.seatName) as 0 | 1;
+        room.seats[idx].playerName = (e.target as HTMLInputElement).value;
+      })
+    );
+
+    body.querySelectorAll('[data-rmode]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        room.ruleMode = (btn as HTMLElement).dataset.rmode as RoomRuleMode;
+        this.renderActiveModal();
+      })
+    );
+
+    body.querySelectorAll('[data-rdisc]').forEach((el) =>
+      el.addEventListener('click', () => {
+        const nextDisc = (el as HTMLElement).dataset.rdisc as DisciplineId;
+        if (room.discipline !== nextDisc) {
+          room.discipline = nextDisc;
+          const prevTheme = room.venueTheme;
+          room.conditions = getDefaultTableConditions(nextDisc);
+          room.conditions.hallTheme = prevTheme;
+          room.rules = getDefaultRulesForDiscipline(nextDisc);
+        }
+        this.renderActiveModal();
+      })
+    );
+
+    body.querySelectorAll('[data-seat-occ]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const [idxStr, occ] = (btn as HTMLElement).dataset.seatOcc!.split(':');
+        const idx = Number(idxStr) as 0 | 1;
+        room.seats[idx].occupantType = occ as SeatOccupantType;
+        if (occ === 'ai_bot') {
+          room.seats[idx].playerName = `AI · ${AI_DIFFICULTY_ZH[room.seats[idx].aiDifficulty]}`;
+          room.seats[idx].avatarHex = '#ef4444';
+        } else {
+          room.seats[idx].playerName = idx === 0 ? '邹卓恒' : '选手 2';
+          room.seats[idx].avatarHex = idx === 0 ? '#38bdf8' : '#f59e0b';
+        }
+        this.renderActiveModal();
+      })
+    );
+
+    body.querySelectorAll('[data-seat-ai]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const [idxStr, tier] = (btn as HTMLElement).dataset.seatAi!.split(':');
+        const idx = Number(idxStr) as 0 | 1;
+        room.seats[idx].aiDifficulty = tier as AIDifficulty;
+        room.seats[idx].playerName = `AI · ${AI_DIFFICULTY_ZH[tier as AIDifficulty]}`;
+        this.renderActiveModal();
+      })
+    );
+
+    body.querySelectorAll('[data-first-brk]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        room.firstBreaker = Number((btn as HTMLElement).dataset.firstBrk) as 0 | 1;
+        this.renderActiveModal();
+      })
+    );
+
+    body.querySelector('#rm-swap-seats')?.addEventListener('click', () => {
+      const s0 = { ...room.seats[1], seatIndex: 0 as const };
+      const s1 = { ...room.seats[0], seatIndex: 1 as const };
+      room.seats = [s0, s1];
+      this.renderActiveModal();
+    });
+
+    body.querySelectorAll('[data-brkord]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        room.breakOrder = (btn as HTMLElement).dataset.brkord as BreakOrderPolicy;
+        this.renderActiveModal();
+      })
+    );
+
     body.querySelectorAll('[data-venue]').forEach((el) =>
       el.addEventListener('click', () => {
-        cond.hallTheme = (el as HTMLElement).dataset.venue as HallThemeId;
-        this.actions.onUpdateTableConditions({ ...cond });
+        const v = (el as HTMLElement).dataset.venue as HallThemeId;
+        room.venueTheme = v;
+        room.conditions.hallTheme = v;
+        if (isEditingActiveRoom) {
+          this.actions.onUpdateTableConditions({ ...room.conditions });
+        }
         this.renderActiveModal();
       })
     );
 
     body.querySelectorAll('[data-ccol]').forEach((el) =>
       el.addEventListener('click', () => {
-        cond.clothColor = (el as HTMLElement).dataset.ccol as ClothColorPreset;
-        this.actions.onUpdateTableConditions({ ...cond });
+        room.conditions.clothColor = (el as HTMLElement).dataset.ccol as ClothColorPreset;
+        if (isEditingActiveRoom) {
+          this.actions.onUpdateTableConditions({ ...room.conditions });
+        }
         this.renderActiveModal();
       })
     );
@@ -1682,16 +2073,22 @@ export class StudioHUDController {
     );
 
     const syncRules = () => {
-      cfg.raceTo = parseInt((body.querySelector('#ri-race') as HTMLInputElement).value, 10);
-      cfg.callPocket = (body.querySelector('#ri-call') as HTMLSelectElement).value as CustomRuleConfig['callPocket'];
-      cfg.threeFoulLoss = (body.querySelector('#ri-3f') as HTMLInputElement).checked;
-      cfg.snookerMissRule = (body.querySelector('#ri-snk') as HTMLInputElement).checked;
-      cfg.snookerFreeBall = cfg.snookerMissRule;
-      cfg.caromRequiredCushions = parseInt((body.querySelector('#ri-cc') as HTMLInputElement).value, 10);
+      room.rules.raceTo = parseInt((body.querySelector('#ri-race') as HTMLInputElement).value, 10);
+      room.rules.callPocket = (body.querySelector('#ri-call') as HTMLSelectElement)
+        .value as CustomRuleConfig['callPocket'];
+      room.rules.threeFoulLoss = (body.querySelector('#ri-3f') as HTMLInputElement).checked;
+      room.rules.snookerMissRule = (body.querySelector('#ri-snk') as HTMLInputElement).checked;
+      room.rules.snookerFreeBall = room.rules.snookerMissRule;
+      room.rules.caromRequiredCushions = parseInt(
+        (body.querySelector('#ri-cc') as HTMLInputElement).value,
+        10
+      );
 
-      (body.querySelector('#rv-race') as HTMLElement).textContent = String(cfg.raceTo);
-      (body.querySelector('#rv-cc') as HTMLElement).textContent = `${cfg.caromRequiredCushions}库`;
-      this.actions.onUpdateCustomRules({ ...cfg });
+      (body.querySelector('#rv-race') as HTMLElement).textContent = String(room.rules.raceTo);
+      (body.querySelector('#rv-cc') as HTMLElement).textContent = `${room.rules.caromRequiredCushions}库`;
+      if (isEditingActiveRoom) {
+        this.actions.onUpdateCustomRules({ ...room.rules });
+      }
     };
 
     for (const sel of ['#ri-race', '#ri-call', '#ri-3f', '#ri-snk', '#ri-cc']) {
@@ -1699,12 +2096,21 @@ export class StudioHUDController {
     }
 
     const syncCond = () => {
-      cond.pocketTightnessDeltaM = parseFloat((body.querySelector('#t-tight') as HTMLInputElement).value);
-      cond.clothSpeed = (body.querySelector('#t-spd') as HTMLSelectElement).value as ClothSpeedPreset;
-      cond.cushionRestitutionScale = parseFloat((body.querySelector('#t-cush') as HTMLInputElement).value);
-      (body.querySelector('#l-tight') as HTMLElement).textContent = `${cond.pocketTightnessDeltaM >= 0 ? '+' : ''}${Math.round(cond.pocketTightnessDeltaM * 1000)}mm`;
-      (body.querySelector('#l-cush') as HTMLElement).textContent = `${Math.round(cond.cushionRestitutionScale * 100)}%`;
-      this.actions.onUpdateTableConditions({ ...cond });
+      room.conditions.pocketTightnessDeltaM = parseFloat(
+        (body.querySelector('#t-tight') as HTMLInputElement).value
+      );
+      room.conditions.clothSpeed = (body.querySelector('#t-spd') as HTMLSelectElement)
+        .value as ClothSpeedPreset;
+      room.conditions.cushionRestitutionScale = parseFloat(
+        (body.querySelector('#t-cush') as HTMLInputElement).value
+      );
+      (body.querySelector('#l-tight') as HTMLElement).textContent =
+        `${room.conditions.pocketTightnessDeltaM >= 0 ? '+' : ''}${Math.round(room.conditions.pocketTightnessDeltaM * 1000)}mm`;
+      (body.querySelector('#l-cush') as HTMLElement).textContent =
+        `${Math.round(room.conditions.cushionRestitutionScale * 100)}%`;
+      if (isEditingActiveRoom) {
+        this.actions.onUpdateTableConditions({ ...room.conditions });
+      }
     };
     for (const sel of ['#t-tight', '#t-spd', '#t-cush']) {
       body.querySelector(sel)!.addEventListener('change', syncCond);
@@ -1714,6 +2120,35 @@ export class StudioHUDController {
       const v = parseFloat((e.target as HTMLInputElement).value);
       (body.querySelector('#l-vol') as HTMLElement).textContent = `${Math.round(v * 100)}%`;
       this.actions.onUpdateVolume(v);
+    });
+
+    body.querySelector('#rm-apply-live')?.addEventListener('click', () => {
+      const committed = cloneRoomConfig(room);
+      this.editingRoomDraft = null;
+      this.editingIsNewRoom = false;
+      this.closeModal();
+      this.actions.onSaveRoomConfig(committed, false);
+      this.actions.onResumePlay();
+    });
+
+    body.querySelector('#rm-enter-now')!.addEventListener('click', () => {
+      if (!room.roomName.trim()) {
+        room.roomName = `${DISCIPLINE_META[room.discipline].shortZh}球房`;
+      }
+      const committed = cloneRoomConfig(room);
+      this.editingRoomDraft = null;
+      this.editingIsNewRoom = false;
+      this.closeModal();
+      this.actions.onSaveRoomConfig(committed, true);
+      this.actions.onResumePlay();
+    });
+
+    body.querySelector('#rm-delete-btn')?.addEventListener('click', () => {
+      const delId = room.roomId;
+      this.editingRoomDraft = null;
+      this.editingIsNewRoom = false;
+      this.actions.onDeleteCustomRoom(delId);
+      this.openMainMenu();
     });
   }
 
@@ -1736,10 +2171,12 @@ export class StudioHUDController {
 
     const keys: Array<[string, string]> = [
       ['S', '出杆'],
+      ['左键', '前后远近'],
+      ['右键', '俯视全景'],
+      ['S+左/右键', '击球微调'],
+      ['C', '视角复位'],
       ['E', '打点'],
       ['B', '抬杆'],
-      ['左/右键', '微调视角'],
-      ['C', '视角复位'],
       ['V', '移动'],
       ['M', '摆球'],
       ['Shift', '微调'],

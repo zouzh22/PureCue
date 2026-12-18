@@ -64,16 +64,16 @@ export function buildOpeningRack(
   const specs = createBallSpecsForDiscipline(discipline);
   const byId = new Map<number, BallVisualSpec>(specs.map((s) => [s.id, s]));
   const D = table.ballDiameter;
-  // Sub-millimeter gap + micro-jitter prevents numerical singularity while keeping tight rack transfer
-  const gap = 0.00018;
+  // Tournament Magic-Rack tight contact (~4 microns, ±1 micron micro-variance):
+  // eliminates loose-rack energy loss while avoiding degenerate zero-norm vectors.
+  const gap = 0.000004;
   const rowStepX = (D + gap) * (Math.sqrt(3) / 2);
   const colStepZ = D + gap;
 
-  // Deterministic pseudo-random helper for realistic ~0.04mm rack variance
   let rng = deterministicSeed >>> 0;
   const nextJitter = () => {
     rng = (rng * 1664525 + 1013904223) >>> 0;
-    return ((rng / 0xffffffff) * 2 - 1) * 0.00004;
+    return ((rng / 0xffffffff) * 2 - 1) * 0.000001;
   };
 
   const balls: BallState[] = [];

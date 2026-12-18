@@ -530,7 +530,7 @@ export function getDefaultRulesForDiscipline(discipline: DisciplineId): CustomRu
 }
 
 export const DEFAULT_CAMERA_ERGONOMICS: CameraErgonomicsConfig = {
-  chinHeightCm: 7.8,
+  chinHeightCm: 8.6,
   dominantEyeOffsetMm: 0,
   stanceFovDeg: 41,
   surveyFovDeg: 50,

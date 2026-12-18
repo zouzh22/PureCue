@@ -190,12 +190,19 @@ export function resolveCushionCollisions(
 
   const approachSpeed = -vn;
 
-  // Mathavan speed-dependent rubber restitution:
-  // Soft impacts: ~0.85, hard impacts (~6+ m/s): compresses deeper -> ~0.64
-  // Jaw facings absorb slightly more energy (jaw rattle damping)
-  const jawDamping = c.isJaw ? 0.88 : 1.0;
-  const baseRestitution = Math.max(0.56, Math.min(0.89, 0.86 - 0.033 * approachSpeed));
-  const eCushion = Math.min(0.93, baseRestitution * restitutionScale * jawDamping);
+  // Mathavan speed-dependent rubber restitution + Authentic Vulcanized Pocket Jaw Facing Damping:
+  // - Main straight rails: soft ~0.85, hard (~6+ m/s) ~0.64.
+  // - Pocket jaw facings (`c.isJaw`): cantilever cushion tip + thick neoprene/rubber shim + folded cloth
+  //   absorbs ~45-58% normal bounce energy (`e_jaw ≈ 0.36..0.54`), directing grazing balls across into
+  //   the opposite jaw for genuine multi-tap Jaw Rattle ("晃袋") instead of kicking straight out!
+  let eCushion: number;
+  if (c.isJaw) {
+    const jawRest = Math.max(0.35, Math.min(0.55, 0.54 - 0.042 * approachSpeed));
+    eCushion = Math.min(0.62, jawRest * restitutionScale);
+  } else {
+    const baseRestitution = Math.max(0.56, Math.min(0.89, 0.86 - 0.033 * approachSpeed));
+    eCushion = Math.min(0.93, baseRestitution * restitutionScale);
+  }
 
   const M = ball.mass;
   const I = 0.4 * M * R * R;
@@ -259,7 +266,7 @@ export function resolveCushionCollisions(
 
   const eventKey = ball.id * 100 + (c.isJaw ? 50 + c.bankIndex : c.bankIndex);
   const prevT = lastCushionEventTime.get(eventKey) ?? -1;
-  if (simTime - prevT > 0.008 && approachSpeed > 0.02) {
+  if (simTime - prevT > 0.0035 && approachSpeed > 0.02) {
     lastCushionEventTime.set(eventKey, simTime);
     events.push({
       time: simTime,

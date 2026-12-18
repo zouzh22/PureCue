@@ -1,16 +1,131 @@
-import { BallState, PhysicsEvent } from '../core/types';
+import { BallState, PhysicsEvent, Vec3 } from '../core/types';
 import { v3Add, v3AddScaled, v3Cross, v3Dot, v3Scale, v3Sub } from './vec3';
 
-const BALL_RESTITUTION = 0.945; // Phenolic resin Aramith tournament sphere e_b (~0.94 - 0.96)
+const BALL_RESTITUTION = 0.948; // Tournament phenolic resin Aramith sphere restitution (~0.94 - 0.96)
+const CONTACT_SLOP = 0.000014; // 14-micron simultaneous template-rack contact band
+
+interface SimultaneousContact {
+  ia: number;
+  ib: number;
+  normal: Vec3;
+  overlap: number;
+  J: Vec3;
+  vn: number;
+}
+
+function computePairImpulse(
+  a: BallState,
+  b: BallState,
+  normal: Vec3,
+  ballFrictionCoeff: number
+): { J: Vec3; vn: number } | null {
+  const rA = v3Scale(normal, a.radius);
+  const rB = v3Scale(normal, -b.radius);
+
+  const vContactA = v3Add(a.vel, v3Cross(a.angVel, rA));
+  const vContactB = v3Add(b.vel, v3Cross(b.angVel, rB));
+  const relVel = v3Sub(vContactB, vContactA);
+
+  const vn = v3Dot(relVel, normal);
+  if (vn >= -1e-7) return null;
+
+  const invMa = 1 / a.mass;
+  const invMb = 1 / b.mass;
+  const invMassSum = invMa + invMb;
+
+  const Jn = (-(1 + BALL_RESTITUTION) * vn) / invMassSum;
+
+  const vt = v3AddScaled(relVel, normal, -vn);
+  const vtSpeed = Math.sqrt(vt.x * vt.x + vt.y * vt.y + vt.z * vt.z);
+
+  let JtVec = { x: 0, y: 0, z: 0 };
+  if (vtSpeed > 1e-6) {
+    const tangent = v3Scale(vt, 1 / vtSpeed);
+    const effTangentialInvMass = 3.5 * invMassSum;
+    const JtNoSlip = vtSpeed / effTangentialInvMass;
+    const muBall = ballFrictionCoeff / (1 + 0.08 * vtSpeed);
+    const JtMag = Math.min(JtNoSlip, muBall * Jn);
+    JtVec = v3Scale(tangent, -JtMag);
+  }
+
+  return { J: v3Add(v3Scale(normal, Jn), JtVec), vn };
+}
+
+function applyPairImpulse(
+  a: BallState,
+  b: BallState,
+  normal: Vec3,
+  J: Vec3,
+  vn: number,
+  simTime: number,
+  events: PhysicsEvent[],
+  lastPairEventTime: Map<number, number>
+): void {
+  const invMa = 1 / a.mass;
+  const invMb = 1 / b.mass;
+
+  a.vel.x -= J.x * invMa;
+  a.vel.y -= J.y * invMa;
+  a.vel.z -= J.z * invMa;
+
+  b.vel.x += J.x * invMb;
+  b.vel.y += J.y * invMb;
+  b.vel.z += J.z * invMb;
+
+  if (
+    a.phase !== 'falling_pocket' &&
+    a.offTableSince === undefined &&
+    a.pos.y <= a.radius + 0.0005 &&
+    a.vel.y < 0
+  ) {
+    a.vel.y = 0;
+  }
+  if (
+    b.phase !== 'falling_pocket' &&
+    b.offTableSince === undefined &&
+    b.pos.y <= b.radius + 0.0005 &&
+    b.vel.y < 0
+  ) {
+    b.vel.y = 0;
+  }
+
+  const rA = v3Scale(normal, a.radius);
+  const rB = v3Scale(normal, -b.radius);
+  const invIa = 1 / (0.4 * a.mass * a.radius * a.radius);
+  const invIb = 1 / (0.4 * b.mass * b.radius * b.radius);
+
+  a.angVel = v3Add(a.angVel, v3Scale(v3Cross(rA, v3Scale(J, -1)), invIa));
+  b.angVel = v3Add(b.angVel, v3Scale(v3Cross(rB, J), invIb));
+
+  if (a.phase === 'stationary' || a.phase === 'spinning') a.phase = 'sliding';
+  if (b.phase === 'stationary' || b.phase === 'spinning') b.phase = 'sliding';
+
+  const pairKey = a.id < b.id ? a.id * 1000 + b.id : b.id * 1000 + a.id;
+  const prevT = lastPairEventTime.get(pairKey) ?? -1;
+  if (simTime - prevT > 0.006 && -vn > 0.015) {
+    lastPairEventTime.set(pairKey, simTime);
+    events.push({
+      time: simTime,
+      type: 'ball_ball',
+      ballA: a.id,
+      ballB: b.id,
+      impulseSpeed: -vn,
+      pos: {
+        x: (a.pos.x + b.pos.x) * 0.5,
+        y: (a.pos.y + b.pos.y) * 0.5,
+        z: (a.pos.z + b.pos.z) * 0.5,
+      },
+    });
+  }
+}
 
 /**
- * Resolves 3D rigid-body sphere-sphere collisions across all active balls,
- * modeling normal elastic restitution PLUS Coriolis tangential contact friction
- * (which naturally produces both Cut-Induced Throw [CIT], Spin-Induced Throw [SIT],
- * and gearing spin transfer between balls!).
- *
- * Uses multi-pass relaxation so tight 15-ball triangle/pyramid break shots propagate
- * momentum cleanly through clusters within each 2000Hz substep.
+ * Resolves 3D rigid-body sphere-sphere collisions across all active balls:
+ * - Pass 0..5 use Simultaneous Jacobi Multi-Contact Impulse Splitting whenever a ball contacts
+ *   multiple neighbors simultaneously (e.g. apex ball driving into both Row-1 balls in a tight
+ *   Magic-Rack triangle!), guaranteeing 100% left-right symmetry and instant 5-row shockwave
+ *   propagation on power break shots without sequential index-order bias!
+ * - Alternating-direction Gauss-Seidel cleanup passes eliminate any residual penetration overlap.
  */
 export function resolveBallCollisions(
   balls: BallState[],
@@ -20,15 +135,100 @@ export function resolveBallCollisions(
   lastPairEventTime: Map<number, number>
 ): void {
   const n = balls.length;
-  // 2 passes per 0.5ms substep handles dense 15-ball rack shockwaves smoothly
-  for (let pass = 0; pass < 2; pass++) {
-    let anyCollision = false;
+  const deg = new Int32Array(n);
+
+  // 1. 6 Simultaneous Jacobi Shockwave Passes (propagates cleanly across all 5 rows of a 15-ball rack in one 0.5ms step!)
+  for (let wave = 0; wave < 6; wave++) {
+    const active: SimultaneousContact[] = [];
+    deg.fill(0);
 
     for (let i = 0; i < n; i++) {
       const a = balls[i];
       if (a.phase === 'potted' || a.phase === 'off_table') continue;
-
       for (let j = i + 1; j < n; j++) {
+        const b = balls[j];
+        if (b.phase === 'potted' || b.phase === 'off_table') continue;
+
+        const minDist = a.radius + b.radius;
+        const thresh = minDist + CONTACT_SLOP;
+        const dx = b.pos.x - a.pos.x;
+        const dy = b.pos.y - a.pos.y;
+        const dz = b.pos.z - a.pos.z;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq >= thresh * thresh) continue;
+
+        const dist = Math.sqrt(distSq);
+        const normal =
+          dist > 1e-9
+            ? { x: dx / dist, y: dy / dist, z: dz / dist }
+            : { x: 1, y: 0, z: 0 };
+
+        const imp = computePairImpulse(a, b, normal, ballFrictionCoeff);
+        const overlap = Math.max(0, minDist - dist);
+        if (!imp && overlap <= 0) continue;
+
+        if (imp) {
+          deg[i]++;
+          deg[j]++;
+        }
+        active.push({
+          ia: i,
+          ib: j,
+          normal,
+          overlap,
+          J: imp ? imp.J : { x: 0, y: 0, z: 0 },
+          vn: imp ? imp.vn : 0,
+        });
+      }
+    }
+
+    if (active.length === 0) break;
+
+    let anyImpulse = false;
+    for (let k = 0; k < active.length; k++) {
+      const c = active[k];
+      const a = balls[c.ia];
+      const b = balls[c.ib];
+
+      if (c.overlap > 0) {
+        const invMa = 1 / a.mass;
+        const invMb = 1 / b.mass;
+        const invSum = invMa + invMb;
+        const pushA = (c.overlap * invMa) / invSum * 0.55;
+        const pushB = (c.overlap * invMb) / invSum * 0.55;
+        a.pos.x -= c.normal.x * pushA;
+        a.pos.y -= c.normal.y * pushA;
+        a.pos.z -= c.normal.z * pushA;
+        b.pos.x += c.normal.x * pushB;
+        b.pos.y += c.normal.y * pushB;
+        b.pos.z += c.normal.z * pushB;
+      }
+
+      if (c.vn < -1e-7) {
+        anyImpulse = true;
+        // Analytical multi-contact split: for a sphere driving symmetrically into two 30° neighbors,
+        // simultaneous normal impulse per branch scales by 1 / (1 + 0.5 * (maxDeg - 1) * cos²(30°)) ≈ 0.727
+        const maxBranch = Math.max(deg[c.ia], deg[c.ib]);
+        const splitScale = maxBranch > 1 ? 1 / (1 + 0.375 * (maxBranch - 1)) : 1.0;
+        const Jscaled = splitScale === 1.0 ? c.J : v3Scale(c.J, splitScale);
+        applyPairImpulse(a, b, c.normal, Jscaled, c.vn, simTime, events, lastPairEventTime);
+      }
+    }
+
+    if (!anyImpulse) break;
+  }
+
+  // 2. 2 Alternating-Order Positional & Residual Gauss-Seidel Cleanup Passes (zero overlap guarantee!)
+  for (let pass = 0; pass < 2; pass++) {
+    let anyHit = false;
+    const rev = pass % 2 === 1;
+    for (let stepI = 0; stepI < n; stepI++) {
+      const i = rev ? n - 1 - stepI : stepI;
+      const a = balls[i];
+      if (a.phase === 'potted' || a.phase === 'off_table') continue;
+
+      for (let stepJ = stepI + 1; stepJ < n; stepJ++) {
+        const j = rev ? n - 1 - stepJ : stepJ;
         const b = balls[j];
         if (b.phase === 'potted' || b.phase === 'off_table') continue;
 
@@ -37,36 +237,28 @@ export function resolveBallCollisions(
         const dy = b.pos.y - a.pos.y;
         const dz = b.pos.z - a.pos.z;
         const distSq = dx * dx + dy * dy + dz * dz;
-
         if (distSq >= minDist * minDist) continue;
 
         const dist = Math.sqrt(distSq);
-        // Unit normal from A -> B
-        let nx = 1;
-        let ny = 0;
-        let nz = 0;
-        if (dist > 1e-9) {
-          const inv = 1 / dist;
-          nx = dx * inv;
-          ny = dy * inv;
-          nz = dz * inv;
-        }
-        const normal = { x: nx, y: ny, z: nz };
+        const normal =
+          dist > 1e-9
+            ? { x: dx / dist, y: dy / dist, z: dz / dist }
+            : { x: 1, y: 0, z: 0 };
 
-        // Positional separation proportional to inverse mass to eliminate overlap
         const overlap = minDist - dist;
         if (overlap > 0) {
-          const invMassSum = 1 / a.mass + 1 / b.mass;
-          const pushA = (overlap * (1 / a.mass)) / invMassSum;
-          const pushB = (overlap * (1 / b.mass)) / invMassSum;
-          a.pos.x -= nx * pushA;
-          a.pos.y -= ny * pushA;
-          a.pos.z -= nz * pushA;
-          b.pos.x += nx * pushB;
-          b.pos.y += ny * pushB;
-          b.pos.z += nz * pushB;
+          const invMa = 1 / a.mass;
+          const invMb = 1 / b.mass;
+          const invSum = invMa + invMb;
+          const pushA = (overlap * invMa) / invSum;
+          const pushB = (overlap * invMb) / invSum;
+          a.pos.x -= normal.x * pushA;
+          a.pos.y -= normal.y * pushA;
+          a.pos.z -= normal.z * pushA;
+          b.pos.x += normal.x * pushB;
+          b.pos.y += normal.y * pushB;
+          b.pos.z += normal.z * pushB;
 
-          // Keep grounded on-table balls above slate surface if horizontal push occurred
           if (a.phase !== 'falling_pocket' && a.offTableSince === undefined && a.pos.y < a.radius) {
             a.pos.y = a.radius;
           }
@@ -75,108 +267,13 @@ export function resolveBallCollisions(
           }
         }
 
-        // Relative velocity of contact patch on B relative to A:
-        // Contact vectors from sphere centers: rA = +R_a * n, rB = -R_b * n
-        const rA = v3Scale(normal, a.radius);
-        const rB = v3Scale(normal, -b.radius);
-
-        const vContactA = v3Add(a.vel, v3Cross(a.angVel, rA));
-        const vContactB = v3Add(b.vel, v3Cross(b.angVel, rB));
-        const relVel = v3Sub(vContactB, vContactA);
-
-        const vn = v3Dot(relVel, normal);
-        // If already separating along normal, skip impulse
-        if (vn >= 0) continue;
-
-        anyCollision = true;
-
-        const invMa = 1 / a.mass;
-        const invMb = 1 / b.mass;
-        const invMassSum = invMa + invMb;
-
-        // Normal impulse Jn (acting +Jn*n on B, -Jn*n on A)
-        const Jn = (-(1 + BALL_RESTITUTION) * vn) / invMassSum;
-
-        // Tangential slip velocity at contact patch: vt = relVel - vn * n
-        const vt = v3AddScaled(relVel, normal, -vn);
-        const vtSpeed = Math.sqrt(vt.x * vt.x + vt.y * vt.y + vt.z * vt.z);
-
-        let JtVec = { x: 0, y: 0, z: 0 };
-        if (vtSpeed > 1e-6) {
-          const tangent = v3Scale(vt, 1 / vtSpeed);
-          // For two solid spheres (I = 2/5 M R^2), effective tangential mass inverse is (7/2)*(1/Ma + 1/Mb)
-          const effTangentialInvMass = 3.5 * invMassSum;
-          const JtNoSlip = vtSpeed / effTangentialInvMass;
-
-          // Speed-dependent friction (Alciatore: slight decline at very high relative slip speed)
-          const muBall = ballFrictionCoeff / (1 + 0.08 * vtSpeed);
-          const JtMag = Math.min(JtNoSlip, muBall * Jn);
-          JtVec = v3Scale(tangent, -JtMag); // opposes slip of B relative to A
-        }
-
-        // Total impulse J acting on B (and -J acting on A)
-        const J = v3Add(v3Scale(normal, Jn), JtVec);
-
-        a.vel.x -= J.x * invMa;
-        a.vel.y -= J.y * invMa;
-        a.vel.z -= J.z * invMa;
-
-        b.vel.x += J.x * invMb;
-        b.vel.y += J.y * invMb;
-        b.vel.z += J.z * invMb;
-
-        // Prevent tiny sub-threshold downward micro-velocities into flat slate
-        if (
-          a.phase !== 'falling_pocket' &&
-          a.offTableSince === undefined &&
-          a.pos.y <= a.radius + 0.0005 &&
-          a.vel.y < 0
-        ) {
-          a.vel.y = 0;
-        }
-        if (
-          b.phase !== 'falling_pocket' &&
-          b.offTableSince === undefined &&
-          b.pos.y <= b.radius + 0.0005 &&
-          b.vel.y < 0
-        ) {
-          b.vel.y = 0;
-        }
-
-        // Angular velocity change from tangential frictional impulse
-        const invIa = 1 / (0.4 * a.mass * a.radius * a.radius);
-        const invIb = 1 / (0.4 * b.mass * b.radius * b.radius);
-
-        const dOmegaA = v3Scale(v3Cross(rA, v3Scale(J, -1)), invIa);
-        const dOmegaB = v3Scale(v3Cross(rB, J), invIb);
-
-        a.angVel = v3Add(a.angVel, dOmegaA);
-        b.angVel = v3Add(b.angVel, dOmegaB);
-
-        if (a.phase === 'stationary' || a.phase === 'spinning') a.phase = 'sliding';
-        if (b.phase === 'stationary' || b.phase === 'spinning') b.phase = 'sliding';
-
-        // Debounce event emission per pair (avoid duplicate events across relaxation sub-passes)
-        const pairKey = a.id < b.id ? a.id * 1000 + b.id : b.id * 1000 + a.id;
-        const prevT = lastPairEventTime.get(pairKey) ?? -1;
-        if (simTime - prevT > 0.006 && -vn > 0.015) {
-          lastPairEventTime.set(pairKey, simTime);
-          events.push({
-            time: simTime,
-            type: 'ball_ball',
-            ballA: a.id,
-            ballB: b.id,
-            impulseSpeed: -vn,
-            pos: {
-              x: (a.pos.x + b.pos.x) * 0.5,
-              y: (a.pos.y + b.pos.y) * 0.5,
-              z: (a.pos.z + b.pos.z) * 0.5,
-            },
-          });
+        const imp = computePairImpulse(a, b, normal, ballFrictionCoeff);
+        if (imp) {
+          anyHit = true;
+          applyPairImpulse(a, b, normal, imp.J, imp.vn, simTime, events, lastPairEventTime);
         }
       }
     }
-
-    if (!anyCollision) break;
+    if (!anyHit) break;
   }
 }

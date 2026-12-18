@@ -453,4 +453,165 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     }
     expect(engine.balls[0].phase).toBe('potted');
   });
+
+  it('16. Tight Magic-Rack 15-ball power break propagates symmetrically across all 5 rows without index bias', async () => {
+    const { buildOpeningRack } = await import('../../rules/rackBuilder');
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const engine = new BilliardPhysicsEngine(table, cond);
+    const breakCue = CUE_PRESETS.find((c) => c.id === 'heavy_break_cue')!;
+
+    const rack = buildOpeningRack('heyball', table, 100);
+    // Align cue ball dead-center on X axis for a pure symmetric square break
+    const cb = rack.find((b) => b.id === 0)!;
+    cb.pos.z = 0;
+    const prePositions = new Map(rack.map((b) => [b.id, { x: b.pos.x, z: b.pos.z }]));
+    engine.setBalls(rack);
+
+    engine.executeStrike(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: 0,
+        elevationDeg: 1.5,
+        tipOffsetX: 0,
+        tipOffsetY: -0.1,
+        cueSpeedMs: 8.2,
+      },
+      breakCue
+    );
+
+    // Step 0.16s (right after apex impact shockwave explodes the 15-ball triangle)
+    for (let i = 0; i < 8; i++) {
+      engine.stepRealtime(0.02);
+    }
+    const wingLeft = engine.balls.find((b) => b.id === 6)!;
+    const wingRight = engine.balls.find((b) => b.id === 15)!;
+    const spdLeft = Math.hypot(wingLeft.vel.x, wingLeft.vel.z);
+    const spdRight = Math.hypot(wingRight.vel.x, wingRight.vel.z);
+
+    // Both Row-4 wing balls must receive strong, symmetric outward impulses (< 8% left-right asymmetry!)
+    expect(spdLeft).toBeGreaterThan(1.1);
+    expect(spdRight).toBeGreaterThan(1.1);
+    expect(Math.abs(spdLeft - spdRight) / Math.max(spdLeft, spdRight)).toBeLessThan(0.08);
+    expect(wingLeft.vel.z).toBeLessThan(-0.3);
+    expect(wingRight.vel.z).toBeGreaterThan(0.3);
+
+    // Settle full break and ensure all 15 racked balls actually separated from their rack spots
+    for (let i = 0; i < 200 && engine.isRunning(); i++) {
+      engine.stepRealtime(0.05);
+    }
+    let movedCount = 0;
+    for (const b of engine.balls) {
+      if (b.id === 0) continue;
+      const p0 = prePositions.get(b.id)!;
+      if (b.phase === 'potted' || Math.hypot(b.pos.x - p0.x, b.pos.z - p0.z) > 0.045) {
+        movedCount++;
+      }
+    }
+    expect(movedCount).toBeGreaterThanOrEqual(14);
+  });
+
+  it('17. Authentic Pocket Jaw Rattle ("晃袋"): soft rail-hugging jaw shot drops, while slammed fat rail-jaw shot rattles 2+ times and spits out', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const cue = getDefaultCueForDiscipline('heyball');
+    const R = table.ballDiameter * 0.5;
+
+    // (A) Classic Chinese 8-Ball rail-hugging shot ("贴库球温柔顺库推底袋"):
+    // Ball 2mm off top cushion rolling straight (+X, azimuth = 0) at soft pocket weight kisses far jaw and drops!
+    const sx = table.playLength * 0.5 - 0.52;
+    const szHugging = -table.playWidth * 0.5 + R + 0.002;
+    const engSoft = new BilliardPhysicsEngine(table, cond);
+    engSoft.setBalls([makeBall(1, sx, szHugging, table.ballDiameter, table.ballMass)]);
+    const rSoft = engSoft.simulateFullShotSync(
+      {
+        cueBallId: 1,
+        aimAzimuthRad: 0,
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 1.45,
+      },
+      cue
+    );
+    expect(rSoft.postBalls[0].phase).toBe('potted');
+
+    // (B) Hard slammed shot driven off-center into the far jaw inside the pocket mouth rattles between jaws (`ball_jaw >= 2`) and spits out!
+    const tr = table.pockets.find((p) => p.id === 'pocket_TR')!;
+    const sxHard = table.playLength * 0.5 - 0.52;
+    const szHard = -table.playWidth * 0.5 + R + 0.009;
+    // Aim slightly toward the top jaw inside the pocket throat so it slams Jaw 1 -> Jaw 2 -> spits out!
+    const hardRattleAim = Math.atan2(
+      tr.aimTargetZ - 0.019 - szHard,
+      tr.aimTargetX - 0.018 - sxHard
+    );
+    const engHard = new BilliardPhysicsEngine(table, cond);
+    engHard.setBalls([makeBall(1, sxHard, szHard, table.ballDiameter, table.ballMass)]);
+    const rHard = engHard.simulateFullShotSync(
+      {
+        cueBallId: 1,
+        aimAzimuthRad: hardRattleAim,
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 6.0,
+      },
+      cue
+    );
+    const jawHits = rHard.events.filter((e) => e.type === 'ball_jaw').length;
+    expect(jawHits).toBeGreaterThanOrEqual(2);
+    expect(rHard.postBalls[0].phase).toBe('stationary');
+  });
+
+  it('18. Frozen-to-cushion cue clearance: applying Topspin ("打高杆") lowers forced cue butt elevation nearly flat', async () => {
+    const THREE = await import('three');
+    const { ErgonomicCameraController } = await import('../../camera/ergonomicCamera');
+    const { DEFAULT_CAMERA_ERGONOMICS } = await import('../../core/equipment');
+
+    const table = buildTableBlueprint('heyball');
+    const R = table.ballDiameter * 0.5;
+    // Cue ball frozen 2mm off the head cushion (-hx), shooting straight down-table (+X, azimuth = 0)
+    const cb = makeBall(0, -table.playLength * 0.5 + R + 0.002, 0.12, table.ballDiameter, table.ballMass);
+
+    const fakeDom = {
+      addEventListener: () => {},
+      requestPointerLock: () => {},
+    } as unknown as HTMLElement;
+    if (typeof globalThis.window === 'undefined') {
+      (globalThis as unknown as Record<string, unknown>).window = { addEventListener: () => {} };
+    }
+    if (typeof globalThis.document === 'undefined') {
+      (globalThis as unknown as Record<string, unknown>).document = {
+        addEventListener: () => {},
+        pointerLockElement: null,
+      };
+    }
+
+    const ctrl = new ErgonomicCameraController(
+      new THREE.PerspectiveCamera(41, 16 / 9, 0.01, 50),
+      fakeDom,
+      { ...DEFAULT_CAMERA_ERGONOMICS },
+      {
+        onExecuteShot: () => {},
+        onChalkCue: () => {},
+        onRetryLastShot: () => {},
+        onCycleCueBall: () => {},
+        onToggleReplay: () => {},
+        onSwitchCueSlot: () => {},
+        onTogglePauseMenu: () => {},
+        onToggleCueArmory: () => {},
+        onCycleAimAidPreset: () => {},
+        onAimOrSpinChanged: () => {},
+        isMenuOpen: () => false,
+      }
+    );
+
+    const centerElev = ctrl.computeMinimumClearanceElevation(cb, [cb], table, 0, 0, 0);
+    const highTopspinElev = ctrl.computeMinimumClearanceElevation(cb, [cb], table, 0, 0, 0.85);
+    const lowDrawElev = ctrl.computeMinimumClearanceElevation(cb, [cb], table, 0, 0, -0.55);
+
+    expect(centerElev).toBeGreaterThan(15.0);
+    expect(highTopspinElev).toBeLessThan(5.6);
+    expect(lowDrawElev).toBeGreaterThan(centerElev + 5.0);
+  });
 });
