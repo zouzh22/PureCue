@@ -24,6 +24,11 @@ export class BallRenderer {
 
   private ribbonGroup = new THREE.Group();
   private guideGroup = new THREE.Group();
+  private designationGroup = new THREE.Group();
+  private ballMarkerGroup = new THREE.Group();
+  private pocketMarkerGroup = new THREE.Group();
+  private hoverMarkerMesh!: THREE.Mesh;
+  private designationMaterials: Array<{ mat: THREE.MeshBasicMaterial; baseWeight: number }> = [];
   private selectionRing: THREE.Group;
 
   private currentRadius = 0.028575;
@@ -69,6 +74,252 @@ export class BallRenderer {
     this.group.add(this.selectionRing);
     this.group.add(this.ribbonGroup);
     this.group.add(this.guideGroup);
+    this.initDesignationIndicators();
+    this.group.add(this.designationGroup);
+  }
+
+  private createArrowExtrudeGeometry(
+    totalLen: number,
+    headLen: number,
+    headHalfW: number,
+    shaftHalfW: number,
+    thickness: number
+  ): THREE.ExtrudeGeometry {
+    // Arrow lies in XY plane pointing toward (0, 0) tip from +Y shaft (`y in [0, totalLen]`)
+    const s = new THREE.Shape();
+    s.moveTo(0, 0);
+    s.lineTo(headHalfW, headLen);
+    s.lineTo(shaftHalfW, headLen);
+    s.lineTo(shaftHalfW, totalLen);
+    s.lineTo(-shaftHalfW, totalLen);
+    s.lineTo(-shaftHalfW, headLen);
+    s.lineTo(-headHalfW, headLen);
+    s.closePath();
+    const geom = new THREE.ExtrudeGeometry(s, {
+      depth: thickness,
+      bevelEnabled: false,
+    });
+    geom.translate(0, 0, -thickness * 0.5);
+    return geom;
+  }
+
+  private initDesignationIndicators(): void {
+    this.designationGroup.name = 'TacticalDesignationIndicators';
+    this.designationMaterials = [];
+
+    const regMat = (color: number, baseWeight: number): THREE.MeshBasicMaterial => {
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.7 * baseWeight,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      this.designationMaterials.push({ mat, baseWeight });
+      return mat;
+    };
+
+    // 1. Designated Target Ball Marker (Ground Halo + 3D Vertical Arrow + 2D Planar Top-Down Arrow)
+    const ballRingMat = regMat(0x38bdf8, 0.95);
+    const ballRing = new THREE.Mesh(new THREE.RingGeometry(0.031, 0.038, 48), ballRingMat);
+    ballRing.rotation.x = -Math.PI / 2;
+    ballRing.position.y = 0.0022;
+    ballRing.name = 'ballHalo';
+    this.ballMarkerGroup.add(ballRing);
+
+    const ballArrow3DGeom = this.createArrowExtrudeGeometry(0.082, 0.032, 0.021, 0.0075, 0.005);
+    const ballArrow3DMat = regMat(0x38bdf8, 1.0);
+    const ballArrow3DA = new THREE.Mesh(ballArrow3DGeom, ballArrow3DMat);
+    ballArrow3DA.position.y = 0.068;
+    ballArrow3DA.name = 'ballArrow3DA';
+    const ballArrow3DB = new THREE.Mesh(ballArrow3DGeom, ballArrow3DMat);
+    ballArrow3DB.rotation.y = Math.PI * 0.5;
+    ballArrow3DB.position.y = 0.068;
+    ballArrow3DB.name = 'ballArrow3DB';
+    this.ballMarkerGroup.add(ballArrow3DA, ballArrow3DB);
+
+    // Planar horizontal floating arrow (unmistakable in locked 2D top-down `F` view!)
+    const ballPlanarGeom = this.createArrowExtrudeGeometry(0.115, 0.044, 0.028, 0.01, 0.004);
+    const ballPlanarArrow = new THREE.Mesh(ballPlanarGeom, regMat(0x7dd3fc, 1.05));
+    ballPlanarArrow.rotation.x = -Math.PI / 2;
+    ballPlanarArrow.position.set(0, 0.052, 0.042);
+    ballPlanarArrow.name = 'ballPlanarArrow';
+    this.ballMarkerGroup.add(ballPlanarArrow);
+    this.ballMarkerGroup.visible = false;
+
+    // 2. Designated Pocket Marker (Pocket Rim Halo + 2D/3D Entry Arrow + 3D Vertical Beacon Arrow)
+    const pktRingMat = regMat(0xfbbf24, 0.95);
+    const pktRing = new THREE.Mesh(new THREE.RingGeometry(0.05, 0.062, 48), pktRingMat);
+    pktRing.rotation.x = -Math.PI / 2;
+    pktRing.position.y = 0.003;
+    pktRing.name = 'pktHalo';
+    this.pocketMarkerGroup.add(pktRing);
+
+    const pktPlanarGeom = this.createArrowExtrudeGeometry(0.145, 0.054, 0.035, 0.0125, 0.005);
+    const pktPlanarMat = regMat(0xfde047, 1.08);
+    const pktPlanarArrow = new THREE.Mesh(pktPlanarGeom, pktPlanarMat);
+    pktPlanarArrow.rotation.x = -Math.PI / 2;
+    pktPlanarArrow.position.set(0, 0.042, 0.03);
+    pktPlanarArrow.name = 'pktPlanarArrow';
+    this.pocketMarkerGroup.add(pktPlanarArrow);
+
+    const pktVertGeom = this.createArrowExtrudeGeometry(0.098, 0.038, 0.025, 0.009, 0.006);
+    const pktVertMat = regMat(0xfbbf24, 1.0);
+    const pktVertA = new THREE.Mesh(pktVertGeom, pktVertMat);
+    pktVertA.position.y = 0.056;
+    pktVertA.name = 'pktVertA';
+    const pktVertB = new THREE.Mesh(pktVertGeom, pktVertMat);
+    pktVertB.rotation.y = Math.PI * 0.5;
+    pktVertB.position.y = 0.056;
+    pktVertB.name = 'pktVertB';
+    this.pocketMarkerGroup.add(pktVertA, pktVertB);
+    this.pocketMarkerGroup.visible = false;
+
+    // 3. 2D Overhead Cursor Hover Ring
+    this.hoverMarkerMesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.038, 0.048, 44),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.hoverMarkerMesh.rotation.x = -Math.PI / 2;
+    this.hoverMarkerMesh.position.y = 0.0035;
+    this.hoverMarkerMesh.visible = false;
+
+    this.designationGroup.add(this.ballMarkerGroup, this.pocketMarkerGroup, this.hoverMarkerMesh);
+  }
+
+  /**
+   * Updates 2D Overhead (`F`) and 3D First-Person Tactical Designation Floating Arrows:
+   * - In 2D `overhead_2d` view: high-clarity translucent floating arrows (`opacity ~ 0.84`) + cursor hover halo.
+   * - In 3D aiming view: calm sinusoidal breathing fade-in / fade-out (`一下显现一下隐藏的呼吸式闪烁`).
+   */
+  public updateDesignationIndicators(params: {
+    timeSec: number;
+    isOverhead2D: boolean;
+    visible: boolean;
+    designatedBall: { x: number; y: number; z: number; radius: number; colorHex?: string } | null;
+    cueBallPos: { x: number; z: number } | null;
+    designatedPocket: { x: number; z: number; radius: number } | null;
+    hoverTarget: { x: number; z: number; radius: number; isPocket: boolean } | null;
+  }): void {
+    if (!params.visible) {
+      this.designationGroup.visible = false;
+      return;
+    }
+    this.designationGroup.visible = true;
+
+    // Smooth breathing wave in 3D view (`0.04 .. 0.76`, period ~2.1s); steady crisp glow in 2D view!
+    const wave = 0.5 + 0.5 * Math.sin(params.timeSec * 3.0);
+    const breathAlpha = params.isOverhead2D
+      ? 0.78 + 0.12 * wave
+      : 0.035 + 0.72 * Math.pow(wave, 1.25);
+    const bobOffset = (params.isOverhead2D ? 0.004 : 0.007) * Math.sin(params.timeSec * 3.0);
+
+    for (const entry of this.designationMaterials) {
+      entry.mat.opacity = Math.min(0.95, breathAlpha * entry.baseWeight);
+    }
+
+    // 1. Target Ball Floating Arrow
+    if (params.designatedBall) {
+      const b = params.designatedBall;
+      this.ballMarkerGroup.visible = true;
+      this.ballMarkerGroup.position.set(b.x, 0, b.z);
+      const scaleR = b.radius / 0.028575;
+
+      const halo = this.ballMarkerGroup.getObjectByName('ballHalo') as THREE.Mesh;
+      if (halo) halo.scale.set(scaleR, scaleR, 1);
+
+      const a3dA = this.ballMarkerGroup.getObjectByName('ballArrow3DA') as THREE.Mesh;
+      const a3dB = this.ballMarkerGroup.getObjectByName('ballArrow3DB') as THREE.Mesh;
+      const planar = this.ballMarkerGroup.getObjectByName('ballPlanarArrow') as THREE.Mesh;
+      if (a3dA && a3dB) {
+        a3dA.visible = !params.isOverhead2D;
+        a3dB.visible = !params.isOverhead2D;
+        const hoverY = b.radius * 2.25 + 0.016 + bobOffset;
+        a3dA.position.y = hoverY;
+        a3dB.position.y = hoverY;
+        a3dA.rotation.y = params.timeSec * 0.85;
+        a3dB.rotation.y = params.timeSec * 0.85 + Math.PI * 0.5;
+      }
+      if (planar) {
+        planar.visible = true;
+        // Point horizontal arrow from cue-ball side (or table center) straight at the designated ball!
+        let fromX = params.cueBallPos ? params.cueBallPos.x : 0;
+        let fromZ = params.cueBallPos ? params.cueBallPos.z : 0;
+        let vx = fromX - b.x;
+        let vz = fromZ - b.z;
+        const vLen = Math.hypot(vx, vz);
+        if (vLen < 1e-4) {
+          vx = -1;
+          vz = 0;
+        } else {
+          vx /= vLen;
+          vz /= vLen;
+        }
+        // In local XZ after `rotation.x = -Math.PI / 2`, local +Y maps to world -Z; rotate around world Y so tip points from (vx,vz) to (0,0)
+        const yaw = Math.atan2(-vx, -vz);
+        const gap = b.radius * 1.38 + 0.006 + bobOffset * 0.8;
+        planar.rotation.set(-Math.PI / 2, 0, yaw);
+        planar.position.set(vx * gap, params.isOverhead2D ? 0.052 : 0.012, vz * gap);
+      }
+    } else {
+      this.ballMarkerGroup.visible = false;
+    }
+
+    // 2. Pocket Floating Arrow
+    if (params.designatedPocket) {
+      const p = params.designatedPocket;
+      this.pocketMarkerGroup.visible = true;
+      this.pocketMarkerGroup.position.set(p.x, 0, p.z);
+      const pScale = Math.max(0.75, p.radius / 0.055);
+      const halo = this.pocketMarkerGroup.getObjectByName('pktHalo') as THREE.Mesh;
+      if (halo) halo.scale.set(pScale, pScale, 1);
+
+      // Point horizontal arrow from table interior straight INTO the pocket mouth!
+      let inX = -p.x * 0.45;
+      let inZ = -p.z;
+      const inLen = Math.hypot(inX, inZ) || 1;
+      inX /= inLen;
+      inZ /= inLen;
+      const pktPlanar = this.pocketMarkerGroup.getObjectByName('pktPlanarArrow') as THREE.Mesh;
+      if (pktPlanar) {
+        const yaw = Math.atan2(-inX, -inZ);
+        const standOff = p.radius * 0.65 + 0.008 + bobOffset;
+        pktPlanar.rotation.set(-Math.PI / 2, 0, yaw);
+        pktPlanar.position.set(inX * standOff, params.isOverhead2D ? 0.048 : 0.015, inZ * standOff);
+      }
+      const vA = this.pocketMarkerGroup.getObjectByName('pktVertA') as THREE.Mesh;
+      const vB = this.pocketMarkerGroup.getObjectByName('pktVertB') as THREE.Mesh;
+      if (vA && vB) {
+        vA.visible = !params.isOverhead2D;
+        vB.visible = !params.isOverhead2D;
+        const vy = 0.052 + bobOffset;
+        vA.position.y = vy;
+        vB.position.y = vy;
+        vA.rotation.y = params.timeSec * 0.75;
+        vB.rotation.y = params.timeSec * 0.75 + Math.PI * 0.5;
+      }
+    } else {
+      this.pocketMarkerGroup.visible = false;
+    }
+
+    // 3. 2D Cursor Hover Halo
+    if (params.isOverhead2D && params.hoverTarget) {
+      this.hoverMarkerMesh.visible = true;
+      this.hoverMarkerMesh.position.set(params.hoverTarget.x, 0.004, params.hoverTarget.z);
+      const hs = params.hoverTarget.radius / 0.042;
+      this.hoverMarkerMesh.scale.set(hs, hs, 1);
+      (this.hoverMarkerMesh.material as THREE.MeshBasicMaterial).color.setHex(
+        params.hoverTarget.isPocket ? 0xfde047 : 0x38bdf8
+      );
+    } else {
+      this.hoverMarkerMesh.visible = false;
+    }
   }
 
   public rebuildForBalls(balls: BallState[], discipline: DisciplineId): void {

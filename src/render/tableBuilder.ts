@@ -68,11 +68,15 @@ export function buildTableMeshGroup(
           case 'SlateBed':
             mesh.material = mats.slateMat;
             mesh.receiveShadow = true;
-            mesh.castShadow = false;
+            // BackSide shadow casting (`mats.slateMat.shadowSide = THREE.BackSide`) blocks 100% of overhead
+            // light rays from passing through the slate to cast fake ball shadows under the table,
+            // while zero FrontSide triangles self-shadow the y = 0 baize playing surface!
+            mesh.castShadow = true;
             break;
           case 'SlateUnderbody':
           case 'PocketLiners':
             mesh.material = mats.pocketInteriorMat;
+            mesh.castShadow = true;
             mesh.receiveShadow = true;
             break;
           case 'CushionBanks':
@@ -117,6 +121,8 @@ export function buildTableMeshGroup(
             break;
           default:
             mesh.material = mats.woodRailMat;
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
             break;
         }
       });
@@ -175,6 +181,7 @@ function createChampionshipTableMaterials(
     metalness: 0.0,
     sheen: 0.0,
     envMapIntensity: 0.14,
+    shadowSide: THREE.BackSide,
   });
 
   // Same bolt of worsted wool cloth stretched over the K-66 rubber cushions (shaded naturally by 3D normals!)
@@ -375,6 +382,16 @@ function buildParametricFallbackTableGroup(
   slateMesh.rotation.x = -Math.PI / 2;
   slateMesh.receiveShadow = true;
   group.add(slateMesh);
+
+  // Solid under-slate shadow blocker so zero ball shadows ever leak onto the floor beneath the table!
+  const underBlocker = new THREE.Mesh(
+    new THREE.BoxGeometry(sx * 1.96, 0.06, sz * 1.96),
+    mats.darkTrimWoodMat
+  );
+  underBlocker.position.set(0, -0.042, 0);
+  underBlocker.castShadow = true;
+  underBlocker.receiveShadow = false;
+  group.add(underBlocker);
 
   // 2. Unified C1-Rounded Cushion Banks with UV1 metric weave & monotonic wood-rail back anchor
   const numBanks = table.hasPockets ? 6 : 4;

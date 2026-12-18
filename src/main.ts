@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import './ui/styles.css';
 import { TacticalBilliardAI } from './ai/tacticalAI';
 import { BilliardAcousticSynth } from './audio/acousticSynth';
@@ -45,10 +46,14 @@ import { PbrAssetLoader } from './render/pbrAssetLoader';
 import { SceneManager } from './render/sceneManager';
 import { ReplayCameraMode, ShotReplaySystem } from './replay/replaySystem';
 import { PRO_DRILLS, TrainingDrill } from './rules/drills';
-import { CueSportRuleEngine, RuleEngineStateSnapshot } from './rules/ruleEngine';
+import {
+  CueSportRuleEngine,
+  FoulDecisionOption,
+  RuleEngineStateSnapshot,
+} from './rules/ruleEngine';
 import { StudioHUDController } from './ui/hudController';
 
-const STORAGE_KEY = 'purecue_sim_prefs_v6';
+const STORAGE_KEY = 'purecue_sim_prefs_v7';
 
 export class PureCueApplication {
   public rooms: BilliardRoomConfig[];
@@ -100,6 +105,15 @@ export class PureCueApplication {
     pullBackMeters: 0,
   };
   private aimPredictionDirty = true;
+  private activeFoulDecisions: FoulDecisionOption[] = [];
+  private userDesignatedBallId: number | null = null;
+  private overheadHoverTarget: {
+    x: number;
+    z: number;
+    radius: number;
+    isPocket: boolean;
+  } | null = null;
+  private tacticalRaycaster = new THREE.Raycaster();
 
   private lastFrameTime = performance.now();
   private smoothedFps = 120;
@@ -229,31 +243,29 @@ export class PureCueApplication {
         this.syncHudSnapshot();
       },
       onNominateSnookerColor: (cid) => {
-        this.rules.nominatedColorId = cid;
+        this.rules.nominateSnookerColor(cid);
+        this.userDesignatedBallId = cid;
+        this.audio.playTacticalSelectTick();
+        const cb = this.physics.balls.find(
+          (b) => b.id === this.rules.activeCueBallId && b.phase !== 'potted'
+        );
+        const tb = this.physics.balls.find((b) => b.id === cid && b.phase !== 'potted');
+        if (cb && tb && this.canHumanShootNow()) {
+          this.camCtrl.alignAimTowardPoint(cb.pos, tb.pos.x, tb.pos.z);
+        }
+        this.hud.showBanner(`已指定 ${this.rules.getSnookerBallNameZh(cid)}`, '', 1150);
       },
       onCallPoolPocket: (pidx) => {
-        this.rules.calledPocketIndex = pidx;
+        this.rules.selectCalledPocket(pidx);
+        this.audio.playTacticalSelectTick();
+      },
+      onToggleOverheadTactical: () => {
+        if (!this.physics.isRunning() && !this.replay.isReplaying && !this.hud.isMenuOpen()) {
+          this.camCtrl.toggleOverheadTacticalView();
+        }
       },
       onSnookerFoulDecision: (dec) => {
-        const updated = this.rules.applySnookerFoulDecision(dec, this.physics.balls);
-        this.physics.setBalls(updated);
-        this.sceneMgr.ballRenderer.syncFromPhysics(
-          this.physics.balls,
-          this.table,
-          this.rules.ballInHand ? this.rules.activeCueBallId : false
-        );
-        if (this.isCurrentTurnAI()) {
-          this.camCtrl.resetSpinAndElevation();
-          this.camCtrl.enterSpectatorFreeView(this.table);
-          this.inAiSpectatorCam = true;
-          this.maybeScheduleAITurn();
-        } else {
-          this.camCtrl.beginPostShotCameraGlide(true);
-          this.inAiSpectatorCam = false;
-          this.camCtrl.setPosture('stance');
-          this.camCtrl.resetSpinAndElevation();
-          this.autoAimAtNearestLegalTarget();
-        }
+        this.applyNonBlockingSnookerFoulChoice(dec);
       },
       onNextFrameOrRematch: () => {
         if (this.rules.matchOver) {
@@ -397,11 +409,36 @@ export class PureCueApplication {
         onAimOrSpinChanged: () => {
           this.aimPredictionDirty = true;
           this.rules.autoDetectSnookerNomination(this.physics.balls, this.camCtrl.aimAzimuthRad);
+          this.rules.autoUpdateCalledPocketFromAim(this.physics.balls, this.camCtrl.aimAzimuthRad);
           this.sceneMgr.ballRenderer.syncFromPhysics(
             this.physics.balls,
             this.table,
             this.camCtrl.isMovingBallKey ? this.rules.activeCueBallId : false
           );
+        },
+        onOverheadModeChanged: (isOv2D) => {
+          if (!isOv2D) {
+            this.overheadHoverTarget = null;
+          } else {
+            this.rules.autoUpdateCalledPocketFromAim(
+              this.physics.balls,
+              this.camCtrl.aimAzimuthRad
+            );
+          }
+        },
+        onOverheadPointerHover: (cx, cy) => this.handleOverheadTacticalPointer(cx, cy, false),
+        onOverheadPointerClick: (cx, cy) => this.handleOverheadTacticalPointer(cx, cy, true),
+        onFoulDecisionHotkey: (digit) => {
+          if (this.activeFoulDecisions.length === 0 || !this.canHumanShootNow()) return false;
+          const map: Record<5 | 6 | 7, FoulDecisionOption['id']> = {
+            5: 'replay_here',
+            6: 'replay_opponent',
+            7: 'free_ball',
+          };
+          const targetId = map[digit];
+          if (!this.activeFoulDecisions.some((d) => d.id === targetId)) return false;
+          this.applyNonBlockingSnookerFoulChoice(targetId);
+          return true;
         },
         isMenuOpen: () => this.hud.isMenuOpen() || this.replay.isReplaying,
       }
@@ -531,6 +568,10 @@ export class PureCueApplication {
     this.inAiSpectatorCam = false;
     this.aiCuePose.active = false;
     this.lastFrameWinnerIdx = null;
+    this.activeFoulDecisions = [];
+    this.userDesignatedBallId = null;
+    this.overheadHoverTarget = null;
+    this.hud.clearNonBlockingFoulChoices();
     this.replay.stopReplay();
 
     this.activeRoom = cloneRoomConfig(roomCfg);
@@ -729,12 +770,192 @@ export class PureCueApplication {
     return true;
   }
 
+  private applyNonBlockingSnookerFoulChoice(
+    dec: 'play_on' | 'replay_here' | 'replay_opponent' | 'free_ball'
+  ): void {
+    this.activeFoulDecisions = [];
+    this.hud.clearNonBlockingFoulChoices();
+    this.audio.playTacticalSelectTick();
+
+    const updated = this.rules.applySnookerFoulDecision(dec, this.physics.balls);
+    this.physics.setBalls(updated);
+    this.sceneMgr.ballRenderer.syncFromPhysics(
+      this.physics.balls,
+      this.table,
+      this.rules.ballInHand ? this.rules.activeCueBallId : false
+    );
+    this.aimPredictionDirty = true;
+
+    if (dec === 'replay_here') {
+      this.hud.showBanner('已选择：让对方接着打', '', 1500);
+    } else if (dec === 'replay_opponent') {
+      this.hud.showBanner('已复位球型 · 由对方重新击球', '', 1600);
+    } else if (dec === 'free_ball') {
+      const fbName =
+        this.rules.nominatedFreeBallId !== null
+          ? this.rules.getSnookerBallNameZh(this.rules.nominatedFreeBallId)
+          : '任选目标球';
+      this.hud.showBanner(`已声明自由球 (${fbName})`, '按 F 可进入俯视图点击切换自由球', 2200);
+    }
+
+    if (this.isCurrentTurnAI()) {
+      this.camCtrl.resetSpinAndElevation();
+      this.camCtrl.enterSpectatorFreeView(this.table);
+      this.inAiSpectatorCam = true;
+      this.maybeScheduleAITurn();
+    } else {
+      this.camCtrl.beginPostShotCameraGlide(true);
+      this.inAiSpectatorCam = false;
+      if (this.camCtrl.posture !== 'stance') {
+        this.camCtrl.setPosture('stance');
+      }
+      this.camCtrl.resetSpinAndElevation();
+      this.autoAimAtNearestLegalTarget();
+    }
+  }
+
+  private handleOverheadTacticalPointer(
+    clientX: number,
+    clientY: number,
+    isClick: boolean
+  ): void {
+    const dom = this.sceneMgr.renderer.domElement;
+    const rect = dom.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.sceneMgr.camera.updateMatrixWorld();
+    this.tacticalRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.sceneMgr.camera);
+
+    const R = this.table.ballDiameter * 0.5;
+    const tablePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -R);
+    const hitPt = new THREE.Vector3();
+    if (!this.tacticalRaycaster.ray.intersectPlane(tablePlane, hitPt)) {
+      this.overheadHoverTarget = null;
+      return;
+    }
+
+    const wx = hitPt.x;
+    const wz = hitPt.z;
+    const isSnk = this.discipline === 'snooker15' || this.discipline === 'snooker6';
+
+    // 1. Check Pockets (`指袋`) for pocketed pool / pyramid games
+    let bestPocketIdx: number | null = null;
+    let bestPocketDist = Infinity;
+    if (this.table.hasPockets && !isSnk) {
+      for (let i = 0; i < this.table.pockets.length; i++) {
+        const p = this.table.pockets[i];
+        const d = Math.hypot(wx - p.fallCenterX, wz - p.fallCenterZ);
+        if (d <= p.fallRadius * 1.85 && d < bestPocketDist) {
+          bestPocketDist = d;
+          bestPocketIdx = i;
+        }
+      }
+    }
+
+    // 2. Check Target Balls (`指定彩球 / 自由球 / 目标球`)
+    let candidateBalls: BallState[] = [];
+    if (isSnk) {
+      if (this.rules.isFreeBallActive) {
+        candidateBalls = this.physics.balls.filter(
+          (b) => b.id !== 0 && b.phase !== 'potted' && b.phase !== 'off_table'
+        );
+      } else if (!this.rules.snookerOnRed && !this.rules.isInClearancePhase) {
+        candidateBalls = this.physics.balls.filter(
+          (b) => b.id >= 22 && b.id <= 27 && b.phase !== 'potted'
+        );
+      } else {
+        const legal = this.rules.getLegalTargetBallIds(this.physics.balls);
+        candidateBalls = this.physics.balls.filter(
+          (b) => legal.includes(b.id) && b.phase !== 'potted'
+        );
+      }
+    } else {
+      const legal = this.rules.getLegalTargetBallIds(this.physics.balls);
+      candidateBalls = this.physics.balls.filter(
+        (b) => legal.includes(b.id) && b.phase !== 'potted' && b.phase !== 'off_table'
+      );
+    }
+
+    let bestBall: BallState | null = null;
+    let bestBallDist = Infinity;
+    for (const b of candidateBalls) {
+      const d = Math.hypot(wx - b.pos.x, wz - b.pos.z);
+      if (d <= b.radius * 1.95 && d < bestBallDist) {
+        bestBallDist = d;
+        bestBall = b;
+      }
+    }
+
+    if (!isClick) {
+      if (bestBall && (!bestPocketIdx || bestBallDist < bestPocketDist * 0.8)) {
+        this.overheadHoverTarget = {
+          x: bestBall.pos.x,
+          z: bestBall.pos.z,
+          radius: bestBall.radius * 1.38,
+          isPocket: false,
+        };
+      } else if (bestPocketIdx !== null) {
+        const pk = this.table.pockets[bestPocketIdx];
+        this.overheadHoverTarget = {
+          x: pk.fallCenterX,
+          z: pk.fallCenterZ,
+          radius: pk.fallRadius * 1.12,
+          isPocket: true,
+        };
+      } else {
+        this.overheadHoverTarget = null;
+      }
+      return;
+    }
+
+    // Left-click selection!
+    if (bestBall && (bestPocketIdx === null || bestBallDist < bestPocketDist * 0.8)) {
+      this.audio.playTacticalSelectTick();
+      this.userDesignatedBallId = bestBall.id;
+      if (isSnk) {
+        if (
+          this.rules.isFreeBallActive ||
+          (!this.rules.snookerOnRed && !this.rules.isInClearancePhase && bestBall.id >= 22)
+        ) {
+          this.rules.nominateSnookerColor(bestBall.id);
+          const tag = this.rules.isFreeBallActive ? '自由球已指定：' : '彩球已指定：';
+          this.hud.showBanner(`${tag}${this.rules.getSnookerBallNameZh(bestBall.id)}`, '', 1300);
+        } else {
+          this.hud.showBanner(`目标：${this.rules.getSnookerBallNameZh(bestBall.id)}`, '', 1100);
+        }
+      } else {
+        this.hud.showBanner(`已标记目标球 #${bestBall.id}`, '', 1100);
+      }
+      const cb = this.physics.balls.find(
+        (b) => b.id === this.rules.activeCueBallId && b.phase !== 'potted'
+      );
+      if (cb && this.canHumanShootNow()) {
+        this.camCtrl.alignAimTowardPoint(cb.pos, bestBall.pos.x, bestBall.pos.z);
+      }
+      return;
+    }
+
+    if (bestPocketIdx !== null) {
+      this.rules.selectCalledPocket(bestPocketIdx);
+      this.audio.playTacticalSelectTick();
+      const pNames = ['左上袋', '中上袋', '右上袋', '左下袋', '中下袋', '右下袋'];
+      this.hud.showBanner(`已指定袋口：${pNames[bestPocketIdx] ?? ''}`, '', 1200);
+    }
+  }
+
   private fireLiveShot(
     cueSpeedMs: number,
     strokeAngleErrorRad = 0,
     overrideStrike?: StrikeInput
   ): void {
     this.audio.unlock();
+    this.activeFoulDecisions = [];
+    this.hud.clearNonBlockingFoulChoices();
+    this.userDesignatedBallId = null;
+    this.overheadHoverTarget = null;
+
     const wasBreak = this.rules.isBreakShot;
     this.preShotBallsBackup = cloneBalls(this.physics.balls);
     this.preShotRulesBackup = this.rules.captureSnapshot();
@@ -746,10 +967,15 @@ export class PureCueApplication {
       this.camCtrl.sandboxDragEnabled = false;
     }
     this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
-
-    if (!overrideStrike) {
-      this.rules.autoDetectSnookerNomination(this.physics.balls, this.camCtrl.aimAzimuthRad);
-    }
+    this.sceneMgr.ballRenderer.updateDesignationIndicators({
+      timeSec: 0,
+      isOverhead2D: false,
+      visible: false,
+      designatedBall: null,
+      cueBallPos: null,
+      designatedPocket: null,
+      hoverTarget: null,
+    });
 
     const strike: StrikeInput = overrideStrike
       ? {
@@ -851,26 +1077,39 @@ export class PureCueApplication {
       this.hud.showBanner(
         outcome.bannerTitleZh,
         outcome.isFoul ? outcome.bannerDetailZh : '',
-        1600
+        outcome.isFoul ? 3800 : 1650,
+        outcome.isFoul
       );
-    }
-
-    if (outcome.foulDecisions && outcome.foulDecisions.length > 1) {
-      this.camCtrl.releasePointerLock();
-      this.hud.showSnookerFoulDecisionModal(outcome.foulDecisions);
-      return;
     }
 
     const playerSwitched = prevPlayer !== this.rules.currentPlayer;
     const nextIsAi = this.isCurrentTurnAI();
 
     if (nextIsAi) {
+      this.activeFoulDecisions = [];
+      this.hud.clearNonBlockingFoulChoices();
+      if (
+        outcome.isFoul &&
+        outcome.isSnookeredAfterFoul &&
+        this.rules.config.snookerFreeBall &&
+        outcome.foulDecisions?.some((d) => d.id === 'free_ball')
+      ) {
+        this.rules.applySnookerFoulDecision('free_ball', this.physics.balls);
+      }
       // Opponent AI's turn: smoothly transition player into 360° rotatable/walkable Spectator Free Camera!
       this.camCtrl.resetSpinAndElevation();
       this.camCtrl.enterSpectatorFreeView(this.table);
       this.inAiSpectatorCam = true;
       this.maybeScheduleAITurn();
     } else {
+      // Non-blocking ShootersPool Foul Keystrip: default straight into Play-On aiming control!
+      if (outcome.foulDecisions && outcome.foulDecisions.length > 0) {
+        this.activeFoulDecisions = outcome.foulDecisions;
+        this.hud.showNonBlockingFoulChoices(outcome.foulDecisions);
+      } else {
+        this.activeFoulDecisions = [];
+        this.hud.clearNonBlockingFoulChoices();
+      }
       // Human turn: capture current camera pose BEFORE mutating posture/azimuth so camera glides calmly!
       this.camCtrl.beginPostShotCameraGlide(playerSwitched || this.inAiSpectatorCam);
       if (this.inAiSpectatorCam || this.camCtrl.posture !== 'stance') {
@@ -879,6 +1118,7 @@ export class PureCueApplication {
       }
       this.camCtrl.resetSpinAndElevation();
       this.autoAimAtNearestLegalTarget();
+      this.rules.autoUpdateCalledPocketFromAim(this.physics.balls, this.camCtrl.aimAzimuthRad);
     }
     void this.lastStrokeTelemetry;
   }
@@ -918,7 +1158,7 @@ export class PureCueApplication {
         this.rules.ballInHand = false;
       }
       if (plan.nominatedColorId !== undefined) {
-        this.rules.nominatedColorId = plan.nominatedColorId;
+        this.rules.nominateSnookerColor(plan.nominatedColorId);
       }
 
       this.sceneMgr.ballRenderer.syncFromPhysics(this.physics.balls, this.table, false);
@@ -1096,7 +1336,8 @@ export class PureCueApplication {
             this.sceneMgr.cueRenderer.root.visible = false;
           }
         } else {
-          const hideDuringWalk = this.camCtrl.isMidTurnWalk();
+          const isOv2D = this.camCtrl.posture === 'overhead_2d';
+          const hideDuringWalk = !isOv2D && this.camCtrl.isMidTurnWalk();
           this.sceneMgr.ballRenderer.setGuidesVisible(!hideDuringWalk);
           this.sceneMgr.cueRenderer.updatePose(
             cb.pos,
@@ -1108,6 +1349,8 @@ export class PureCueApplication {
             this.camCtrl.pullBackMeters,
             !this.camCtrl.isMovingBallKey && !hideDuringWalk
           );
+
+          this.updateTacticalDesignationArrows(now * 0.001, isOv2D, !hideDuringWalk, cb);
 
           const anyAidActive =
             this.trainingAids.aimPreset !== 'off' &&
@@ -1143,6 +1386,15 @@ export class PureCueApplication {
       } else {
         this.sceneMgr.ballRenderer.setGuidesVisible(false);
         this.sceneMgr.cueRenderer.root.visible = false;
+        this.sceneMgr.ballRenderer.updateDesignationIndicators({
+          timeSec: now * 0.001,
+          isOverhead2D: false,
+          visible: false,
+          designatedBall: null,
+          cueBallPos: null,
+          designatedPocket: null,
+          hoverTarget: null,
+        });
       }
     }
 
@@ -1158,6 +1410,81 @@ export class PureCueApplication {
       Math.cos((this.camCtrl.effectiveElevationDeg * Math.PI) / 180);
     this.updateLiveHudFrame(now, (squirtRad * 180) / Math.PI);
   };
+
+  private updateTacticalDesignationArrows(
+    timeSec: number,
+    isOv2D: boolean,
+    visible: boolean,
+    cb: BallState
+  ): void {
+    if (!visible) {
+      this.sceneMgr.ballRenderer.updateDesignationIndicators({
+        timeSec,
+        isOverhead2D: isOv2D,
+        visible: false,
+        designatedBall: null,
+        cueBallPos: null,
+        designatedPocket: null,
+        hoverTarget: null,
+      });
+      return;
+    }
+
+    const isSnk = this.discipline === 'snooker15' || this.discipline === 'snooker6';
+    let targetBallId: number | null = null;
+    if (isSnk && !this.rules.isRulelessMode()) {
+      if (this.rules.isFreeBallActive && this.rules.nominatedFreeBallId !== null) {
+        targetBallId = this.rules.nominatedFreeBallId;
+      } else if (!this.rules.snookerOnRed && !this.rules.isInClearancePhase) {
+        targetBallId = this.rules.nominatedColorId;
+      } else if (this.rules.isInClearancePhase) {
+        targetBallId = this.rules.getLegalTargetBallIds(this.physics.balls)[0] ?? null;
+      } else if (this.userDesignatedBallId !== null) {
+        targetBallId = this.userDesignatedBallId;
+      }
+    } else if (this.userDesignatedBallId !== null) {
+      targetBallId = this.userDesignatedBallId;
+    }
+
+    const tb =
+      targetBallId !== null
+        ? this.physics.balls.find(
+            (b) => b.id === targetBallId && b.phase !== 'potted' && b.phase !== 'off_table'
+          ) ?? null
+        : null;
+
+    const showPocket =
+      this.table.hasPockets &&
+      !isSnk &&
+      this.rules.calledPocketIndex !== null &&
+      (isOv2D ||
+        this.rules.calledPocketLocked ||
+        this.rules.isCallPocketRequiredNow(this.physics.balls));
+    const pk =
+      showPocket && this.rules.calledPocketIndex !== null
+        ? this.table.pockets[this.rules.calledPocketIndex] ?? null
+        : null;
+
+    this.sceneMgr.ballRenderer.updateDesignationIndicators({
+      timeSec,
+      isOverhead2D: isOv2D,
+      visible: Boolean(tb || pk || (isOv2D && this.overheadHoverTarget)),
+      designatedBall: tb
+        ? {
+            x: tb.pos.x,
+            y: tb.pos.y,
+            z: tb.pos.z,
+            radius: tb.radius,
+            colorHex: tb.spec.primaryColor,
+          }
+        : null,
+      cueBallPos: { x: cb.pos.x, z: cb.pos.z },
+      designatedPocket: pk
+        ? { x: pk.fallCenterX, z: pk.fallCenterZ, radius: pk.fallRadius }
+        : null,
+      hoverTarget: this.overheadHoverTarget,
+    });
+  }
 
   private updateLiveHudFrame(nowMs: number, squirtDeg: number): void {
     const showSpinContext =
@@ -1179,6 +1506,7 @@ export class PureCueApplication {
       showBridgeContext,
       isHoldingHelp: this.camCtrl.isHoldingHelp,
       isPointerLocked: this.camCtrl.isPointerLocked,
+      isOverhead2D: this.camCtrl.posture === 'overhead_2d',
     });
   }
 

@@ -14,10 +14,22 @@ import { buildOpeningRack, getSnookerColorSpots } from './rackBuilder';
 export type PoolGroup = 'solids' | 'stripes' | null;
 
 export interface FoulDecisionOption {
-  id: 'play_on' | 'replay_opponent' | 'free_ball';
+  id: 'play_on' | 'replay_here' | 'replay_opponent' | 'free_ball';
+  hotkey?: '5' | '6' | '7';
   labelZh: string;
   descriptionZh: string;
 }
+
+export interface SnookerBreakTallyItem {
+  key: string;
+  colorHex: string;
+  pointValue: number;
+  count: number;
+}
+
+export type SnookerTimelineBead =
+  | { kind: 'pot'; ballId: number; colorHex: string; pointValue: number }
+  | { kind: 'turn_switch' };
 
 export interface ShotOutcomeSummary {
   isLegal: boolean;
@@ -31,6 +43,7 @@ export interface ShotOutcomeSummary {
   frameWinnerIndex: number | null;
   bannerTitleZh: string;
   bannerDetailZh: string;
+  isSnookeredAfterFoul?: boolean;
   foulDecisions?: FoulDecisionOption[];
 }
 
@@ -47,12 +60,18 @@ export interface RuleEngineStateSnapshot {
   poolOpenTable: boolean;
   playerGroups: [PoolGroup, PoolGroup];
   calledPocketIndex: number | null;
+  calledPocketLocked: boolean;
   pushOutAvailable: boolean;
   snookerOnRed: boolean;
   nominatedColorId: number;
+  snookerNominationLocked: boolean;
+  nominatedFreeBallId: number | null;
+  freeBallNominationLocked: boolean;
   clearanceColorIndex: number;
   isInClearancePhase: boolean;
   isFreeBallActive: boolean;
+  snookerBreakTallies: SnookerBreakTallyItem[];
+  snookerFrameTimeline: SnookerTimelineBead[];
   frameOver: boolean;
   matchOver: boolean;
   winnerIndex: number | null;
@@ -81,18 +100,25 @@ export class CueSportRuleEngine {
   public poolOpenTable = true;
   public playerGroups: [PoolGroup, PoolGroup] = [null, null];
   public calledPocketIndex: number | null = null;
+  public calledPocketLocked = false;
 
   // 9-Ball state
   public pushOutAvailable = false;
 
   // Snooker state
   public snookerOnRed = true;
-  public nominatedColorId = 27; // Default Black (27); auto-detected or user-picked
+  public nominatedColorId = 27; // Default Black (27); auto-detected or user-locked
+  public snookerNominationLocked = false;
+  public nominatedFreeBallId: number | null = null;
+  public freeBallNominationLocked = false;
   public clearanceColorIndex = 0; // 0..5 -> 22..27
   public isInClearancePhase = false;
   public isFreeBallActive = false;
+  public snookerBreakTallies: SnookerBreakTallyItem[] = [];
+  public snookerFrameTimeline: SnookerTimelineBead[] = [];
   public pendingFoulRestoreBalls: BallState[] | null = null;
   public pendingFoulOffender: 0 | 1 | null = null;
+  public pendingFoulPreSnapshot: RuleEngineStateSnapshot | null = null;
 
   public frameOver = false;
   public matchOver = false;
@@ -129,14 +155,21 @@ export class CueSportRuleEngine {
     this.poolOpenTable = true;
     this.playerGroups = [null, null];
     this.calledPocketIndex = null;
+    this.calledPocketLocked = false;
     this.pushOutAvailable = false;
     this.snookerOnRed = true;
     this.nominatedColorId = 27;
+    this.snookerNominationLocked = false;
+    this.nominatedFreeBallId = null;
+    this.freeBallNominationLocked = false;
     this.clearanceColorIndex = 0;
     this.isInClearancePhase = false;
     this.isFreeBallActive = false;
+    this.snookerBreakTallies = [];
+    this.snookerFrameTimeline = [];
     this.pendingFoulRestoreBalls = null;
     this.pendingFoulOffender = null;
+    this.pendingFoulPreSnapshot = null;
     this.frameOver = false;
     this.shotCount = 0;
 
@@ -172,12 +205,18 @@ export class CueSportRuleEngine {
       poolOpenTable: this.poolOpenTable,
       playerGroups: [this.playerGroups[0], this.playerGroups[1]],
       calledPocketIndex: this.calledPocketIndex,
+      calledPocketLocked: this.calledPocketLocked,
       pushOutAvailable: this.pushOutAvailable,
       snookerOnRed: this.snookerOnRed,
       nominatedColorId: this.nominatedColorId,
+      snookerNominationLocked: this.snookerNominationLocked,
+      nominatedFreeBallId: this.nominatedFreeBallId,
+      freeBallNominationLocked: this.freeBallNominationLocked,
       clearanceColorIndex: this.clearanceColorIndex,
       isInClearancePhase: this.isInClearancePhase,
       isFreeBallActive: this.isFreeBallActive,
+      snookerBreakTallies: this.snookerBreakTallies.map((t) => ({ ...t })),
+      snookerFrameTimeline: this.snookerFrameTimeline.map((b) => ({ ...b })),
       frameOver: this.frameOver,
       matchOver: this.matchOver,
       winnerIndex: this.winnerIndex,
@@ -198,12 +237,18 @@ export class CueSportRuleEngine {
     this.poolOpenTable = snap.poolOpenTable;
     this.playerGroups = [snap.playerGroups[0], snap.playerGroups[1]];
     this.calledPocketIndex = snap.calledPocketIndex;
+    this.calledPocketLocked = snap.calledPocketLocked ?? false;
     this.pushOutAvailable = snap.pushOutAvailable;
     this.snookerOnRed = snap.snookerOnRed;
     this.nominatedColorId = snap.nominatedColorId;
+    this.snookerNominationLocked = snap.snookerNominationLocked ?? false;
+    this.nominatedFreeBallId = snap.nominatedFreeBallId ?? null;
+    this.freeBallNominationLocked = snap.freeBallNominationLocked ?? false;
     this.clearanceColorIndex = snap.clearanceColorIndex;
     this.isInClearancePhase = snap.isInClearancePhase;
     this.isFreeBallActive = snap.isFreeBallActive;
+    this.snookerBreakTallies = (snap.snookerBreakTallies ?? []).map((t) => ({ ...t }));
+    this.snookerFrameTimeline = (snap.snookerFrameTimeline ?? []).map((b) => ({ ...b }));
     this.frameOver = snap.frameOver;
     this.matchOver = snap.matchOver;
     this.winnerIndex = snap.winnerIndex;
@@ -245,26 +290,39 @@ export class CueSportRuleEngine {
 
       case 'snooker15':
       case 'snooker6': {
-        if (this.isFreeBallActive) {
-          return active.map((b) => b.id);
-        }
         const reds = active.filter((b) => b.spec.group === 'red').map((b) => b.id);
+        let realOnIds: number[];
         if (this.isInClearancePhase || (reds.length === 0 && this.snookerOnRed)) {
           this.isInClearancePhase = true;
           const colorsLeft = active
             .filter((b) => b.spec.group === 'color')
             .sort((a, b) => a.id - b.id);
-          return colorsLeft.length > 0 ? [colorsLeft[0].id] : [];
-        }
-        if (this.snookerOnRed) {
-          return reds;
+          realOnIds = colorsLeft.length > 0 ? [colorsLeft[0].id] : [];
+        } else if (this.snookerOnRed) {
+          realOnIds = reds;
         } else {
-          // Nominated color (or any color on table if auto-nominate)
+          // Strictly only the nominated colour is "on" per WPBSA Section 3 Rule 6!
           const hasNom = active.some((b) => b.id === this.nominatedColorId);
-          return hasNom
-            ? [this.nominatedColorId]
-            : active.filter((b) => b.spec.group === 'color').map((b) => b.id);
+          if (hasNom) {
+            realOnIds = [this.nominatedColorId];
+          } else {
+            const colorsLeft = active
+              .filter((b) => b.spec.group === 'color')
+              .sort((a, b) => b.id - a.id);
+            realOnIds = colorsLeft.length > 0 ? [colorsLeft[0].id] : [];
+          }
         }
+
+        if (this.isFreeBallActive) {
+          if (
+            this.nominatedFreeBallId !== null &&
+            active.some((b) => b.id === this.nominatedFreeBallId)
+          ) {
+            return Array.from(new Set([this.nominatedFreeBallId, ...realOnIds]));
+          }
+          return active.map((b) => b.id);
+        }
+        return realOnIds;
       }
 
       case 'pyramid': {
@@ -297,24 +355,288 @@ export class CueSportRuleEngine {
     return [0];
   }
 
+  public getSnookerBallNameZh(ballId: number): string {
+    switch (ballId) {
+      case 22:
+        return '黄球(2分)';
+      case 23:
+        return '绿球(3分)';
+      case 24:
+        return '棕球(4分)';
+      case 25:
+        return '蓝球(5分)';
+      case 26:
+        return '粉球(6分)';
+      case 27:
+        return '黑球(7分)';
+      default:
+        return ballId === 0 ? '母球' : '红球(1分)';
+    }
+  }
+
   /**
-   * Auto-infers Snooker nominated color from aim direction when player hasn't manually locked one.
+   * Explicitly locks a Snooker nominated colour (22..27) or Free Ball target when clicked by the player.
+   */
+  public nominateSnookerColor(ballId: number): void {
+    if (this.discipline !== 'snooker15' && this.discipline !== 'snooker6') return;
+    if (this.isFreeBallActive && ballId !== 0) {
+      this.nominatedFreeBallId = ballId;
+      this.freeBallNominationLocked = true;
+      return;
+    }
+    if (!this.snookerOnRed && !this.isInClearancePhase && ballId >= 22 && ballId <= 27) {
+      this.nominatedColorId = ballId;
+      this.snookerNominationLocked = true;
+    }
+  }
+
+  /**
+   * Explicitly selects/locks a called pocket (`0..5`) in 8-Ball / Heyball / Pyramid.
+   */
+  public selectCalledPocket(pocketIndex: number | null): void {
+    if (!this.table.hasPockets) return;
+    this.calledPocketIndex = pocketIndex;
+    this.calledPocketLocked = pocketIndex !== null;
+  }
+
+  public isCallPocketRequiredNow(balls: BallState[]): boolean {
+    if (!this.table.hasPockets || this.isRulelessMode() || this.isBreakShot) return false;
+    if (this.discipline === 'heyball' || this.discipline === 'american8') {
+      if (this.config.callPocket === 'all_shots') return true;
+      if (this.config.callPocket === 'eight_only') {
+        const legal = this.getLegalTargetBallIds(balls);
+        return legal.length === 1 && legal[0] === 8;
+      }
+      return false;
+    }
+    if (this.discipline === 'pyramid') {
+      return this.config.callPocket === 'all_shots';
+    }
+    return false;
+  }
+
+  public autoUpdateCalledPocketFromAim(balls: BallState[], aimAzimuthRad: number): void {
+    if (!this.table.hasPockets || this.table.pockets.length === 0) return;
+    if (this.calledPocketLocked && this.calledPocketIndex !== null) return;
+    if (!this.isCallPocketRequiredNow(balls)) {
+      if (!this.calledPocketLocked) {
+        this.calledPocketIndex = null;
+      }
+      return;
+    }
+
+    const cb = balls.find(
+      (b) => b.id === this.activeCueBallId && b.phase !== 'potted' && b.phase !== 'off_table'
+    );
+    if (!cb) return;
+
+    const fx = Math.cos(aimAzimuthRad);
+    const fz = Math.sin(aimAzimuthRad);
+
+    // Find aimed legal object ball first; if found, pick the pocket most aligned with the cut direction!
+    const legal = this.getLegalTargetBallIds(balls);
+    let aimedOb: BallState | null = null;
+    let bestObPerp = 0.22;
+    let bestObDist = Infinity;
+    for (const b of balls) {
+      if (b.phase === 'potted' || b.phase === 'off_table' || !legal.includes(b.id)) continue;
+      const dx = b.pos.x - cb.pos.x;
+      const dz = b.pos.z - cb.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 1e-4) continue;
+      const dot = (dx * fx + dz * fz) / dist;
+      if (dot > 0.92) {
+        const perp = Math.abs(dx * fz - dz * fx);
+        if (perp < bestObPerp || (Math.abs(perp - bestObPerp) < 0.025 && dist < bestObDist)) {
+          bestObPerp = perp;
+          bestObDist = dist;
+          aimedOb = b;
+        }
+      }
+    }
+
+    const refPos = aimedOb ? aimedOb.pos : cb.pos;
+    let refFx = fx;
+    let refFz = fz;
+    if (aimedOb) {
+      // Approximate ghost-ball impact vector onto aimed object ball
+      const dx = aimedOb.pos.x - cb.pos.x;
+      const dz = aimedOb.pos.z - cb.pos.z;
+      const along = dx * fx + dz * fz;
+      const signedPerp = dx * -fz + dz * fx;
+      const D = this.table.ballDiameter;
+      if (Math.abs(signedPerp) < D * 0.98 && along > 0) {
+        const contactBack = Math.sqrt(Math.max(0, D * D - signedPerp * signedPerp));
+        const gx = cb.pos.x + fx * (along - contactBack);
+        const gz = cb.pos.z + fz * (along - contactBack);
+        const cutX = aimedOb.pos.x - gx;
+        const cutZ = aimedOb.pos.z - gz;
+        const cutLen = Math.hypot(cutX, cutZ);
+        if (cutLen > 1e-5) {
+          refFx = cutX / cutLen;
+          refFz = cutZ / cutLen;
+        }
+      }
+    }
+
+    let bestIdx = this.calledPocketIndex ?? 0;
+    let bestScore = -Infinity;
+    for (let i = 0; i < this.table.pockets.length; i++) {
+      const p = this.table.pockets[i];
+      const px = p.mouthX - refPos.x;
+      const pz = p.mouthZ - refPos.z;
+      const d = Math.hypot(px, pz) || 1;
+      const align = (px * refFx + pz * refFz) / d;
+      if (align > bestScore) {
+        bestScore = align;
+        bestIdx = i;
+      }
+    }
+    this.calledPocketIndex = bestIdx;
+  }
+
+  /**
+   * Official WPBSA Section 2 Rule 17 Two-Extreme-Edge Snooker Geometry Check:
+   * Returns `true` if and only if EVERY ball currently "on" has at least one extreme straight-line
+   * cutting edge (or its direct center path) obstructed by a ball NOT "on".
+   */
+  public isCueBallSnookered(balls: BallState[], explicitOnIds?: number[]): boolean {
+    const cb = balls.find(
+      (b) => b.id === 0 && b.phase !== 'potted' && b.phase !== 'off_table'
+    );
+    if (!cb) return false;
+
+    let onIds = explicitOnIds;
+    if (!onIds) {
+      const savedFree = this.isFreeBallActive;
+      this.isFreeBallActive = false;
+      onIds = this.getLegalTargetBallIds(balls);
+      this.isFreeBallActive = savedFree;
+    }
+    if (onIds.length === 0) return false;
+
+    const activeObjects = balls.filter(
+      (b) => b.id !== 0 && b.phase !== 'potted' && b.phase !== 'off_table'
+    );
+    const blockers = activeObjects.filter((b) => !onIds!.includes(b.id));
+    if (blockers.length === 0) return false;
+
+    const D = this.table.ballDiameter;
+    const blockThresh = D - 0.0003;
+
+    const isSegmentBlocked = (ux: number, uz: number, maxLen: number): boolean => {
+      if (maxLen <= 1e-5) return false;
+      for (let i = 0; i < blockers.length; i++) {
+        const blk = blockers[i];
+        const vx = blk.pos.x - cb.pos.x;
+        const vz = blk.pos.z - cb.pos.z;
+        const proj = vx * ux + vz * uz;
+        if (proj <= 0 || proj >= maxLen + D) continue;
+        const clamped = Math.max(0, Math.min(maxLen, proj));
+        const perpX = vx - ux * clamped;
+        const perpZ = vz - uz * clamped;
+        if (Math.hypot(perpX, perpZ) < blockThresh) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (const tid of onIds) {
+      const target = activeObjects.find((b) => b.id === tid);
+      if (!target) continue;
+      const dx = target.pos.x - cb.pos.x;
+      const dz = target.pos.z - cb.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 1e-5) continue;
+
+      const baseAng = Math.atan2(dz, dx);
+      const ratio = Math.min(0.9995, D / dist);
+      const edgeAngle = Math.asin(ratio);
+      const edgeTravelLen = dist > D ? Math.sqrt(dist * dist - D * D) : 0.002;
+      const centerTravelLen = Math.max(0.001, dist - D);
+
+      const leftBlocked = isSegmentBlocked(
+        Math.cos(baseAng - edgeAngle),
+        Math.sin(baseAng - edgeAngle),
+        edgeTravelLen
+      );
+      if (leftBlocked) continue;
+
+      const rightBlocked = isSegmentBlocked(
+        Math.cos(baseAng + edgeAngle),
+        Math.sin(baseAng + edgeAngle),
+        edgeTravelLen
+      );
+      if (rightBlocked) continue;
+
+      const centerBlocked = isSegmentBlocked(
+        Math.cos(baseAng),
+        Math.sin(baseAng),
+        centerTravelLen
+      );
+      if (centerBlocked) continue;
+
+      // At least one legal ball "on" can be struck cleanly across BOTH extreme edges -> NOT snookered!
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Auto-infers Snooker nominated color (or Free Ball target) from aim direction ONLY when the player
+   * has NOT manually locked a nomination (`snookerNominationLocked === false`).
    */
   public autoDetectSnookerNomination(balls: BallState[], aimAzimuthRad: number): number {
-    if (
-      (this.discipline !== 'snooker15' && this.discipline !== 'snooker6') ||
-      this.snookerOnRed ||
-      this.isInClearancePhase
-    ) {
+    if (this.discipline !== 'snooker15' && this.discipline !== 'snooker6') {
       return this.nominatedColorId;
     }
-    const cb = balls.find((b) => b.id === 0 && b.phase !== 'potted');
+    const cb = balls.find((b) => b.id === 0 && b.phase !== 'potted' && b.phase !== 'off_table');
     if (!cb) return this.nominatedColorId;
 
     const fx = Math.cos(aimAzimuthRad);
     const fz = Math.sin(aimAzimuthRad);
+
+    if (this.isFreeBallActive) {
+      if (
+        this.freeBallNominationLocked &&
+        this.nominatedFreeBallId !== null &&
+        balls.some((b) => b.id === this.nominatedFreeBallId && b.phase !== 'potted')
+      ) {
+        return this.nominatedFreeBallId;
+      }
+      let bestId = this.nominatedFreeBallId;
+      let bestSin = 0.25;
+      for (const b of balls) {
+        if (b.id === 0 || b.phase === 'potted' || b.phase === 'off_table') continue;
+        const dx = b.pos.x - cb.pos.x;
+        const dz = b.pos.z - cb.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 1e-4) continue;
+        const dot = (dx * fx + dz * fz) / dist;
+        if (dot > 0.9) {
+          const perp = Math.abs(dx * fz - dz * fx) / dist;
+          if (perp < bestSin) {
+            bestSin = perp;
+            bestId = b.id;
+          }
+        }
+      }
+      if (bestId === null || !balls.some((b) => b.id === bestId && b.phase !== 'potted')) {
+        const firstCand = balls.find((b) => b.id !== 0 && b.phase !== 'potted');
+        bestId = firstCand ? firstCand.id : null;
+      }
+      this.nominatedFreeBallId = bestId;
+      return bestId ?? this.nominatedColorId;
+    }
+
+    if (this.snookerOnRed || this.isInClearancePhase || this.snookerNominationLocked) {
+      return this.nominatedColorId;
+    }
+
     let bestColor = this.nominatedColorId;
-    let bestSin = 0.35; // within ~20 deg cone
+    let bestSin = 0.175; // Tight ~10° sightline cone so explicit nomination stays stable
 
     for (const b of balls) {
       if (b.phase === 'potted' || b.spec.group !== 'color') continue;
@@ -323,7 +645,7 @@ export class CueSportRuleEngine {
       const dist = Math.hypot(dx, dz);
       if (dist < 1e-4) continue;
       const dot = (dx * fx + dz * fz) / dist;
-      if (dot > 0.85) {
+      if (dot > 0.96) {
         const perp = Math.abs(dx * fz - dz * fx) / dist;
         if (perp < bestSin) {
           bestSin = perp;
@@ -371,28 +693,73 @@ export class CueSportRuleEngine {
   }
 
   /**
-   * Handles Snooker incoming player's decision after an opponent's foul ("Play On", "Opponent Replay / Miss", "Free Ball").
+   * Handles Snooker incoming player's non-blocking hotkey decision after an opponent's foul:
+   * - `play_on`: incoming player plays from where balls lie (already default!)
+   * - `replay_here` (`[5]`): ask offending player to play again from where balls currently lie (WPBSA Rule 10f)
+   * - `replay_opponent` (`[6]`): restore pre-foul positions & make offending player replay (Foul and a Miss, Rule 14)
+   * - `free_ball` (`[7]`): declare Free Ball when snookered after a foul (WPBSA Rule 12)
    */
   public applySnookerFoulDecision(
-    decision: 'play_on' | 'replay_opponent' | 'free_ball',
+    decision: 'play_on' | 'replay_here' | 'replay_opponent' | 'free_ball',
     currentBalls: BallState[]
   ): BallState[] {
-    if (decision === 'replay_opponent' && this.pendingFoulRestoreBalls && this.pendingFoulOffender !== null) {
-      const restored = cloneBalls(this.pendingFoulRestoreBalls);
+    if (decision === 'replay_here' && this.pendingFoulOffender !== null) {
       this.currentPlayer = this.pendingFoulOffender;
       this.currentBreak = 0;
+      this.snookerBreakTallies = [];
+      this.snookerFrameTimeline.push({ kind: 'turn_switch' });
       this.isFreeBallActive = false;
+      this.nominatedFreeBallId = null;
+      this.freeBallNominationLocked = false;
       this.pendingFoulRestoreBalls = null;
-      const cb = restored.find((b) => b.id === 0);
-      this.ballInHand = cb && cb.phase === 'potted' ? 'd_zone' : false;
+      this.pendingFoulPreSnapshot = null;
+      return currentBalls;
+    }
+    if (
+      decision === 'replay_opponent' &&
+      this.pendingFoulRestoreBalls &&
+      this.pendingFoulOffender !== null
+    ) {
+      const restored = cloneBalls(this.pendingFoulRestoreBalls);
+      const keepScores: [number, number] = [this.scores[0], this.scores[1]];
+      const keepShots = this.shotCount;
+      if (this.pendingFoulPreSnapshot) {
+        this.restoreSnapshot(this.pendingFoulPreSnapshot);
+      }
+      this.scores = keepScores;
+      this.shotCount = keepShots;
+      this.currentPlayer = this.pendingFoulOffender;
+      this.currentBreak = 0;
+      this.snookerBreakTallies = [];
+      this.isFreeBallActive = false;
+      this.nominatedFreeBallId = null;
+      this.freeBallNominationLocked = false;
+      this.pendingFoulRestoreBalls = null;
+      this.pendingFoulPreSnapshot = null;
       return restored;
     }
     if (decision === 'free_ball') {
       this.isFreeBallActive = true;
+      this.freeBallNominationLocked = false;
+      const savedFree = this.isFreeBallActive;
+      this.isFreeBallActive = false;
+      const realOn = this.getLegalTargetBallIds(currentBalls);
+      this.isFreeBallActive = savedFree;
+      const firstCand = currentBalls.find(
+        (b) =>
+          b.id !== 0 &&
+          b.phase !== 'potted' &&
+          b.phase !== 'off_table' &&
+          !realOn.includes(b.id)
+      );
+      this.nominatedFreeBallId = firstCand ? firstCand.id : null;
     } else {
       this.isFreeBallActive = false;
+      this.nominatedFreeBallId = null;
+      this.freeBallNominationLocked = false;
     }
     this.pendingFoulRestoreBalls = null;
+    this.pendingFoulPreSnapshot = null;
     return currentBalls;
   }
 
@@ -514,7 +881,9 @@ export class CueSportRuleEngine {
     const p = this.currentPlayer;
     const opp = (1 - p) as 0 | 1;
     const wasBreak = this.isBreakShot;
+    const activeCalledPocket = this.calledPocketIndex;
     this.isBreakShot = false;
+    this.calledPocketLocked = false;
 
     const offIds = this.collectOffTableBallIds(postBalls, events);
     const legalTargets = this.getLegalTargetBallIds(preBalls);
@@ -603,8 +972,8 @@ export class CueSportRuleEngine {
         const eightPocketEvt = pottedEvents.find((e) => e.ballA === 8)!;
         const wrongCalledPocket =
           this.config.callPocket !== 'none' &&
-          this.calledPocketIndex !== null &&
-          eightPocketEvt.pocketIndex !== this.calledPocketIndex;
+          activeCalledPocket !== null &&
+          eightPocketEvt.pocketIndex !== activeCalledPocket;
 
         if (!wasOnEight) {
           return this.finishFrame(opp, '误进 8 号球 · 直接判负', `${this.playerNames[opp]} 赢得本局`);
@@ -682,10 +1051,10 @@ export class CueSportRuleEngine {
       scoredOwnBall &&
       !wasBreak &&
       this.config.callPocket === 'all_shots' &&
-      this.calledPocketIndex !== null
+      activeCalledPocket !== null
     ) {
       const hitCalled = pottedEvents.some(
-        (e) => e.ballA !== 0 && e.pocketIndex === this.calledPocketIndex
+        (e) => e.ballA !== 0 && e.pocketIndex === activeCalledPocket
       );
       if (!hitCalled) scoredOwnBall = false;
     }
@@ -749,7 +1118,9 @@ export class CueSportRuleEngine {
     const p = this.currentPlayer;
     const opp = (1 - p) as 0 | 1;
     const wasBreak = this.isBreakShot;
+    const activeCalledPocket = this.calledPocketIndex;
     this.isBreakShot = false;
+    this.calledPocketLocked = false;
 
     const offIds = this.collectOffTableBallIds(postBalls, events);
     const legalTargets = this.getLegalTargetBallIds(preBalls);
@@ -862,27 +1233,65 @@ export class CueSportRuleEngine {
     };
   }
 
+  private recordSnookerPotToScoreboard(ball: BallState, awardedPointValue: number): void {
+    const isRedGroup = ball.spec.group === 'red';
+    const key = isRedGroup ? 'red' : `color_${ball.id}`;
+    const existing = this.snookerBreakTallies.find((t) => t.key === key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      this.snookerBreakTallies.push({
+        key,
+        colorHex: ball.spec.primaryColor,
+        pointValue: awardedPointValue,
+        count: 1,
+      });
+    }
+    this.snookerFrameTimeline.push({
+      kind: 'pot',
+      ballId: ball.id,
+      colorHex: ball.spec.primaryColor,
+      pointValue: awardedPointValue,
+    });
+  }
+
   private evaluateSnookerShot(
     preBalls: BallState[],
     postBalls: BallState[],
     events: PhysicsEvent[]
   ): ShotOutcomeSummary {
+    const preSnap = this.captureSnapshot();
     const p = this.currentPlayer;
     const opp = (1 - p) as 0 | 1;
     this.isBreakShot = false;
+    this.pendingFoulPreSnapshot = null;
 
     const wasFreeBall = this.isFreeBallActive;
+    const freeBallIdUsed = wasFreeBall ? this.nominatedFreeBallId : null;
     this.isFreeBallActive = false;
+    this.nominatedFreeBallId = null;
+    this.freeBallNominationLocked = false;
 
-    const redsBefore = preBalls.filter((b) => b.spec.group === 'red' && b.phase !== 'potted');
+    const realOnTargets = this.getLegalTargetBallIds(preBalls);
     const legalTargets = wasFreeBall
-      ? preBalls.filter((b) => b.id !== 0 && b.phase !== 'potted').map((b) => b.id)
-      : this.getLegalTargetBallIds(preBalls);
+      ? freeBallIdUsed !== null
+        ? Array.from(new Set([freeBallIdUsed, ...realOnTargets]))
+        : preBalls.filter((b) => b.id !== 0 && b.phase !== 'potted').map((b) => b.id)
+      : realOnTargets;
+
+    const lockedColorForShot = this.nominatedColorId;
+    this.snookerNominationLocked = false;
+
+    const activePreObjects = preBalls.filter(
+      (b) => b.id !== 0 && b.phase !== 'potted' && b.phase !== 'off_table'
+    );
+    const onlyBlackRemainedBefore =
+      activePreObjects.length === 1 && activePreObjects[0].id === 27;
 
     const targetDefaultVal =
       this.snookerOnRed && !this.isInClearancePhase
         ? 1
-        : preBalls.find((b) => b.id === legalTargets[0])?.spec.pointValue ?? 4;
+        : preBalls.find((b) => b.id === realOnTargets[0])?.spec.pointValue ?? 4;
 
     const offIds = this.collectOffTableBallIds(postBalls, events);
     const firstHitId = this.findFirstCueBallContact(0, events);
@@ -913,22 +1322,57 @@ export class CueSportRuleEngine {
     } else if (!firstHitBall) {
       foulReason = '空杆未触球犯规 (Miss)';
     } else if (!legalTargets.includes(firstHitBall.id)) {
-      foulReason = `首碰错误目标球犯规 (误碰 ${firstHitBall.spec.pointValue} 分球)`;
+      if (!this.snookerOnRed && !this.isInClearancePhase && !wasFreeBall) {
+        foulReason = `首碰非指定彩球犯规（指定${this.getSnookerBallNameZh(lockedColorForShot)}，误碰${this.getSnookerBallNameZh(firstHitBall.id)}）`;
+      } else if (this.isInClearancePhase && !wasFreeBall) {
+        const reqId = realOnTargets[0] ?? 22;
+        foulReason = `清彩顺序犯规（应击${this.getSnookerBallNameZh(reqId)}，误碰${this.getSnookerBallNameZh(firstHitBall.id)}）`;
+      } else {
+        foulReason = `首碰错误目标球犯规（误碰${this.getSnookerBallNameZh(firstHitBall.id)}）`;
+      }
     } else {
-      // Check potted balls legality
+      // Check potted balls legality (WPBSA Section 3 Rule 10 & Rule 12 Free Ball)
+      const effectiveFreeId =
+        wasFreeBall && !realOnTargets.includes(firstHitBall.id) ? firstHitBall.id : freeBallIdUsed;
       if (this.snookerOnRed && !this.isInClearancePhase) {
         const illegalColor = objectPotted.find(
-          (b) => b.spec.group === 'color' && (!wasFreeBall || b.id !== firstHitBall.id)
+          (b) => b.spec.group === 'color' && (!wasFreeBall || b.id !== effectiveFreeId)
         );
         if (illegalColor) {
-          foulReason = `击打红球回合彩球 (${illegalColor.spec.pointValue} 分) 落袋犯规`;
+          foulReason = `红球回合${this.getSnookerBallNameZh(illegalColor.id)}落袋犯规`;
+        }
+      } else if (!this.isInClearancePhase) {
+        // Nominated colour after a red
+        if (objectPotted.length > 1) {
+          foulReason = '彩球回合多颗球同时落袋犯规';
+        } else if (objectPotted.length === 1 && objectPotted[0].id !== lockedColorForShot) {
+          foulReason = `非指定彩球落袋犯规（指定${this.getSnookerBallNameZh(lockedColorForShot)}，进${this.getSnookerBallNameZh(objectPotted[0].id)}）`;
         }
       } else {
-        // On a specific color
-        if (objectPotted.length > 1) {
-          foulReason = '击打彩球回合多颗球同时落袋犯规';
-        } else if (objectPotted.length === 1 && objectPotted[0].id !== firstHitBall.id) {
-          foulReason = '非指定彩球落袋犯规';
+        // Clearance phase (2 -> 3 -> 4 -> 5 -> 6 -> 7)
+        const reqClearId = realOnTargets[0];
+        const allowedClearIds =
+          wasFreeBall && effectiveFreeId !== null
+            ? [reqClearId, effectiveFreeId]
+            : [reqClearId];
+        const illegalPot = objectPotted.find((b) => !allowedClearIds.includes(b.id));
+        if (illegalPot) {
+          foulReason = `清彩回合${this.getSnookerBallNameZh(illegalPot.id)}违规落袋`;
+        }
+      }
+
+      // WPBSA Rule 12(e): Snookering behind nominated Free Ball is a foul (unless only Pink & Black remain)
+      if (!foulReason && wasFreeBall && effectiveFreeId !== null && objectPotted.length === 0) {
+        const nonCueLeft = postBalls.filter((b) => b.id !== 0 && b.phase !== 'potted');
+        const onlyPinkAndBlack =
+          nonCueLeft.length === 2 &&
+          nonCueLeft.every((b) => b.id === 26 || b.id === 27);
+        if (!onlyPinkAndBlack && this.isCueBallSnookered(postBalls, realOnTargets)) {
+          // Verify whether removing the free ball alone lifts the snooker
+          const withoutFree = postBalls.filter((b) => b.id !== effectiveFreeId);
+          if (!this.isCueBallSnookered(withoutFree, realOnTargets)) {
+            foulReason = '自由球击球后利用该自由球做斯诺克违例';
+          }
         }
       }
     }
@@ -955,22 +1399,64 @@ export class CueSportRuleEngine {
       }
     }
 
-    // Always respot potted colors when on red, on foul, or before clearance phase
-    const shouldRespotColors = Boolean(foulReason) || !this.isInClearancePhase;
-    if (shouldRespotColors) {
-      for (const bPre of objectPotted) {
-        if (bPre.spec.group === 'color') {
-          const bPost = postBalls.find((x) => x.id === bPre.id)!;
-          this.respotSnookerColor(bPost, postBalls);
-        }
+    // Always respot potted colors on foul, when on Red, or before clearance phase;
+    // in clearance phase on a Free Ball, respot the Free Ball colour if potted!
+    for (const bPre of objectPotted) {
+      if (bPre.spec.group !== 'color') continue;
+      const isClearanceFreeBallColor =
+        this.isInClearancePhase && wasFreeBall && !realOnTargets.includes(bPre.id);
+      if (Boolean(foulReason) || !this.isInClearancePhase || isClearanceFreeBallColor) {
+        const bPost = postBalls.find((x) => x.id === bPre.id)!;
+        this.respotSnookerColor(bPost, postBalls);
       }
     }
 
     if (foulReason) {
       this.scores[opp] += maxFoulVal;
       this.currentBreak = 0;
+      this.snookerBreakTallies = [];
+      this.snookerFrameTimeline.push({ kind: 'turn_switch' });
+
+      // Official WPBSA Section 3 Rule 5: When only Black remains, the first score OR FOUL ends the frame
+      // (unless scores are tied -> Respotted Black!)
+      if (onlyBlackRemainedBefore) {
+        if (this.scores[0] === this.scores[1]) {
+          const black = postBalls.find((b) => b.id === 27)!;
+          this.respotSnookerColor(black, postBalls);
+          const cb = postBalls.find((b) => b.id === 0)!;
+          this.respotBallSafely(cb, postBalls, { x: this.table.headStringX - 0.12, z: 0 });
+          this.ballInHand = 'd_zone';
+          this.currentPlayer = opp;
+          this.isInClearancePhase = true;
+          this.snookerOnRed = false;
+          return {
+            isLegal: false,
+            isFoul: true,
+            foulReasonZh: foulReason,
+            pointsAwarded: 0,
+            foulPointsToOpponent: maxFoulVal,
+            turnContinues: false,
+            frameOver: false,
+            matchOver: false,
+            frameWinnerIndex: null,
+            bannerTitleZh: `黑球犯规罚 ${maxFoulVal} 分 · 平分重置黑球决胜！`,
+            bannerDetailZh: `${foulReason} (${this.playerNames[opp]} +${maxFoulVal} 分)`,
+          };
+        }
+        const winIdx = this.scores[0] > this.scores[1] ? 0 : 1;
+        return this.finishFrame(
+          winIdx,
+          `最后黑球犯规罚 ${maxFoulVal} 分 · 本局结束`,
+          `${foulReason} · ${this.playerNames[winIdx]} 以 ${this.scores[0]} : ${this.scores[1]} 获胜`,
+          true,
+          foulReason,
+          maxFoulVal
+        );
+      }
+
       this.pendingFoulRestoreBalls = cloneBalls(preBalls);
       this.pendingFoulOffender = p;
+      this.pendingFoulPreSnapshot = preSnap;
       this.currentPlayer = opp;
 
       // Reset next player's target: if reds remain on table, next player starts on Red!
@@ -983,27 +1469,35 @@ export class CueSportRuleEngine {
         this.isInClearancePhase = true;
       }
 
+      // Official WPBSA Rule 12: Free Ball is ONLY offered when cue ball is genuinely snookered!
+      const isSnookeredNow = !cueScratched && this.isCueBallSnookered(postBalls);
+
       const decisions: FoulDecisionOption[] = [
         {
-          id: 'play_on',
-          labelZh: '接手继续击球 (Play On)',
-          descriptionZh: '接受当前台面位置，由本方直接出杆',
+          id: 'replay_here',
+          hotkey: '5',
+          labelZh: '让对方接着打',
+          descriptionZh: '保持当前台面，要求犯规方继续击球',
         },
       ];
       if (this.config.snookerMissRule) {
         decisions.push({
           id: 'replay_opponent',
-          labelZh: '复位重打 (Foul & a Miss)',
-          descriptionZh: '恢复犯规前球型，要求犯规方重新解球',
+          hotkey: '6',
+          labelZh: '复位让对方重打',
+          descriptionZh: '恢复犯规前球型，由犯规方重新解球',
         });
       }
-      if (this.config.snookerFreeBall && !cueScratched) {
+      if (this.config.snookerFreeBall && isSnookeredNow) {
         decisions.push({
           id: 'free_ball',
-          labelZh: '指定自由球 (Free Ball)',
-          descriptionZh: '若形成斯诺克遮挡，可任选一颗球视作当前目标球击打',
+          hotkey: '7',
+          labelZh: '声明自由球',
+          descriptionZh: '形成斯诺克遮挡，任选一颗球视作目标球',
         });
       }
+
+      const freeNotice = isSnookeredNow && this.config.snookerFreeBall ? ' · 形成斯诺克（可声明自由球）' : '';
 
       return {
         isLegal: false,
@@ -1015,9 +1509,10 @@ export class CueSportRuleEngine {
         frameOver: false,
         matchOver: false,
         frameWinnerIndex: null,
-        bannerTitleZh: `斯诺克犯规 · 罚 ${maxFoulVal} 分！`,
-        bannerDetailZh: `${foulReason} (${this.playerNames[opp]} +${maxFoulVal} 分)`,
-        foulDecisions: this.mode === 'vs_ai' && opp === 1 ? undefined : decisions,
+        bannerTitleZh: `犯规 · 罚 ${maxFoulVal} 分`,
+        bannerDetailZh: `${foulReason}${freeNotice}`,
+        isSnookeredAfterFoul: isSnookeredNow,
+        foulDecisions: decisions,
       };
     }
 
@@ -1025,20 +1520,16 @@ export class CueSportRuleEngine {
     if (objectPotted.length > 0) {
       let pts = 0;
       if (this.snookerOnRed && !this.isInClearancePhase) {
-        // Each red (or free-ball acting as red) = 1 point
+        // Each red (or free-ball colour acting as red) = 1 point
         pts = objectPotted.length * 1;
-        // If free ball color was potted as a red, respot it!
-        if (wasFreeBall) {
-          for (const bPre of objectPotted) {
-            if (bPre.spec.group === 'color') {
-              this.respotSnookerColor(postBalls.find((x) => x.id === bPre.id)!, postBalls);
-            }
-          }
+        for (const bPre of objectPotted) {
+          this.recordSnookerPotToScoreboard(bPre, 1);
         }
         this.snookerOnRed = false; // Next shot is a nominated color!
       } else if (!this.isInClearancePhase) {
         // Potted nominated color after a red -> respot color, return to red (or enter clearance if 0 reds left!)
         pts = objectPotted[0].spec.pointValue;
+        this.recordSnookerPotToScoreboard(objectPotted[0], pts);
         const redsStillLeft = postBalls.some((b) => b.spec.group === 'red' && b.phase !== 'potted');
         if (redsStillLeft) {
           this.snookerOnRed = true;
@@ -1047,10 +1538,10 @@ export class CueSportRuleEngine {
           this.isInClearancePhase = true;
         }
       } else {
-        // Clearance phase: potted lowest color stays potted!
-        pts = wasFreeBall
-          ? preBalls.find((b) => b.id === legalTargets[0])?.spec.pointValue ?? 2
-          : objectPotted[0].spec.pointValue;
+        // Clearance phase: score the ball "on" value once (even if Free Ball + real clearance ball both dropped!)
+        const onVal = preBalls.find((b) => b.id === realOnTargets[0])?.spec.pointValue ?? objectPotted[0].spec.pointValue;
+        pts = onVal;
+        this.recordSnookerPotToScoreboard(objectPotted[0], pts);
       }
 
       this.scores[p] += pts;
@@ -1065,7 +1556,7 @@ export class CueSportRuleEngine {
           const black = postBalls.find((b) => b.id === 27)!;
           this.respotSnookerColor(black, postBalls);
           const cb = postBalls.find((b) => b.id === 0)!;
-          cb.pos = { x: this.table.headStringX - 0.12, y: cb.radius, z: 0 };
+          this.respotBallSafely(cb, postBalls, { x: this.table.headStringX - 0.12, z: 0 });
           this.ballInHand = 'd_zone';
           this.isInClearancePhase = true;
           return {
@@ -1102,15 +1593,17 @@ export class CueSportRuleEngine {
         frameWinnerIndex: null,
         bannerTitleZh: `${this.playerNames[p]} 得分 +${pts} (单杆 ${this.currentBreak})`,
         bannerDetailZh: this.isInClearancePhase
-          ? '进入清彩阶段：按黄(2)→绿(3)→棕(4)→蓝(5)→粉(6)→黑(7)顺序击打'
+          ? `清彩目标：${this.getSnookerBallNameZh(this.getLegalTargetBallIds(postBalls)[0] ?? 22)}`
           : this.snookerOnRed
-            ? '下一杆目标：任意红球 (1 分)'
-            : '下一杆目标：任选彩球 (可在界面点选或直接瞄准自动提名)',
+            ? '下一杆目标：红球 (1 分)'
+            : '下一杆目标：彩球（按 F 俯视点选指定彩球）',
       };
     }
 
-    // Legal safety / miss pot
+    // Legal safety / miss pot -> Turn Switch (insert White Ball bead into hall timeline!)
     this.currentBreak = 0;
+    this.snookerBreakTallies = [];
+    this.snookerFrameTimeline.push({ kind: 'turn_switch' });
     this.currentPlayer = opp;
     const redsStillOnTable = postBalls.some((b) => b.spec.group === 'red' && b.phase !== 'potted');
     if (redsStillOnTable) {
@@ -1408,7 +1901,14 @@ export class CueSportRuleEngine {
     };
   }
 
-  private finishFrame(winner: 0 | 1, titleZh: string, detailZh: string): ShotOutcomeSummary {
+  private finishFrame(
+    winner: 0 | 1,
+    titleZh: string,
+    detailZh: string,
+    isFoul = false,
+    foulReasonZh: string | null = null,
+    foulPointsToOpponent = 0
+  ): ShotOutcomeSummary {
     this.frameOver = true;
     this.framesWon[winner]++;
     const targetFrames =
@@ -1422,11 +1922,11 @@ export class CueSportRuleEngine {
     }
 
     return {
-      isLegal: true,
-      isFoul: false,
-      foulReasonZh: null,
+      isLegal: !isFoul,
+      isFoul,
+      foulReasonZh,
       pointsAwarded: 0,
-      foulPointsToOpponent: 0,
+      foulPointsToOpponent,
       turnContinues: false,
       frameOver: true,
       matchOver: this.matchOver,
@@ -1494,6 +1994,23 @@ export class CueSportRuleEngine {
       const sp = spots[candidateId];
       if (isValidBallPlacement(sp.x, sp.z, colorBall.id, allBalls, this.table)) {
         colorBall.pos = { x: sp.x, y: colorBall.radius, z: sp.z };
+        return;
+      }
+    }
+
+    // Official WPBSA Rule 8(c): place as near own spot as possible in a straight line toward top cushion (+X);
+    // if no space exists up to top cushion (e.g. Pink/Black blocked to rail), search straight toward baulk (-X).
+    const maxTopX = this.table.playLength * 0.5 - colorBall.radius - 0.004;
+    const minBaulkX = -this.table.playLength * 0.5 + colorBall.radius + 0.004;
+    for (let cx = ownSpot.x + 0.002; cx <= maxTopX; cx += 0.002) {
+      if (isValidBallPlacement(cx, ownSpot.z, colorBall.id, allBalls, this.table)) {
+        colorBall.pos = { x: cx, y: colorBall.radius, z: ownSpot.z };
+        return;
+      }
+    }
+    for (let cx = ownSpot.x - 0.002; cx >= minBaulkX; cx -= 0.002) {
+      if (isValidBallPlacement(cx, ownSpot.z, colorBall.id, allBalls, this.table)) {
+        colorBall.pos = { x: cx, y: colorBall.radius, z: ownSpot.z };
         return;
       }
     }

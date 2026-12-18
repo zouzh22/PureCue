@@ -6,7 +6,8 @@
   "license": "MIT",
   "author": "Alan Zou (邹卓恒)",
   "scripts": {
-    "setup:assets": "python3 scripts/bake_hd_audio.py && python3 scripts/fetch_cc0_pbr_assets.py && python3 scripts/cad_build_tables.py && python3 scripts/verify_table_geometry.py",
+    "setup:assets": "python3 scripts/build_real_audio_bank.py && python3 scripts/fetch_cc0_pbr_assets.py && python3 scripts/cad_build_tables.py && python3 scripts/verify_table_geometry.py",
+    "build:audio": "python3 scripts/build_real_audio_bank.py",
     "build:cad": "python3 scripts/cad_build_tables.py && python3 scripts/verify_table_geometry.py",
     "fetch:hall": "python3 scripts/fetch_hall_models.py",
     "dev": "vite --port 5173",

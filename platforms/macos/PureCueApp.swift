@@ -71,6 +71,28 @@ final class LocalAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
+final class SilentGameWindow: NSWindow {
+    // Suppresses macOS AppKit's fallback NSBeep() when gameplay keys (S, E, B, V, M, F, WASD...)
+    // are pressed or held while WKWebView's 3D canvas (rather than a text <input>) has focus.
+    override func keyDown(with event: NSEvent) {}
+
+    override func noResponder(for eventSelector: Selector) {
+        if eventSelector == #selector(NSResponder.keyDown(with:)) {
+            return
+        }
+        super.noResponder(for: eventSelector)
+    }
+}
+
+final class SilentGameWebView: WKWebView {
+    override func noResponder(for eventSelector: Selector) {
+        if eventSelector == #selector(NSResponder.keyDown(with:)) {
+            return
+        }
+        super.noResponder(for: eventSelector)
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
@@ -98,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             height: winH
         )
 
-        window = NSWindow(
+        window = SilentGameWindow(
             contentRect: winRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -141,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         let schemeHandler = LocalAssetSchemeHandler(webRoot: resourceRoot)
         config.setURLSchemeHandler(schemeHandler, forURLScheme: "purecue")
 
-        webView = WKWebView(frame: window.contentView!.bounds, configuration: config)
+        webView = SilentGameWebView(frame: window.contentView!.bounds, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.uiDelegate = self
         webView.setValue(false, forKey: "drawsBackground")

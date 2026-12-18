@@ -33,6 +33,10 @@ export interface ControllerCallbacks {
   onToggleCueArmory: () => void;
   onCycleAimAidPreset: () => void;
   onAimOrSpinChanged: () => void;
+  onOverheadPointerClick?: (clientX: number, clientY: number) => void;
+  onOverheadPointerHover?: (clientX: number, clientY: number) => void;
+  onOverheadModeChanged?: (isOverhead2D: boolean) => void;
+  onFoulDecisionHotkey?: (digit: 5 | 6 | 7) => boolean;
   isMenuOpen: () => boolean;
 }
 
@@ -70,6 +74,7 @@ export class ErgonomicCameraController {
   public isPanoramicOverview = false;
   public panoramicYawRad = 0;
   public panoramicPitchDeg = 50.0;
+  public panoramicDistOffsetM = 0;
   private panoramicBlend = 0; // Smooth [0..1] transition between stance and panoramic overview
 
   /** Head micro-look offsets active ONLY while holding S + LMB/RMB during shooting preparation! */
@@ -231,6 +236,7 @@ export class ErgonomicCameraController {
       this.setPosture('stance');
     }
     this.isPanoramicOverview = false;
+    this.panoramicDistOffsetM = 0;
     this.aimPitchDeltaDeg = 0;
     this.stanceDistanceOffsetM = 0;
     this.headMicroYawRad = 0;
@@ -249,7 +255,12 @@ export class ErgonomicCameraController {
     if (this.isPanoramicOverview) {
       this.panoramicYawRad = this.aimAzimuthRad;
       this.panoramicPitchDeg = 50.0;
+      this.panoramicDistOffsetM = 0;
     }
+  }
+
+  public toggleOverheadTacticalView(): void {
+    this.setPosture(this.posture === 'overhead_2d' ? 'stance' : 'overhead_2d');
   }
 
   /**
@@ -387,7 +398,12 @@ export class ErgonomicCameraController {
   }
 
   public setPosture(p: PlayerPosture): void {
-    if (p === 'free_walk' && this.posture !== 'free_walk') {
+    const wasOverhead = this.posture === 'overhead_2d';
+    if (p === 'overhead_2d') {
+      this.isPanoramicOverview = false;
+      this.isStrokingMode = false;
+      this.isHeadMicroLooking = false;
+    } else if (p === 'free_walk' && this.posture !== 'free_walk') {
       this.camera.updateMatrixWorld();
       this.freeWalkPos.copy(this.camera.position);
       if (this.freeWalkPos.y < 0.58) {
@@ -434,6 +450,15 @@ export class ErgonomicCameraController {
       }
     }
     this.posture = p;
+    if (p === 'overhead_2d') {
+      this.releasePointerLock();
+      this.callbacks.onOverheadModeChanged?.(true);
+    } else if (wasOverhead) {
+      this.callbacks.onOverheadModeChanged?.(false);
+      if (!this.callbacks.isMenuOpen()) {
+        this.requestTablePointerLock();
+      }
+    }
   }
 
   public getCameraHorizontalBasis(): { rx: number; rz: number; fx: number; fz: number } {
@@ -649,7 +674,13 @@ export class ErgonomicCameraController {
     if (this.panoramicBlend > 0.002) {
       // High 360°-rotatable Panoramic Full-Table Overview (Right-Click toggle!)
       const panPhi = (this.panoramicPitchDeg * Math.PI) / 180;
-      const panR = table.playLength * 0.65 + 0.62;
+      const panR = Math.max(
+        0.95,
+        Math.min(
+          table.playLength * 1.15 + 1.35,
+          table.playLength * 0.65 + 0.62 + this.panoramicDistOffsetM
+        )
+      );
       const panPivotX = cueBall.pos.x * 0.22;
       const panPivotZ = cueBall.pos.z * 0.22;
       const panCamX = panPivotX - Math.cos(this.panoramicYawRad) * Math.cos(panPhi) * panR;
@@ -882,13 +913,31 @@ export class ErgonomicCameraController {
       }
 
       if (this.callbacks.isMenuOpen()) return;
+      if (!e.metaKey && !e.ctrlKey && e.code !== 'F11' && e.code !== 'F12') {
+        // Consume every held/repeated gameplay key event so macOS WKWebView/AppKit never fires NSBeep()!
+        e.preventDefault();
+      }
       this.keysDown.add(e.code);
 
+      const isTacticalToggleKey =
+        e.code === 'KeyF' || e.code === 'KeyO' || e.code === 'KeyT';
       if (
         !this.isPointerLocked &&
+        this.posture !== 'overhead_2d' &&
+        !isTacticalToggleKey &&
         (window as unknown as Record<string, unknown>).__IS_NATIVE_MACOS_APP__
       ) {
         this.requestTablePointerLock();
+      }
+
+      if (
+        (e.code === 'Digit5' || e.code === 'Digit6' || e.code === 'Digit7') &&
+        !e.repeat
+      ) {
+        const digit = parseInt(e.code.replace('Digit', ''), 10) as 5 | 6 | 7;
+        if (this.callbacks.onFoulDecisionHotkey?.(digit)) {
+          return;
+        }
       }
 
       if (e.code === 'KeyG' && !e.repeat) {
@@ -942,8 +991,8 @@ export class ErgonomicCameraController {
         }
       } else if (e.code === 'KeyH') {
         this.isHoldingHelp = true;
-      } else if ((e.code === 'KeyO' || e.code === 'KeyT') && !e.repeat) {
-        this.setPosture(this.posture === 'overhead_2d' ? 'stance' : 'overhead_2d');
+      } else if ((e.code === 'KeyF' || e.code === 'KeyO' || e.code === 'KeyT') && !e.repeat) {
+        this.toggleOverheadTacticalView();
       } else if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
         if (this.posture === 'free_walk' || this.posture === 'overhead_2d') {
@@ -1021,6 +1070,17 @@ export class ErgonomicCameraController {
       this.lastClientY = e.clientY;
       this.hasLastClientPos = true;
 
+      // Locked 2D Top-Down Tactical Cursor View (`F`): visible mouse cursor selects Pocket / Ball!
+      if (this.posture === 'overhead_2d') {
+        e.preventDefault();
+        if (e.button === 0) {
+          this.callbacks.onOverheadPointerClick?.(e.clientX, e.clientY);
+        } else if (e.button === 2 || e.button === 1) {
+          this.setPosture('stance');
+        }
+        return;
+      }
+
       if (!this.isPointerLocked) {
         this.requestTablePointerLock();
       }
@@ -1038,21 +1098,18 @@ export class ErgonomicCameraController {
         if (this.isStrokingMode && this.liveCanPlayerAim) {
           // Holding S + LMB = Micro-adjust head gaze while cue stick stays locked!
           this.isHeadMicroLooking = true;
-        } else if (this.posture === 'free_walk') {
-          this.isFreeViewing = true;
         }
       } else if (e.button === 2) {
         this.isRmbHeld = true;
         if (this.isStrokingMode && this.liveCanPlayerAim) {
           // Holding S + RMB = Micro-adjust head gaze while cue stick stays locked!
           this.isHeadMicroLooking = true;
-        } else if (!this.liveCanPlayerAim && this.posture === 'free_walk') {
-          // During AI opponent's turn, RMB toggles between free walk and overhead table view
-          this.setPosture('overhead_2d');
-        } else if (!this.liveCanPlayerAim && this.posture === 'overhead_2d') {
-          this.setPosture('free_walk');
+        } else if (this.posture === 'free_walk') {
+          // In Spectator / Free-Walk camera (e.g. during opponent AI's turn):
+          // Hold RMB = translate camera position freely; Hold LMB = zoom/dolly distance!
+          this.spectatorStepTimer = 0;
         } else {
-          // ShootersPool Right-Click: instant toggle into/out of Panoramic Full-Table Overview!
+          // ShootersPool Right-Click in aiming stance: instant toggle into/out of Panoramic Overview!
           this.togglePanoramicOverview();
         }
       }
@@ -1075,6 +1132,10 @@ export class ErgonomicCameraController {
     window.addEventListener('mousemove', (e) => {
       if (this.callbacks.isMenuOpen()) {
         this.hasLastClientPos = false;
+        return;
+      }
+      if (this.posture === 'overhead_2d') {
+        this.callbacks.onOverheadPointerHover?.(e.clientX, e.clientY);
         return;
       }
       if ((window as unknown as Record<string, unknown>).__NATIVE_POINTER_LOCKED__) {
@@ -1254,6 +1315,11 @@ export class ErgonomicCameraController {
   }
 
   public handleMouseDelta(dx: number, dy: number): void {
+    // Locked 2D Overhead Tactical View (`F`): strictly non-rotatable!
+    if (this.posture === 'overhead_2d') {
+      return;
+    }
+
     const fine =
       this.keysDown.has('ShiftLeft') ||
       this.keysDown.has('ShiftRight') ||
@@ -1298,7 +1364,11 @@ export class ErgonomicCameraController {
     // 3. Hold 'B' -> Bridge & Butt Elevation Angle
     if (this.isAdjustingBridge) {
       const bGain = this.ergonomics.elevationAdjustSensitivity * fineMult;
-      this.userElevationDeg = Math.max(0, Math.min(80, this.userElevationDeg - dy * 0.19 * bGain));
+      const bSign = this.ergonomics.invertElevationB ? -1 : 1;
+      this.userElevationDeg = Math.max(
+        0,
+        Math.min(80, this.userElevationDeg + bSign * dy * 0.19 * bGain)
+      );
       this.bridgeDistanceM = Math.max(
         0.15,
         Math.min(0.44, this.bridgeDistanceM + dx * 0.0007 * bGain)
@@ -1323,9 +1393,10 @@ export class ErgonomicCameraController {
       const minOffset = Math.min(-0.12, 0.34 - defaultDist);
       const maxOffset = Math.max(0.6, 2.15 - defaultDist);
       const distGain = 0.0028 * this.ergonomics.freeLookSensitivity * fineMult;
+      const lmbSign = this.ergonomics.invertLmbDolly ? 1 : -1;
       this.stanceDistanceOffsetM = Math.max(
         minOffset,
-        Math.min(maxOffset, this.stanceDistanceOffsetM + dy * distGain)
+        Math.min(maxOffset, this.stanceDistanceOffsetM + lmbSign * dy * distGain)
       );
       const zoomDamping = Math.max(0.3, (this.camera.fov || 41) / 41);
       this.aimAzimuthRad +=
@@ -1336,40 +1407,67 @@ export class ErgonomicCameraController {
 
     // 5b. Panoramic Full-Table Overview (Right-Click toggled):
     //     Orbit 360° freely around the full table without disturbing your lined-up cue stick!
-    //     (Hold LMB in panoramic view if you want to rotate the cue stick from above.)
+    //     Hold LMB in panoramic view to zoom/dolly distance smoothly (ZERO simultaneous double-rotation!).
     if (this.isPanoramicOverview && this.posture === 'stance') {
+      if (this.isLmbHeld) {
+        const lmbSign = this.ergonomics.invertLmbDolly ? 1 : -1;
+        const distGain = 0.0036 * this.ergonomics.freeLookSensitivity * fineMult;
+        this.panoramicDistOffsetM = Math.max(
+          -1.05,
+          Math.min(1.85, this.panoramicDistOffsetM + lmbSign * dy * distGain)
+        );
+        return;
+      }
       const yDir = this.ergonomics.invertAimY ? -1 : 1;
       this.panoramicYawRad += dx * 0.0022 * this.ergonomics.aimYawSensitivity * fineMult;
       this.panoramicPitchDeg = Math.max(
         24.0,
-        Math.min(78.0, this.panoramicPitchDeg + yDir * dy * 0.11 * this.ergonomics.aimPitchSensitivity * fineMult)
+        Math.min(
+          78.0,
+          this.panoramicPitchDeg + yDir * dy * 0.11 * this.ergonomics.aimPitchSensitivity * fineMult
+        )
       );
-      if (this.isLmbHeld && this.liveCanPlayerAim) {
-        this.aimAzimuthRad += dx * 0.0016 * this.ergonomics.aimYawSensitivity * fineMult;
-        this.callbacks.onAimOrSpinChanged();
-      }
       return;
     }
 
-    // 6. Free-Walk / Hold 'V' Perspective Translation & 360° Head Look
+    // 6. Free-Walk / AI-Turn Spectator Free Camera:
+    //    - Hold LMB: dolly / zoom distance forward & backward along 3D gaze vector
+    //    - Hold RMB (or Hold 'V'): translate camera position across the room
+    //    - Unpressed mouse: smooth 360° free head look
     if (this.posture === 'free_walk' || this.isFreeViewing) {
       if (this.posture !== 'free_walk') {
         this.setPosture('free_walk');
       }
       const lookSens = this.ergonomics.freeLookSensitivity * fineMult;
-      if (this.isFreeViewing) {
+      const maxX = (this.liveTableRef ? this.liveTableRef.playLength * 0.5 : 1.8) + 2.55;
+      const maxZ = (this.liveTableRef ? this.liveTableRef.playWidth * 0.5 : 0.9) + 2.45;
+
+      if (this.isLmbHeld && !this.isRmbHeld) {
+        this.spectatorStepTimer = 0;
+        const lmbSign = this.ergonomics.invertLmbDolly ? 1 : -1;
+        // Negative distDelta = zoom closer along 3D gaze ray; positive = pull back away
+        const forwardStep = -lmbSign * dy * 0.0052 * lookSens;
+        const gx = Math.cos(this.freeWalkPitch) * Math.cos(this.freeWalkYaw);
+        const gy = Math.sin(this.freeWalkPitch);
+        const gz = Math.cos(this.freeWalkPitch) * Math.sin(this.freeWalkYaw);
+        this.freeWalkPos.x = Math.max(-maxX, Math.min(maxX, this.freeWalkPos.x + gx * forwardStep));
+        this.freeWalkPos.y = Math.max(0.16, Math.min(2.42, this.freeWalkPos.y + gy * forwardStep));
+        this.freeWalkPos.z = Math.max(-maxZ, Math.min(maxZ, this.freeWalkPos.z + gz * forwardStep));
+      } else if (this.isRmbHeld || this.isFreeViewing) {
+        this.spectatorStepTimer = 0;
         const fx = Math.cos(this.freeWalkYaw);
         const fz = Math.sin(this.freeWalkYaw);
         const rx = -fz;
         const rz = fx;
-        const step = 0.0042 * lookSens;
-        this.freeWalkPos.x += (rx * dx + fx * -dy) * step;
-        this.freeWalkPos.z += (rz * dx + fz * -dy) * step;
-
-        const maxX = (this.liveTableRef ? this.liveTableRef.playLength * 0.5 : 1.8) + 2.55;
-        const maxZ = (this.liveTableRef ? this.liveTableRef.playWidth * 0.5 : 0.9) + 2.45;
-        this.freeWalkPos.x = Math.max(-maxX, Math.min(maxX, this.freeWalkPos.x));
-        this.freeWalkPos.z = Math.max(-maxZ, Math.min(maxZ, this.freeWalkPos.z));
+        const step = 0.0044 * lookSens;
+        this.freeWalkPos.x = Math.max(
+          -maxX,
+          Math.min(maxX, this.freeWalkPos.x + (rx * dx + fx * -dy) * step)
+        );
+        this.freeWalkPos.z = Math.max(
+          -maxZ,
+          Math.min(maxZ, this.freeWalkPos.z + (rz * dx + fz * -dy) * step)
+        );
       } else {
         this.freeWalkYaw += dx * 0.0022 * this.ergonomics.aimYawSensitivity * fineMult;
         const ySign = this.ergonomics.invertAimY ? 1 : -1;

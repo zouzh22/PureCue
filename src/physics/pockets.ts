@@ -55,6 +55,9 @@ export function stepPocketGravityAndCapture(
       const uzBevel = dist > 1e-6 ? dz / dist : 0;
       // Only pull when ball is moving or perched well inside bevel (prevents motionless outer-edge creep)
       const spd = Math.hypot(ball.vel.x, ball.vel.z);
+      if (spd > (ball.pocketEntrySpeed ?? 0)) {
+        ball.pocketEntrySpeed = spd;
+      }
       if (spd > 0.012 || bevelT > 0.55) {
         if (ball.phase === 'stationary' || ball.phase === 'spinning') {
           ball.phase = 'sliding';
@@ -84,6 +87,10 @@ export function stepPocketGravityAndCapture(
 
     if (inwardOverhang > 0 || ball.phase === 'falling_pocket') {
       ball.pottedPocketId = p.index;
+      const curHorizSpd = Math.hypot(ball.vel.x, ball.vel.z);
+      if (curHorizSpd > (ball.pocketEntrySpeed ?? 0)) {
+        ball.pocketEntrySpeed = curHorizSpd;
+      }
 
       // Unit direction from pocket center toward ball center
       const ux = dist > 1e-6 ? dx / dist : 0;
@@ -158,7 +165,11 @@ export function stepPocketGravityAndCapture(
 
       // Check completion of pocket drop
       if (ball.pos.y <= -R * 1.35) {
-        const dropSpeed = Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z);
+        const dropSpeed = Math.max(
+          Math.hypot(ball.vel.x, ball.vel.z),
+          ball.pocketEntrySpeed ?? 0
+        );
+        ball.pocketEntrySpeed = 0;
         ball.phase = 'potted';
         ball.vel.x = 0;
         ball.vel.y = 0;

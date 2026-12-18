@@ -100,7 +100,10 @@ export interface HUDActions {
   onToggleSandboxMode: () => void;
   onNominateSnookerColor: (colorId: number) => void;
   onCallPoolPocket: (pocketIdx: number) => void;
-  onSnookerFoulDecision: (decision: 'play_on' | 'replay_opponent' | 'free_ball') => void;
+  onToggleOverheadTactical: () => void;
+  onSnookerFoulDecision: (
+    decision: 'play_on' | 'replay_here' | 'replay_opponent' | 'free_ball'
+  ) => void;
   onNextFrameOrRematch: () => void;
   onUndoLastShotFromModal?: () => void;
   onOpenReplay: (shotIndex?: number) => void;
@@ -293,6 +296,41 @@ function renderMini3DBallSVG(ball: BallState): string {
   </svg>`;
 }
 
+function renderSnookerSphereSVG(
+  colorHex: string,
+  innerText = '',
+  uid = 'snksph'
+): string {
+  const norm = colorHex.toLowerCase();
+  const isBright =
+    norm === '#eab308' ||
+    norm === '#fde047' ||
+    norm === '#f8f6ee' ||
+    norm === '#f8f5ec' ||
+    norm === '#ffffff';
+  const textFill = isBright ? '#0f172a' : '#ffffff';
+  const textStroke = isBright ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.65)';
+  const fontSize = innerText.length > 1 ? '7.6' : '9.2';
+  return `<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <radialGradient id="sg_${uid}" cx="34%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="rgba(255,255,255,0.34)"/>
+        <stop offset="58%" stop-color="rgba(0,0,0,0.0)"/>
+        <stop offset="100%" stop-color="rgba(0,0,0,0.52)"/>
+      </radialGradient>
+    </defs>
+    <circle cx="10" cy="10" r="8.8" fill="${colorHex}"/>
+    <circle cx="10" cy="10" r="8.8" fill="url(#sg_${uid})"/>
+    <ellipse cx="7.0" cy="5.6" rx="2.9" ry="1.6" transform="rotate(-24 7.0 5.6)" fill="rgba(255,255,255,0.52)"/>
+    ${
+      innerText
+        ? `<text x="10" y="10.5" text-anchor="middle" dominant-baseline="central" font-size="${fontSize}" font-weight="900" fill="${textFill}" stroke="${textStroke}" stroke-width="0.45" paint-order="stroke">${innerText}</text>`
+        : ''
+    }
+    <circle cx="10" cy="10" r="8.7" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="0.65"/>
+  </svg>`;
+}
+
 function renderAimPresetSVG(id: AimAidPresetId): string {
   const base = `<rect width="120" height="58" fill="#0c3d20"/>
     <circle cx="24" cy="36" r="6" fill="#f8f5ec"/>
@@ -392,6 +430,10 @@ export class StudioHUDController {
   private toastTitleEl!: HTMLElement;
   private toastSubEl!: HTMLElement;
   private toastTimer: number | null = null;
+  private foulStripEl!: HTMLElement;
+  private foulStripTimer: number | null = null;
+  private tacticalBtnEl!: HTMLElement;
+  private overheadHintEl!: HTMLElement;
 
   private spinReticleEl!: HTMLElement;
   private spinSafeRingEl!: HTMLElement;
@@ -422,21 +464,37 @@ export class StudioHUDController {
   private buildMinimalLiveDOM(): void {
     const keyRows = [
       ['移动鼠标 / Shift', '360° 瞄准与球面俯仰 / 慢速精瞄'],
-      ['按住左键 / 点击右键', '前后拉近拉远 / 俯视全景'],
+      ['按住左键 / 点击右键', '前后推拉距离 / 俯视全景'],
       ['按住 S (+左/右键)', '线性出杆击球 (击球微调视角)'],
       ['按住 E / B + 鼠标', '高低左右打点 / 抬杆仰角'],
-      ['按住 V / WASD / C', '自由走动观察 / 视角复位'],
+      ['F / 右上鼠标图标', '2D俯视鼠标指袋 / 指定目标球'],
+      ['AI回合 / 自由视角', '左键缩放距离 / 右键移动位置'],
       ['按住 M + 鼠标', '放置自由球'],
-      ['G / K / 1-4', '辅助线 / 球杆库 / 切杆'],
-      ['Space / O / R / P', '高低视角 / 俯视图 / 重打 / 回放'],
+      ['G / K / 1-4 / C', '辅助线 / 球杆库 / 切杆 / 复位'],
+      ['Space / R / P', '高低视角 / 重打 / 回放'],
     ];
 
     this.root.innerHTML = `
       <div class="sp-top-scoreboard" id="hud-ticker"></div>
 
+      <button class="hud-tactical-cursor-btn hud-interactive" id="hud-tactical-btn" title="2D俯视鼠标指袋 / 指定目标球 (F)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 3l7.2 17 2.6-6.3L20 11.1 4 3z"/>
+          <path d="M14.2 14.2L20 20"/>
+        </svg>
+        <span>指球/指袋</span>
+        <span class="kbd-tag" style="padding:1px 5px;font-size:10px;">F</span>
+      </button>
+
       <div class="minimal-toast hidden" id="hud-toast">
         <div class="minimal-toast-title" id="hud-toast-title"></div>
         <div class="minimal-toast-sub" id="hud-toast-sub"></div>
+      </div>
+
+      <div class="sp-foul-keystrip hud-interactive hidden" id="hud-foul-strip"></div>
+
+      <div class="overhead-tactical-hint hidden" id="hud-overhead-hint">
+        左键点击袋口指袋 / 点击球指定目标 · 按 F 或右键返回瞄准
       </div>
 
       <div class="contextual-bridge-badge" id="hud-bridge-badge">0.0° · 24cm</div>
@@ -480,6 +538,15 @@ export class StudioHUDController {
     this.toastEl = this.root.querySelector('#hud-toast')!;
     this.toastTitleEl = this.root.querySelector('#hud-toast-title')!;
     this.toastSubEl = this.root.querySelector('#hud-toast-sub')!;
+    this.foulStripEl = this.root.querySelector('#hud-foul-strip')!;
+    this.tacticalBtnEl = this.root.querySelector('#hud-tactical-btn')!;
+    this.overheadHintEl = this.root.querySelector('#hud-overhead-hint')!;
+
+    this.tacticalBtnEl.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.actions.onToggleOverheadTactical();
+    });
 
     this.spinReticleEl = this.root.querySelector('#hud-spin-reticle')!;
     this.spinSafeRingEl = this.root.querySelector('#hud-reticle-ring')!;
@@ -495,15 +562,67 @@ export class StudioHUDController {
     this.modalHostEl = this.root.querySelector('#hud-modal-host')!;
   }
 
-  public showBanner(titleZh: string, subZh = '', durationMs = 2000): void {
+  public showBanner(
+    titleZh: string,
+    subZh = '',
+    durationMs = 2000,
+    isFoul = false
+  ): void {
     if (!titleZh) return;
     this.toastTitleEl.textContent = titleZh;
     this.toastSubEl.textContent = subZh;
+    this.toastEl.classList.toggle('foul-alert', isFoul);
     this.toastEl.classList.remove('hidden');
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toastEl.classList.add('hidden');
+      this.toastEl.classList.remove('foul-alert');
     }, durationMs);
+  }
+
+  public showNonBlockingFoulChoices(decisions: FoulDecisionOption[]): void {
+    this.pendingFoulDecisions = decisions;
+    if (!decisions || decisions.length === 0) {
+      this.clearNonBlockingFoulChoices();
+      return;
+    }
+    this.foulStripEl.innerHTML = decisions
+      .map(
+        (d) => `
+        <button class="sp-foul-key-pill ${d.id === 'free_ball' ? 'free-ball-pill' : ''}" data-fstrip="${d.id}" title="${d.descriptionZh}">
+          ${d.hotkey ? `<span class="sp-foul-kbd">${d.hotkey}</span>` : ''}
+          <span>${d.labelZh}</span>
+        </button>`
+      )
+      .join('');
+    this.foulStripEl.classList.remove('hidden');
+    this.foulStripEl.querySelectorAll('[data-fstrip]').forEach((btn) =>
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = (btn as HTMLElement).dataset.fstrip as
+          | 'play_on'
+          | 'replay_here'
+          | 'replay_opponent'
+          | 'free_ball';
+        this.clearNonBlockingFoulChoices();
+        this.actions.onSnookerFoulDecision(id);
+      })
+    );
+    if (this.foulStripTimer !== null) window.clearTimeout(this.foulStripTimer);
+    this.foulStripTimer = window.setTimeout(() => {
+      this.clearNonBlockingFoulChoices();
+    }, 15000);
+  }
+
+  public clearNonBlockingFoulChoices(): void {
+    this.pendingFoulDecisions = [];
+    this.foulStripEl.classList.add('hidden');
+    this.foulStripEl.innerHTML = '';
+    if (this.foulStripTimer !== null) {
+      window.clearTimeout(this.foulStripTimer);
+      this.foulStripTimer = null;
+    }
   }
 
   public isMenuOpen(): boolean {
@@ -545,6 +664,13 @@ export class StudioHUDController {
       if (defaultTab) this.activeTab = defaultTab;
       this.activeModal = 'pause_menu';
       document.body.classList.add('menu-open');
+      try {
+        if (document.pointerLockElement || (window as unknown as Record<string, unknown>).__NATIVE_POINTER_LOCKED__) {
+          document.exitPointerLock?.();
+        }
+      } catch {
+        // Ignore
+      }
       this.renderActiveModal();
     }
   }
@@ -614,6 +740,7 @@ export class StudioHUDController {
     showBridgeContext: boolean;
     isHoldingHelp: boolean;
     isPointerLocked: boolean;
+    isOverhead2D?: boolean;
   }): void {
     if (!this.stateSnapshot) return;
     const {
@@ -630,9 +757,25 @@ export class StudioHUDController {
     const balls = params.balls;
     const cue = cueCase[activeCueSlot];
 
+    const isOv2D = Boolean(params.isOverhead2D);
+    this.tacticalBtnEl.classList.toggle('active', isOv2D);
+    document.body.classList.toggle('overhead-2d-mode', isOv2D);
+    if (isOv2D && !this.isMenuOpen()) {
+      const isSnk = discipline === 'snooker15' || discipline === 'snooker6';
+      this.overheadHintEl.textContent = isSnk
+        ? rules.isFreeBallActive
+          ? '自由球指球：左键点击台面任意目标球选定 · 按 F 或右键返回瞄准'
+          : '左键点击球台彩球指定目标 · 按 F 或右键返回瞄准'
+        : '左键点击袋口指袋 / 点击球标记目标 · 按 F 或右键返回瞄准';
+      this.overheadHintEl.classList.remove('hidden');
+    } else {
+      this.overheadHintEl.classList.add('hidden');
+    }
+
     this.tickerEl.style.opacity = String(ergonomics.hudMinimalOpacity);
 
     const potMask = balls.map((b) => (b.phase === 'potted' ? '0' : '1')).join('');
+    const snkTallySig = rules.snookerBreakTallies.map((t) => `${t.key}:${t.count}`).join(',');
     const tickerSig = [
       activeRoom.roomId,
       rules.playerNames[0],
@@ -651,8 +794,13 @@ export class StudioHUDController {
       rules.playerGroups[1] ?? 'n',
       rules.snookerOnRed ? 'r' : 'c',
       rules.nominatedColorId,
+      rules.snookerNominationLocked ? 'L' : 'A',
+      rules.isFreeBallActive ? 'FB' : 'N',
+      rules.nominatedFreeBallId ?? 'nf',
       rules.clearanceColorIndex,
       rules.isInClearancePhase ? '1' : '0',
+      snkTallySig,
+      rules.snookerFrameTimeline.length,
       rules.calledPocketIndex ?? 'n',
       rules.activeCueBallId,
       rules.ballInHand || '0',
@@ -746,45 +894,22 @@ export class StudioHUDController {
 
   private buildContextualRuleChipsHTML(rules: CueSportRuleEngine): string {
     if (rules.isRulelessMode()) return '';
-    const needNom =
-      (rules.discipline === 'snooker15' || rules.discipline === 'snooker6') &&
-      !rules.snookerOnRed &&
-      !rules.isInClearancePhase;
+    // Snooker colour nomination is built directly into the Snooker top scoreboard & `F` 2D cursor view!
+    if (rules.discipline === 'snooker15' || rules.discipline === 'snooker6') {
+      return '';
+    }
     const grp = rules.playerGroups[rules.currentPlayer];
     const needPocket =
       (rules.discipline === 'heyball' || rules.discipline === 'american8') &&
       (rules.config.callPocket === 'all_shots' ||
         (rules.config.callPocket === 'eight_only' && grp !== null));
 
-    if (!needNom && !needPocket) return '';
-
-    if (needNom) {
-      const colors: Array<[number, string, string]> = [
-        [22, '黄', '#eab308'],
-        [23, '绿', '#16a34a'],
-        [24, '棕', '#92400e'],
-        [25, '蓝', '#2563eb'],
-        [26, '粉', '#ec4899'],
-        [27, '黑', '#334155'],
-      ];
-      return `<div class="hud-interactive" style="display:flex;gap:5px;margin-top:4px;">
-        ${colors
-          .map(
-            ([id, lbl, hex]) =>
-              `<button class="hud-btn ${rules.nominatedColorId === id ? 'active' : ''}" data-nom="${id}" style="padding:2px 8px;font-size:11px;border-left:3px solid ${hex};">${lbl}</button>`
-          )
-          .join('')}
-      </div>`;
-    }
-
-    const pNames = ['左上', '中上', '右上', '左下', '中下', '右下'];
-    return `<div class="hud-interactive" style="display:flex;gap:5px;margin-top:4px;">
-      ${pNames
-        .map(
-          (nm, idx) =>
-            `<button class="hud-btn ${rules.calledPocketIndex === idx ? 'active' : ''}" data-pkt="${idx}" style="padding:2px 7px;font-size:11px;">${nm}</button>`
-        )
-        .join('')}
+    if (!needPocket || rules.calledPocketIndex === null) return '';
+    const pNames = ['左上袋', '中上袋', '右上袋', '左下袋', '中下袋', '右下袋'];
+    const pLbl = pNames[rules.calledPocketIndex] ?? '';
+    if (!pLbl) return '';
+    return `<div style="font-size:11px;font-weight:700;color:#fde047;background:rgba(10,14,22,0.78);border:1px solid rgba(253,224,71,0.35);border-radius:99px;padding:1.5px 10px;">
+      指袋：${pLbl} (按 F 切换)
     </div>`;
   }
 
@@ -898,19 +1023,98 @@ export class StudioHUDController {
         ${ids.map((id) => renderSlot(id)).join('')}
       </div>`;
     } else if (discipline === 'snooker15' || discipline === 'snooker6') {
-      const numReds = discipline === 'snooker15' ? 15 : 6;
-      const redIds = Array.from({ length: numReds }, (_, i) => i + 1);
-      const colorIds = [22, 23, 24, 25, 26, 27];
-      const onColorId = rules.isInClearancePhase
-        ? colorIds[rules.clearanceColorIndex] ?? -1
-        : !rules.snookerOnRed
-          ? rules.nominatedColorId
-          : -1;
-      ballsHTML = `<div class="sp-balls-bar single-row">
-        ${redIds.map((id) => renderSlot(id)).join('')}
-        <span class="sp-tray-sep"></span>
-        ${colorIds.map((id) => renderSlot(id, !isFreeOrDrill && id === onColorId)).join('')}
-      </div>`;
+      // Authentic Snooker Hall Digital Scoreboard:
+      // 1) Current Target Ball ("当前击打": 红球 / 指定彩球 / 清彩 / 自由球)
+      // 2) Active Break Compact Tally ("本杆": 3D coloured balls with internal count digits!)
+      // 3) Cumulative Frame Potted Timeline ("累计": chronological spheres separated by solid 3D White Balls ⚪ on turn switches!)
+      const colorMeta: Record<number, { shortZh: string; hex: string; pts: number }> = {
+        22: { shortZh: '黄球', hex: '#eab308', pts: 2 },
+        23: { shortZh: '绿球', hex: '#16a34a', pts: 3 },
+        24: { shortZh: '棕球', hex: '#a16207', pts: 4 },
+        25: { shortZh: '蓝球', hex: '#2563eb', pts: 5 },
+        26: { shortZh: '粉球', hex: '#ec4899', pts: 6 },
+        27: { shortZh: '黑球', hex: '#1e293b', pts: 7 },
+      };
+
+      const redsLeft = balls.filter((b) => b.spec.group === 'red' && b.phase !== 'potted').length;
+      let targetSphereHex = '#dc2626';
+      let targetLabelZh = `红球 ×${redsLeft}`;
+      let showInlineColorPicker = false;
+
+      if (rules.isFreeBallActive) {
+        const fb = rules.nominatedFreeBallId !== null ? byId.get(rules.nominatedFreeBallId) : null;
+        targetSphereHex = fb ? fb.spec.primaryColor : '#10b981';
+        const fbMeta = fb && colorMeta[fb.id] ? colorMeta[fb.id].shortZh : '任选';
+        targetLabelZh = `自由球 · ${fbMeta}`;
+      } else if (rules.isInClearancePhase) {
+        const legal = rules.getLegalTargetBallIds(balls);
+        const cid = legal[0] ?? 27;
+        const cm = colorMeta[cid] ?? colorMeta[27];
+        targetSphereHex = cm.hex;
+        targetLabelZh = `${cm.shortZh} (${cm.pts})`;
+      } else if (rules.snookerOnRed) {
+        targetSphereHex = '#dc2626';
+        targetLabelZh = `红球 ×${redsLeft}`;
+      } else {
+        const cm = colorMeta[rules.nominatedColorId] ?? colorMeta[27];
+        targetSphereHex = cm.hex;
+        targetLabelZh = `${cm.shortZh} (${cm.pts})`;
+        showInlineColorPicker = !isFreeOrDrill;
+      }
+
+      const inlinePickerHTML = showInlineColorPicker
+        ? `<span class="snk-color-picker-inline hud-interactive">
+            ${([22, 23, 24, 25, 26, 27] as const)
+              .map((cid) => {
+                const cm = colorMeta[cid];
+                const sel = rules.nominatedColorId === cid ? 'selected' : '';
+                return `<button class="snk-color-dot-btn ${sel}" data-nom="${cid}" title="指定${cm.shortZh} (${cm.pts}分)">
+                  ${renderSnookerSphereSVG(cm.hex, '', `pk_${cid}`)}
+                </button>`;
+              })
+              .join('')}
+          </span>`
+        : '';
+
+      const breakBallsHTML =
+        rules.snookerBreakTallies.length > 0
+          ? rules.snookerBreakTallies
+              .map(
+                (t, idx) =>
+                  `<span class="snk-tally-ball" title="本杆 ${t.count} 颗">${renderSnookerSphereSVG(t.colorHex, String(t.count), `bt_${idx}`)}</span>`
+              )
+              .join('') +
+            `<span class="sp-break-tag" style="margin-left:3px;">单杆 ${rules.currentBreak}</span>`
+          : `<span class="snk-section-tag">单杆 0</span>`;
+
+      const recentBeads = rules.snookerFrameTimeline.slice(-26);
+      const timelineHTML =
+        recentBeads.length > 0
+          ? recentBeads
+              .map((bead, idx) =>
+                bead.kind === 'turn_switch'
+                  ? `<span class="snk-bead" title="交换球权">${renderSnookerSphereSVG('#f8f6ee', '', `bd_w_${idx}`)}</span>`
+                  : `<span class="snk-bead" title="+${bead.pointValue}">${renderSnookerSphereSVG(bead.colorHex, '', `bd_p_${idx}`)}</span>`
+              )
+              .join('')
+          : `<span class="snk-timeline-empty">本局进袋与球权记录（白球 = 交换球权）</span>`;
+
+      ballsHTML = `
+        <div class="snk-status-row">
+          <div class="snk-target-box">
+            <span class="snk-section-tag">目标</span>
+            <span class="snk-target-pill ${rules.isFreeBallActive ? 'free-active' : ''}">
+              <span class="snk-tally-ball" style="width:16px;height:16px;">${renderSnookerSphereSVG(targetSphereHex, '', 'tgt_on')}</span>
+              <span>${targetLabelZh}</span>
+            </span>
+            ${inlinePickerHTML}
+          </div>
+          <div class="snk-break-box">
+            ${breakBallsHTML}
+          </div>
+        </div>
+        <div class="snk-hall-timeline">${timelineHTML}</div>
+      `;
     } else {
       // Carom 3-ball tray (0 = White P1, 2 = Red Center, 1 = Yellow P2)
       ballsHTML = `<div class="sp-balls-bar">
@@ -2175,6 +2379,7 @@ export class StudioHUDController {
       ['右键', '俯视全景'],
       ['S+左/右键', '击球微调'],
       ['C', '视角复位'],
+      ['F', '指球/指袋'],
       ['E', '打点'],
       ['B', '抬杆'],
       ['V', '移动'],
@@ -2302,6 +2507,16 @@ export class StudioHUDController {
             </label>
 
             <label class="toggle-row">
+              <span>反转左键推拉方向</span>
+              <input type="checkbox" id="s-invlmb" ${erg.invertLmbDolly ? 'checked' : ''} />
+            </label>
+
+            <label class="toggle-row">
+              <span>反转抬杆方向 <span class="slider-row-key">(B)</span></span>
+              <input type="checkbox" id="s-invb" ${erg.invertElevationB ? 'checked' : ''} />
+            </label>
+
+            <label class="toggle-row">
               <span>出杆歪斜惩罚</span>
               <input type="checkbox" id="s-strict" ${erg.strictStrokeDeviation ? 'checked' : ''} />
             </label>
@@ -2328,6 +2543,8 @@ export class StudioHUDController {
       erg.hudMinimalOpacity = parseFloat((body.querySelector('#s-opac') as HTMLInputElement).value);
       erg.lockPitchInStance = (body.querySelector('#s-lockp') as HTMLInputElement).checked;
       erg.invertPullDirection = (body.querySelector('#s-invs') as HTMLInputElement).checked;
+      erg.invertLmbDolly = (body.querySelector('#s-invlmb') as HTMLInputElement).checked;
+      erg.invertElevationB = (body.querySelector('#s-invb') as HTMLInputElement).checked;
       erg.strictStrokeDeviation = (body.querySelector('#s-strict') as HTMLInputElement).checked;
 
       (body.querySelector('#v-yaw') as HTMLElement).textContent = `${erg.aimYawSensitivity.toFixed(2)}x`;
@@ -2362,6 +2579,8 @@ export class StudioHUDController {
       '#s-opac',
       '#s-lockp',
       '#s-invs',
+      '#s-invlmb',
+      '#s-invb',
       '#s-strict',
     ]) {
       body.querySelector(sel)!.addEventListener('input', sync);

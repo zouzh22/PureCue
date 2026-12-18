@@ -331,4 +331,150 @@ describe('PureCue Multi-Discipline Rule Engines & Tactical AI', () => {
     expect(cOut.isFoul).toBe(true);
     expect(cPost.every((b) => b.phase === 'stationary')).toBe(true);
   });
+
+  it('8. WPBSA Snooker locked colour nomination: nominating Yellow (22) and hitting Green (23) first is a 4-pt foul & respots Green', () => {
+    const table = buildTableBlueprint('snooker15');
+    const rules = new CueSportRuleEngine(
+      'snooker15',
+      'solo_match',
+      getDefaultRulesForDiscipline('snooker15'),
+      table
+    );
+    const pre = rules.startNewFrame(0);
+    const post1 = cloneBalls(pre);
+    post1.find((b) => b.id === 1)!.phase = 'potted';
+    rules.evaluateCompletedShot(pre, post1, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.4, type: 'ball_potted', ballA: 1, pocketIndex: 2, impulseSpeed: 1.2, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(rules.snookerOnRed).toBe(false);
+
+    // Player explicitly nominates Yellow (22, 2 pts)
+    rules.nominateSnookerColor(22);
+    expect(rules.snookerNominationLocked).toBe(true);
+    // Aiming toward Green (23) must NOT overwrite locked Yellow (22)!
+    const cb = post1.find((b) => b.id === 0)!;
+    const green = post1.find((b) => b.id === 23)!;
+    const aimToGreen = Math.atan2(green.pos.z - cb.pos.z, green.pos.x - cb.pos.x);
+    rules.autoDetectSnookerNomination(post1, aimToGreen);
+    expect(rules.nominatedColorId).toBe(22);
+
+    // Fluke pot Green (23, 3 pts) after hitting Green first -> 4-point WPBSA foul & Green respots!
+    const post2 = cloneBalls(post1);
+    post2.find((b) => b.id === 23)!.phase = 'potted';
+    const outFoul = rules.evaluateCompletedShot(post1, post2, [
+      { time: 0.15, type: 'ball_ball', ballA: 0, ballB: 23, impulseSpeed: 2.1, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.5, type: 'ball_potted', ballA: 23, pocketIndex: 0, impulseSpeed: 1.1, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(outFoul.isFoul).toBe(true);
+    expect(outFoul.foulPointsToOpponent).toBe(4);
+    expect(rules.scores[1]).toBe(4);
+    expect(post2.find((b) => b.id === 23)!.phase).toBe('stationary');
+    expect(rules.currentPlayer).toBe(1);
+  });
+
+  it('9. WPBSA Two-Extreme-Edge Snooker Geometry gates Free Ball, supports replay_here/replay_opponent, and scores Free Ball as ball-on', () => {
+    const table = buildTableBlueprint('snooker6');
+    const rules = new CueSportRuleEngine(
+      'snooker6',
+      'solo_match',
+      getDefaultRulesForDiscipline('snooker6'),
+      table
+    );
+    const balls = rules.startNewFrame(0);
+    // Leave only Red #1 on table so we can test open vs snookered cleanly
+    for (const b of balls) {
+      if (b.spec.group === 'red' && b.id !== 1) b.phase = 'potted';
+    }
+    const cb = balls.find((b) => b.id === 0)!;
+    const red1 = balls.find((b) => b.id === 1)!;
+    const black = balls.find((b) => b.id === 27)!;
+
+    // (A) Wide open shot at Red #1 (z = 0.25 clear of Blue on (0,0)!) -> NOT snookered -> foul must NOT offer 'free_ball'
+    cb.pos = { x: -0.6, y: cb.radius, z: 0.25 };
+    red1.pos = { x: 0.2, y: red1.radius, z: 0.25 };
+    black.pos = { x: 1.2, y: black.radius, z: -0.4 };
+    expect(rules.isCueBallSnookered(balls)).toBe(false);
+
+    const openFoulOut = rules.evaluateCompletedShot(cloneBalls(balls), balls, []);
+    expect(openFoulOut.isFoul).toBe(true);
+    expect(openFoulOut.isSnookeredAfterFoul).toBe(false);
+    expect(openFoulOut.foulDecisions?.some((d) => d.id === 'free_ball')).toBe(false);
+    expect(openFoulOut.foulDecisions?.some((d) => d.id === 'replay_here')).toBe(true);
+    expect(openFoulOut.foulDecisions?.some((d) => d.id === 'replay_opponent')).toBe(true);
+
+    // Test [5] 'replay_here': hands turn back to offending Player 0 at current resting positions
+    rules.applySnookerFoulDecision('replay_here', balls);
+    expect(rules.currentPlayer).toBe(0);
+
+    // (B) Place Black directly blocking Red #1 at z = 0.25 so cue ball cannot hit BOTH extreme edges -> SNOOKERED!
+    const preSnk = cloneBalls(balls);
+    const postSnk = cloneBalls(balls);
+    postSnk.find((b) => b.id === 27)!.pos = { x: -0.25, y: black.radius, z: 0.255 };
+    expect(rules.isCueBallSnookered(postSnk)).toBe(true);
+
+    const snkFoulOut = rules.evaluateCompletedShot(preSnk, postSnk, []);
+    expect(snkFoulOut.isSnookeredAfterFoul).toBe(true);
+    expect(snkFoulOut.foulDecisions?.some((d) => d.id === 'free_ball')).toBe(true);
+
+    // Incoming Player 1 declares Free Ball ([7]), nominates Yellow (22), and pots Yellow -> +1 pt, Yellow respots, next on Colour!
+    rules.applySnookerFoulDecision('free_ball', postSnk);
+    expect(rules.isFreeBallActive).toBe(true);
+    rules.nominateSnookerColor(22);
+    expect(rules.nominatedFreeBallId).toBe(22);
+
+    const preFree = cloneBalls(postSnk);
+    postSnk.find((b) => b.id === 22)!.phase = 'potted';
+    const freeOut = rules.evaluateCompletedShot(preFree, postSnk, [
+      { time: 0.12, type: 'ball_ball', ballA: 0, ballB: 22, impulseSpeed: 1.9, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.48, type: 'ball_potted', ballA: 22, pocketIndex: 1, impulseSpeed: 1.0, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(freeOut.isFoul).toBe(false);
+    expect(freeOut.pointsAwarded).toBe(1);
+    expect(postSnk.find((b) => b.id === 22)!.phase).toBe('stationary'); // Free ball colour respotted!
+    expect(rules.snookerOnRed).toBe(false); // Advances to normal colour turn!
+  });
+
+  it('10. Snooker break tally groups multiple Reds into counted sphere, inserts white-ball turn switches, and ends frame on Final Black foul', () => {
+    const table = buildTableBlueprint('snooker6');
+    const rules = new CueSportRuleEngine(
+      'snooker6',
+      'solo_match',
+      getDefaultRulesForDiscipline('snooker6'),
+      table
+    );
+    const b0 = rules.startNewFrame(0);
+    // Pot 2 Reds on one shot -> break tally shows 1 Red sphere with count === 2
+    const b1 = cloneBalls(b0);
+    b1.find((b) => b.id === 1)!.phase = 'potted';
+    b1.find((b) => b.id === 2)!.phase = 'potted';
+    rules.evaluateCompletedShot(b0, b1, [
+      { time: 0.1, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2.5, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.3, type: 'ball_potted', ballA: 1, pocketIndex: 2, impulseSpeed: 1.2, pos: { x: 0, y: 0, z: 0 } },
+      { time: 0.35, type: 'ball_potted', ballA: 2, pocketIndex: 5, impulseSpeed: 1.1, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(rules.snookerBreakTallies).toHaveLength(1);
+    expect(rules.snookerBreakTallies[0].key).toBe('red');
+    expect(rules.snookerBreakTallies[0].count).toBe(2);
+
+    // Safety miss on colour -> break resets, White Ball ('turn_switch') appended to frame timeline!
+    rules.nominateSnookerColor(27);
+    rules.evaluateCompletedShot(b1, cloneBalls(b1), [
+      { time: 0.15, type: 'ball_ball', ballA: 0, ballB: 27, impulseSpeed: 1.2, pos: { x: 0, y: 0, z: 0 } },
+    ]);
+    expect(rules.snookerBreakTallies).toHaveLength(0);
+    expect(rules.snookerFrameTimeline.at(-1)?.kind).toBe('turn_switch');
+
+    // Final Black only remaining: committing a foul ends the frame immediately (WPBSA Rule 5)
+    const finalBalls = cloneBalls(b1);
+    for (const b of finalBalls) {
+      if (b.id !== 0 && b.id !== 27) b.phase = 'potted';
+    }
+    rules.isInClearancePhase = true;
+    rules.snookerOnRed = false;
+    rules.scores = [42, 30];
+    const finalFoul = rules.evaluateCompletedShot(finalBalls, cloneBalls(finalBalls), []);
+    expect(finalFoul.isFoul).toBe(true);
+    expect(finalFoul.frameOver).toBe(true);
+  });
 });

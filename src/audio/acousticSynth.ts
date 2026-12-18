@@ -53,6 +53,9 @@ export class BilliardAcousticSynth {
     'jaw_rattle',
     'pocket_drop_soft',
     'pocket_drop_fast',
+    'pocket_slam_loud',
+    'slate_bounce',
+    'wood_floor_bounce',
     'chalk_apply',
     'ir_arena',
     'ir_club',
@@ -250,47 +253,55 @@ export class BilliardAcousticSynth {
           break;
         case 'ball_slate_bounce':
           this.triggerBuffer(
-            'cushion_hard',
-            Math.min(0.6, ev.impulseSpeed * 0.22) * distAtten,
-            1.42,
+            'slate_bounce',
+            Math.min(0.82, 0.14 + ev.impulseSpeed * 0.25) * distAtten,
+            0.96 + Math.min(0.12, ev.impulseSpeed * 0.025),
             pan,
             staggerSec
           );
           break;
         case 'ball_floor_bounce':
           this.triggerBuffer(
-            'cushion_hard',
-            Math.min(0.85, 0.18 + ev.impulseSpeed * 0.24) * distAtten,
-            1.16,
+            'wood_floor_bounce',
+            Math.min(0.92, 0.22 + ev.impulseSpeed * 0.24) * distAtten,
+            0.96 + Math.random() * 0.06,
             pan,
             staggerSec
-          );
-          this.triggerBuffer(
-            'ball_hit_soft_1',
-            Math.min(0.55, ev.impulseSpeed * 0.16) * distAtten,
-            0.78,
-            pan,
-            staggerSec + 0.003
           );
           break;
         case 'ball_wall_bounce':
           this.triggerBuffer(
-            'cushion_hard',
-            Math.min(0.75, 0.15 + ev.impulseSpeed * 0.22) * distAtten,
-            0.92,
+            'wood_floor_bounce',
+            Math.min(0.78, 0.16 + ev.impulseSpeed * 0.22) * distAtten,
+            0.86,
             pan,
             staggerSec
           );
           break;
-        case 'ball_potted':
+        case 'ball_potted': {
+          // 3-tier real pocket acoustics:
+          // - >= 2.35 m/s: explosive leather-hood & brass-iron "响袋" (`pocket_slam_loud`)!
+          // - >= 1.25 m/s: crisp firm drop (`pocket_drop_fast`)
+          // - <  1.25 m/s: gentle roll-in pocket drop (`pocket_drop_soft`)
+          const potKey =
+            ev.impulseSpeed >= 2.35
+              ? 'pocket_slam_loud'
+              : ev.impulseSpeed >= 1.25
+                ? 'pocket_drop_fast'
+                : 'pocket_drop_soft';
+          const potGain =
+            ev.impulseSpeed >= 2.35
+              ? Math.min(1.0, 0.72 + (ev.impulseSpeed - 2.35) * 0.08)
+              : Math.min(0.88, 0.42 + ev.impulseSpeed * 0.16);
           this.triggerBuffer(
-            ev.impulseSpeed > 2.2 ? 'pocket_drop_fast' : 'pocket_drop_soft',
-            Math.min(0.9, 0.45 + ev.impulseSpeed * 0.09) * distAtten,
-            0.97 + Math.random() * 0.06,
+            potKey,
+            potGain * distAtten,
+            0.97 + Math.random() * 0.05,
             pan,
             staggerSec
           );
           break;
+        }
       }
     });
   }
@@ -299,6 +310,12 @@ export class BilliardAcousticSynth {
     if (!this.enabled) return;
     this.unlock();
     this.triggerBuffer('chalk_apply', 0.52, 0.96 + Math.random() * 0.08, 0, 0);
+  }
+
+  public playTacticalSelectTick(): void {
+    if (!this.enabled) return;
+    this.unlock();
+    this.triggerBuffer('ball_hit_soft_1', 0.28, 1.18, 0, 0);
   }
 
   private triggerBallHitSample(

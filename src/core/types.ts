@@ -190,6 +190,7 @@ export interface BallState {
   orientation: Quat;
   phase: BallMotionPhase;
   pottedPocketId: number | null;
+  pocketEntrySpeed?: number;
   offTableSince?: number;
   spec: BallVisualSpec;
 }
@@ -291,6 +292,8 @@ export interface CameraErgonomicsConfig {
   zoomSensitivity: number; // 0.2 .. 2.5 (Hold LMB + Mouse Y or Wheel)
   invertAimY: boolean;
   invertPullDirection: boolean;
+  invertLmbDolly?: boolean;
+  invertElevationB?: boolean;
   strictStrokeDeviation: boolean;
   hudMinimalOpacity: number; // 0.15 .. 1.0
 }
