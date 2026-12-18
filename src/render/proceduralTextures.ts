@@ -4,26 +4,30 @@ import {
   BallVisualSpec,
   ButtWood,
   ClothColorPreset,
+  CueInlayStyle,
+  CueSpec,
   DisciplineId,
   ShaftMaterial,
   TableBlueprint,
 } from '../core/types';
 
 /**
- * High-Resolution (2048x1024) Procedural Detail & Overlay Map Generator.
- * Works alongside real 4K photographic PBR maps (PbrAssetLoader) to produce:
- * - Authentic warm phenolic resin Aramith Tournament ball maps + micro-chalk wear roughness maps
- * - Slate baize cloth albedo with baked K-66 cushion-overhang soft AO perimeter shadow & chalk burnish marks
- * - Hand-spliced 4-point butterfly veneer cue shaft/butt textures (Ash chevrons + Ebony/Rosewood flame veneers).
+ * PureCue V3 Artisan Procedural Material & Detail Map Generator.
+ * Replaces coarse mismatched wallpaper textures with cohesive, cabinetmaker-grade
+ * longitudinal hardwood grain, fine worsted wool baize micro-normals, Aramith phenolic
+ * ball maps, and 8 distinct hand-inlaid cue stick UV maps (abalone diamonds, 4-point
+ * butterfly flame veneers, 3K carbon twill weave, tulipwood floating points, etc.).
  */
 export class ProceduralTextureFactory {
   private static ballCache = new Map<string, THREE.CanvasTexture>();
   private static ballRoughCache: THREE.CanvasTexture | null = null;
   private static cueSpliceCache = new Map<string, THREE.CanvasTexture>();
+  private static woodCache = new Map<string, THREE.CanvasTexture>();
+  private static baizeNormalCache: THREE.CanvasTexture | null = null;
   private static contactShadowTex: THREE.CanvasTexture | null = null;
 
   public static getBallTexture(spec: BallVisualSpec, discipline: DisciplineId): THREE.CanvasTexture {
-    const key = `v2_${discipline}_${spec.id}_${spec.primaryColor}_${spec.isStripe ? 1 : 0}_${spec.hasDots ? 1 : 0}`;
+    const key = `v3_${discipline}_${spec.id}_${spec.primaryColor}_${spec.isStripe ? 1 : 0}_${spec.hasDots ? 1 : 0}`;
     const cached = this.ballCache.get(key);
     if (cached) return cached;
 
@@ -34,55 +38,50 @@ export class ProceduralTextureFactory {
     canvas.height = H;
     const ctx = canvas.getContext('2d')!;
 
-    // Warm authentic Aramith phenolic ivory cream (#f3ebd8) rather than sterile paper white
-    const phenolicIvory = '#f2ead7';
+    const phenolicIvory = '#f3ebd9';
 
     if (spec.isStripe && spec.secondaryColor) {
       ctx.fillStyle = phenolicIvory;
       ctx.fillRect(0, 0, W, H);
-
-      // Rich pigmented resin stripe band with subtle subsurface border transition
       const bandTop = Math.round(H * 0.235);
       const bandH = Math.round(H * 0.53);
       ctx.fillStyle = spec.primaryColor;
       ctx.fillRect(0, bandTop, W, bandH);
     } else {
-      const baseCol = spec.group === 'cue' && spec.id === 0 && discipline !== 'pyramid'
-        ? phenolicIvory
-        : spec.primaryColor;
+      const baseCol =
+        spec.group === 'cue' && spec.id === 0 && discipline !== 'pyramid'
+          ? phenolicIvory
+          : spec.primaryColor;
       ctx.fillStyle = baseCol;
       ctx.fillRect(0, 0, W, H);
     }
 
-    // Subtle organic resin depth & micro-chalk mottling
     let rng = (spec.id * 9781 + 137) >>> 0;
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < 140; i++) {
       rng = (rng * 1664525 + 1013904223) >>> 0;
-      const rx = (rng % W);
+      const rx = rng % W;
       rng = (rng * 1664525 + 1013904223) >>> 0;
-      const ry = (rng % H);
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.012)' : 'rgba(0,0,0,0.014)';
+      const ry = rng % H;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.01)' : 'rgba(0,0,0,0.012)';
       ctx.beginPath();
-      ctx.arc(rx, ry, 24 + (i % 45), 0, Math.PI * 2);
+      ctx.arc(rx, ry, 22 + (i % 40), 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 6-Red-Dot Aramith Pro-Cup Cue Ball / Dotted Carom Ball
     if (spec.hasDots) {
       const dotColor = spec.secondaryColor ?? '#b91c1c';
       ctx.fillStyle = dotColor;
-      const rEq = H * 0.068;
+      const rEq = H * 0.066;
       for (const u of [0.125, 0.375, 0.625, 0.875]) {
         ctx.beginPath();
         ctx.arc(u * W, H * 0.5, rEq, 0, Math.PI * 2);
         ctx.fill();
       }
-      const poleBand = H * 0.068;
+      const poleBand = H * 0.066;
       ctx.fillRect(0, 0, W, poleBand);
       ctx.fillRect(0, H - poleBand, W, poleBand);
     }
 
-    // Crisp Tournament Number Medallions on opposite equatorial faces (zero polar distortion)
     if (spec.label) {
       const isPyramid = discipline === 'pyramid';
       const medRadius = isPyramid ? H * 0.142 : H * 0.148;
@@ -96,7 +95,6 @@ export class ProceduralTextureFactory {
         ctx.arc(cx, cy, medRadius, 0, Math.PI * 2);
         ctx.fill();
 
-        // Classic Aramith Tournament thin inner black trim ring
         ctx.strokeStyle = isPyramid ? 'rgba(20,20,24,0.85)' : 'rgba(20,20,24,0.22)';
         ctx.lineWidth = isPyramid ? 5.5 : 3.0;
         ctx.beginPath();
@@ -123,10 +121,6 @@ export class ProceduralTextureFactory {
     return tex;
   }
 
-  /**
-   * Subtle clearcoat micro-roughness & chalk-contact map so phenolic balls show ultra-realistic
-   * specular surface character instead of sterile CG mirror perfection.
-   */
   public static getBallMicroRoughnessTexture(): THREE.CanvasTexture {
     if (this.ballRoughCache) return this.ballRoughCache;
     const W = 512;
@@ -136,21 +130,20 @@ export class ProceduralTextureFactory {
     canvas.height = H;
     const ctx = canvas.getContext('2d')!;
 
-    ctx.fillStyle = '#121212'; // Base roughness ~0.07
+    ctx.fillStyle = '#101010';
     ctx.fillRect(0, 0, W, H);
 
     let rng = 4242;
-    for (let i = 0; i < 220; i++) {
+    for (let i = 0; i < 180; i++) {
       rng = (rng * 1664525 + 1013904223) >>> 0;
       const x = rng % W;
       rng = (rng * 1664525 + 1013904223) >>> 0;
       const y = rng % H;
-      // Faint chalk dust micro-patches (slightly higher roughness ~0.22)
-      const g = ctx.createRadialGradient(x, y, 1, x, y, 8 + (i % 14));
-      g.addColorStop(0, 'rgba(68, 68, 68, 0.35)');
-      g.addColorStop(1, 'rgba(18, 18, 18, 0.0)');
+      const g = ctx.createRadialGradient(x, y, 1, x, y, 8 + (i % 12));
+      g.addColorStop(0, 'rgba(62, 62, 62, 0.3)');
+      g.addColorStop(1, 'rgba(16, 16, 16, 0.0)');
       ctx.fillStyle = g;
-      ctx.fillRect(x - 24, y - 24, 48, 48);
+      ctx.fillRect(x - 22, y - 22, 44, 44);
     }
 
     const tex = new THREE.CanvasTexture(canvas);
@@ -162,12 +155,134 @@ export class ProceduralTextureFactory {
   }
 
   /**
-   * Generates a 2048x1024 Tournament Slate Cloth Albedo Map featuring:
-   * - Subtle directional wool nap sheen & center table illumination falloff
-   * - Authentic chalk-burnish & break-line play marks
-   * - Rich baked K-66 cushion-overhang soft Ambient Occlusion shadow skirt along all 4 rails & pocket throats
-   * - Crisp regulation markings (Snooker Baulk + D-zone + 6 spots, Pool Head string + Foot rack, Carom spots).
+   * Cabinetmaker-grade straight longitudinal hardwood grain texture (ZERO distorted plank knots).
+   * Used on straight tournament rail beams, wainscoting stiles/panels, and furniture frames.
    */
+  public static getFineHardwoodTexture(
+    tone: 'mahogany' | 'dark_walnut' | 'warm_oak' | 'ebony_stain' | 'parquet_strip'
+  ): THREE.CanvasTexture {
+    const cached = this.woodCache.get(tone);
+    if (cached) return cached;
+
+    const W = 1024;
+    const H = 1024;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d')!;
+
+    const palettes: Record<typeof tone, [string, string, string]> = {
+      mahogany: ['#462117', '#5b2c1e', '#2d140d'],
+      dark_walnut: ['#38261b', '#4b3425', '#241710'],
+      warm_oak: ['#7c5738', '#916845', '#5e4028'],
+      ebony_stain: ['#1d1c20', '#29282e', '#121114'],
+      parquet_strip: ['#5a3e29', '#6b4b33', '#3d291a'],
+    };
+    const [base, light, dark] = palettes[tone];
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, W, H);
+
+    if (tone === 'parquet_strip') {
+      // Clean architectural multi-strip hardwood flooring planks with subtle micro-bevel seams
+      const strips = 8;
+      const stripH = H / strips;
+      let rng = 7719;
+      for (let s = 0; s < strips; s++) {
+        const y0 = s * stripH;
+        const joints = [0, ((s * 317 + 190) % 620) + 180, W];
+        for (let j = 0; j < joints.length - 1; j++) {
+          rng = (rng * 1664525 + 1013904223) >>> 0;
+          const v = ((rng % 20) - 10) * 0.004;
+          ctx.fillStyle = v > 0 ? light : base;
+          ctx.globalAlpha = 0.25 + Math.abs(v) * 8;
+          ctx.fillRect(joints[j], y0, joints[j + 1] - joints[j], stripH);
+          ctx.globalAlpha = 1.0;
+
+          // Vertical plank end-seam
+          if (j > 0) {
+            ctx.fillStyle = 'rgba(15, 9, 5, 0.55)';
+            ctx.fillRect(joints[j], y0, 2, stripH);
+          }
+        }
+        // Horizontal plank V-groove seam
+        ctx.fillStyle = 'rgba(15, 9, 5, 0.62)';
+        ctx.fillRect(0, y0, W, 2);
+        ctx.fillStyle = 'rgba(255, 230, 195, 0.06)';
+        ctx.fillRect(0, y0 + 2, W, 1.5);
+      }
+    }
+
+    // Fine straight longitudinal wood pores & silky ray flecks along X
+    let rng = 1337;
+    for (let i = 0; i < 650; i++) {
+      rng = (rng * 1664525 + 1013904223) >>> 0;
+      const y = (rng % (H * 10)) * 0.1;
+      const waveAmp = 1.2 + (i % 4) * 0.5;
+      const freq = 0.004 + (i % 5) * 0.0015;
+      ctx.strokeStyle = i % 3 === 0 ? light : dark;
+      ctx.globalAlpha = i % 3 === 0 ? 0.08 : 0.14;
+      ctx.lineWidth = 0.8 + (i % 3) * 0.5;
+      ctx.beginPath();
+      for (let x = 0; x <= W; x += 32) {
+        const py = y + Math.sin(x * freq + i) * waveAmp;
+        if (x === 0) ctx.moveTo(x, py);
+        else ctx.lineTo(x, py);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1.0;
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 16;
+    tex.needsUpdate = true;
+    this.woodCache.set(tone, tex);
+    return tex;
+  }
+
+  /**
+   * Fine worsted wool baize micro-weave normal map (Strachan 6811 / Simonis 860 tight twill).
+   */
+  public static getWorstedBaizeNormalTexture(): THREE.CanvasTexture {
+    if (this.baizeNormalCache) return this.baizeNormalCache;
+    const S = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = S;
+    canvas.height = S;
+    const ctx = canvas.getContext('2d')!;
+    const img = ctx.createImageData(S, S);
+    const d = img.data;
+
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        // Subtle 2x2 diagonal worsted twill weave + micro wool fuzz
+        const twill = Math.sin((x + y) * (Math.PI * 0.5)) * 11;
+        const warp = Math.cos(x * Math.PI) * 6;
+        const weft = Math.sin(y * Math.PI) * 6;
+        const hash = (((x * 73856093) ^ (y * 19349663)) & 255) / 255 - 0.5;
+        const nx = Math.max(0, Math.min(255, Math.round(128 + twill + warp + hash * 12)));
+        const ny = Math.max(0, Math.min(255, Math.round(128 - twill + weft + hash * 12)));
+        const idx = (y * S + x) * 4;
+        d[idx] = nx;
+        d[idx + 1] = ny;
+        d[idx + 2] = 248;
+        d[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(64, 32);
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    this.baizeNormalCache = tex;
+    return tex;
+  }
+
   public static createTableClothTexture(
     table: TableBlueprint,
     colorPreset: ClothColorPreset,
@@ -184,16 +299,16 @@ export class ProceduralTextureFactory {
     ctx.fillStyle = baseHex;
     ctx.fillRect(0, 0, W, H);
 
-    // 1. Subtle overhead competition canopy light falloff across the cloth
-    const canopyGrad = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.06, W * 0.5, H * 0.5, W * 0.65);
-    canopyGrad.addColorStop(0, 'rgba(255, 252, 240, 0.07)');
-    canopyGrad.addColorStop(0.65, 'rgba(0, 0, 0, 0.0)');
-    canopyGrad.addColorStop(1, 'rgba(0, 0, 0, 0.16)');
+    // Overhead luminaire soft rectangular falloff
+    const canopyGrad = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.08, W * 0.5, H * 0.5, W * 0.68);
+    canopyGrad.addColorStop(0, 'rgba(255, 252, 240, 0.06)');
+    canopyGrad.addColorStop(0.7, 'rgba(0, 0, 0, 0.0)');
+    canopyGrad.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
     ctx.fillStyle = canopyGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // 2. Directional wool baize brush fibers + subtle tournament ball-track / break-spot burnish
-    ctx.strokeStyle = 'rgba(255,255,255,0.016)';
+    // Directional brushed wool nap lines
+    ctx.strokeStyle = 'rgba(255,255,255,0.013)';
     ctx.lineWidth = 1;
     for (let y = 0; y < H; y += 2) {
       ctx.beginPath();
@@ -207,56 +322,27 @@ export class ProceduralTextureFactory {
     const scalePxPerMX = W / table.playLength;
     const scalePxPerMZ = H / table.playWidth;
 
-    // Subtle realistic chalk-dust & ball-strike burnish marks near break area and foot spot
-    let rng = 9001;
-    for (let i = 0; i < 65; i++) {
-      rng = (rng * 1664525 + 1013904223) >>> 0;
-      const bx = W * 0.15 + (rng % Math.floor(W * 0.7));
-      rng = (rng * 1664525 + 1013904223) >>> 0;
-      const by = H * 0.15 + (rng % Math.floor(H * 0.7));
-      const g = ctx.createRadialGradient(bx, by, 1, bx, by, 12 + (i % 18));
-      g.addColorStop(0, 'rgba(220, 245, 235, 0.026)');
-      g.addColorStop(1, 'rgba(220, 245, 235, 0.0)');
+    // Baked K-66 Cushion-Nose Overhang Soft Shadow Skirt
+    const aoMarginX = Math.round(0.052 * scalePxPerMX);
+    const aoMarginY = Math.round(0.052 * scalePxPerMZ);
+
+    const drawEdgeAO = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
+      const g = ctx.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, 'rgba(0, 0, 0, 0.44)');
+      g.addColorStop(0.42, 'rgba(0, 0, 0, 0.14)');
+      g.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
       ctx.fillStyle = g;
-      ctx.fillRect(bx - 32, by - 32, 64, 64);
-    }
+      ctx.fillRect(rx, ry, rw, rh);
+    };
+    drawEdgeAO(0, 0, 0, aoMarginY, 0, 0, W, aoMarginY);
+    drawEdgeAO(0, H, 0, H - aoMarginY, 0, H - aoMarginY, W, aoMarginY);
+    drawEdgeAO(0, 0, aoMarginX, 0, 0, 0, aoMarginX, H);
+    drawEdgeAO(W, 0, W - aoMarginX, 0, W - aoMarginX, 0, aoMarginX, H);
 
-    // 3. Baked K-66 Cushion-Nose Overhang Ambient Occlusion Shadow Skirt along all 4 rails!
-    const aoMarginX = Math.round(0.055 * scalePxPerMX);
-    const aoMarginY = Math.round(0.055 * scalePxPerMZ);
-
-    const topAO = ctx.createLinearGradient(0, 0, 0, aoMarginY);
-    topAO.addColorStop(0, 'rgba(0, 0, 0, 0.48)');
-    topAO.addColorStop(0.4, 'rgba(0, 0, 0, 0.16)');
-    topAO.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
-    ctx.fillStyle = topAO;
-    ctx.fillRect(0, 0, W, aoMarginY);
-
-    const botAO = ctx.createLinearGradient(0, H, 0, H - aoMarginY);
-    botAO.addColorStop(0, 'rgba(0, 0, 0, 0.48)');
-    botAO.addColorStop(0.4, 'rgba(0, 0, 0, 0.16)');
-    botAO.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
-    ctx.fillStyle = botAO;
-    ctx.fillRect(0, H - aoMarginY, W, aoMarginY);
-
-    const leftAO = ctx.createLinearGradient(0, 0, aoMarginX, 0);
-    leftAO.addColorStop(0, 'rgba(0, 0, 0, 0.48)');
-    leftAO.addColorStop(0.4, 'rgba(0, 0, 0, 0.16)');
-    leftAO.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
-    ctx.fillStyle = leftAO;
-    ctx.fillRect(0, 0, aoMarginX, H);
-
-    const rightAO = ctx.createLinearGradient(W, 0, W - aoMarginX, 0);
-    rightAO.addColorStop(0, 'rgba(0, 0, 0, 0.48)');
-    rightAO.addColorStop(0.4, 'rgba(0, 0, 0, 0.16)');
-    rightAO.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
-    ctx.fillStyle = rightAO;
-    ctx.fillRect(W - aoMarginX, 0, aoMarginX, H);
-
-    // 4. Crisp Regulation Cloth Markings
+    // Regulation Cloth Lines & Spots
     ctx.strokeStyle = 'rgba(242, 244, 236, 0.56)';
     ctx.fillStyle = 'rgba(242, 244, 236, 0.68)';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.4;
 
     if (discipline === 'snooker15' || discipline === 'snooker6') {
       const bx = toPxX(table.headStringX);
@@ -295,13 +381,12 @@ export class ProceduralTextureFactory {
       }
     } else {
       const hx = toPxX(table.headStringX);
-      ctx.strokeStyle = 'rgba(242, 244, 236, 0.36)';
+      ctx.strokeStyle = 'rgba(242, 244, 236, 0.38)';
       ctx.beginPath();
       ctx.moveTo(hx, 0);
       ctx.lineTo(hx, H);
       ctx.stroke();
 
-      // Authentic black-ringed tournament paper spot sticker at Foot Spot!
       const fx = toPxX(table.footSpotX);
       const fy = toPxY(0);
       ctx.fillStyle = '#15171a';
@@ -327,101 +412,265 @@ export class ProceduralTextureFactory {
   }
 
   /**
-   * Generates a 1024x1024 Hand-Spliced Four-Point Ebony/Rosewood & Flame-Veneer Cue Texture!
-   * When wrapped onto a cylinder along Y (u = circumference 0..1, v = length 0..1):
-   * - Shaft region shows directional English Ash Chevron grain arrows / Hard Maple / 3K Carbon Twill
-   * - Forearm & Butt region shows 4 sharp hand-spliced points with maple/amber/crimson butterfly veneers!
+   * Generates a 1024x2048 Artisan Hand-Inlaid Cue Stick Texture!
+   * Cylinder UV convention:
+   * - X (0..W) wraps around circumference (0..2π)
+   * - Y (0..H): Y=0 is Tip/Shaft end, Y=H is Butt end!
    */
-  public static getHandSplicedCueTexture(
+  public static getArtisanCueTexture(
     shaft: ShaftMaterial,
-    butt: ButtWood
+    butt: ButtWood,
+    inlayStyle: CueInlayStyle = 'classic_4pt_flame'
   ): THREE.CanvasTexture {
-    const key = `splice_${shaft}_${butt}`;
+    const key = `v3_cue_${shaft}_${butt}_${inlayStyle}`;
     const cached = this.cueSpliceCache.get(key);
     if (cached) return cached;
 
     const W = 1024;
-    const H = 1024;
+    const H = 2048;
     const canvas = document.createElement('canvas');
     canvas.width = W;
     canvas.height = H;
     const ctx = canvas.getContext('2d')!;
 
-    // 1. Base Shaft Material across full canvas
+    // 1. Shaft Base (Y = 0 .. 0.52 H)
     if (shaft === 'carbon') {
-      ctx.fillStyle = '#17191d';
+      ctx.fillStyle = '#1a1d24';
       ctx.fillRect(0, 0, W, H);
-      const cell = 8;
-      for (let y = 0; y < H; y += cell) {
-        for (let x = 0; x < W; x += cell) {
-          const d = ((x + y) / cell) % 2 === 0;
-          ctx.fillStyle = d ? '#272b33' : '#111317';
-          ctx.fillRect(x, y, cell - 1, cell - 1);
-        }
+      // Crisp 3K diagonal carbon-fiber twill micro-weave
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.065)';
+      ctx.lineWidth = 2;
+      for (let k = -H; k < W + H; k += 8) {
+        ctx.beginPath();
+        ctx.moveTo(k, 0);
+        ctx.lineTo(k + H * 0.4, H);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+      for (let k = -H; k < W + H; k += 8) {
+        ctx.beginPath();
+        ctx.moveTo(k + 4, 0);
+        ctx.lineTo(k + 4 - H * 0.4, H);
+        ctx.stroke();
       }
     } else if (shaft === 'ash') {
-      ctx.fillStyle = '#dec28d';
+      ctx.fillStyle = '#e7cf9e';
       ctx.fillRect(0, 0, W, H);
-      // Fine pores + iconic English Ash forward V-chevrons (2 opposing grain faces around circumference)
-      ctx.strokeStyle = 'rgba(104, 68, 30, 0.46)';
-      ctx.lineWidth = 2.0;
-      for (const cx of [W * 0.25, W * 0.75]) {
-        for (let k = -6; k < 28; k++) {
-          const apexY = k * 38;
+      // Authentic English Ash dark arrow-chevron cathedrals pointing toward tip!
+      ctx.strokeStyle = 'rgba(112, 78, 38, 0.34)';
+      ctx.lineWidth = 2.2;
+      for (let p = 0; p < 2; p++) {
+        const cx = (p + 0.5) * (W / 2);
+        for (let r = 16; r < H * 0.9; r += 24) {
           ctx.beginPath();
-          ctx.moveTo(cx - W * 0.21, apexY + 115);
-          ctx.quadraticCurveTo(cx, apexY - 25, cx + W * 0.21, apexY + 115);
+          for (let dx = -W * 0.24; dx <= W * 0.24; dx += 8) {
+            const norm = dx / (W * 0.24);
+            const y = r + norm * norm * 165;
+            if (dx === -W * 0.24) ctx.moveTo(cx + dx, y);
+            else ctx.lineTo(cx + dx, y);
+          }
           ctx.stroke();
         }
       }
     } else {
-      // North American Hard Rock Maple
-      ctx.fillStyle = '#ead4a9';
+      // Silky North American Grade-AAA Hard Maple shaft
+      ctx.fillStyle = '#f2dec0';
       ctx.fillRect(0, 0, W, H);
-      ctx.strokeStyle = 'rgba(168, 126, 72, 0.24)';
-      ctx.lineWidth = 1.4;
-      for (let x = 0; x < W; x += 5) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x + Math.sin(x * 0.04) * 5, H);
-        ctx.stroke();
+      ctx.fillStyle = 'rgba(176, 128, 76, 0.12)';
+      for (let i = 0; i < 240; i++) {
+        const x = (i * 73) % W;
+        ctx.fillRect(x, 0, 1.5, H);
       }
     }
 
-    // 2. Four-Point Hand-Spliced Butt & Flame Veneers on lower 48% of cue!
-    const buttPalette: Record<ButtWood, { main: string; veneer1: string; veneer2: string }> = {
-      ebony: { main: '#141212', veneer1: '#d97706', veneer2: '#f59e0b' },
-      rosewood: { main: '#4a1b15', veneer1: '#b91c1c', veneer2: '#e7cba0' },
-      walnut: { main: '#3f2818', veneer1: '#059669', veneer2: '#e7cba0' },
-      birdseye: { main: '#c59b5f', veneer1: '#1e293b', veneer2: '#b45309' },
-      carbon_matte: { main: '#101216', veneer1: '#0284c7', veneer2: '#38bdf8' },
+    // 2. Forearm & Butt Wood Sleeve (Y = 0.46 H .. H)
+    const buttColors: Record<ButtWood, { base: string; grain: string }> = {
+      ebony: { base: '#141215', grain: '#262126' },
+      rosewood: { base: '#4a1e16', grain: '#290d08' },
+      walnut: { base: '#473020', grain: '#2b1b10' },
+      birdseye: { base: '#d9ad6f', grain: '#a8793d' },
+      carbon_matte: { base: '#15181e', grain: '#222731' },
+      purpleheart: { base: '#4c183d', grain: '#2f0b25' },
+      tulipwood: { base: '#8c332b', grain: '#c96655' },
     };
-    const pal = buttPalette[butt];
+    const bc = buttColors[butt] ?? buttColors.ebony;
+    const spliceStartY = Math.round(H * 0.44);
 
-    // Draw 4 sharp splices climbing from bottom (y = H) up to y = H * 0.44
-    const drawSplices = (tipY: number, baseHalfW: number, color: string) => {
-      ctx.fillStyle = color;
-      for (let p = 0; p < 4; p++) {
-        const cx = ((p + 0.5) / 4) * W;
-        ctx.beginPath();
-        ctx.moveTo(cx - baseHalfW, H);
-        ctx.quadraticCurveTo(cx - baseHalfW * 0.35, (H + tipY) * 0.5, cx, tipY);
-        ctx.quadraticCurveTo(cx + baseHalfW * 0.35, (H + tipY) * 0.5, cx + baseHalfW, H);
-        ctx.closePath();
-        ctx.fill();
+    if (
+      inlayStyle === 'classic_4pt_flame' ||
+      inlayStyle === 'royal_crown_8pt' ||
+      inlayStyle === 'french_butterfly'
+    ) {
+      // Hand-spliced sharp V-points rising from butt wood into the ash/maple forearm!
+      const numPts = inlayStyle === 'royal_crown_8pt' ? 8 : 4;
+      const veneers =
+        inlayStyle === 'french_butterfly'
+          ? ['#f97316', '#fde047', '#06b6d4', '#18181b', bc.base]
+          : inlayStyle === 'royal_crown_8pt'
+            ? ['#fcd34d', '#b91c1c', '#f5f5f4', bc.base]
+            : ['#d97706', '#dc2626', '#fef3c7', bc.base];
+
+      const ptW = W / numPts;
+      veneers.forEach((col, vIdx) => {
+        const inset = vIdx * 5.5;
+        const tipY = spliceStartY + vIdx * 36;
+        ctx.fillStyle = col;
+        for (let p = 0; p < numPts; p++) {
+          const x0 = p * ptW;
+          const xm = x0 + ptW * 0.5;
+          const x1 = x0 + ptW;
+          ctx.beginPath();
+          ctx.moveTo(x0 + inset, H);
+          ctx.lineTo(xm, tipY);
+          ctx.lineTo(x1 - inset, H);
+          ctx.closePath();
+          ctx.fill();
+        }
+      });
+
+      // Lower second tier butterfly crown for French / Russian cues
+      if (inlayStyle === 'french_butterfly' || inlayStyle === 'royal_crown_8pt') {
+        const tier2Y = Math.round(H * 0.72);
+        const tierCols = ['#eab308', '#ef4444', '#111827'];
+        tierCols.forEach((col, idx) => {
+          ctx.fillStyle = col;
+          for (let p = 0; p < 4; p++) {
+            const x0 = p * (W / 4);
+            const xm = x0 + W / 8;
+            const x1 = x0 + W / 4;
+            ctx.beginPath();
+            ctx.moveTo(x0 + idx * 7, H);
+            ctx.lineTo(xm, tier2Y + idx * 34);
+            ctx.lineTo(x1 - idx * 7, H);
+            ctx.closePath();
+            ctx.fill();
+          }
+        });
       }
-    };
+    } else {
+      // Clean Collar Joint Pool / Break / Jump Cue Forearm Transition at Y = 0.49 H
+      const collarY = Math.round(H * 0.49);
+      ctx.fillStyle = bc.base;
+      ctx.fillRect(0, collarY, W, H - collarY);
 
-    // Triple layered flame veneers + solid hardwood butt sleeve
-    drawSplices(H * 0.42, W * 0.145, pal.veneer2);
-    drawSplices(H * 0.435, W * 0.136, pal.veneer1);
-    drawSplices(H * 0.45, W * 0.128, pal.main);
-    ctx.fillStyle = pal.main;
-    ctx.fillRect(0, Math.round(H * 0.78), W, Math.round(H * 0.22));
+      // Subtle wood grain streaks or birdseye spots on forearm & butt sleeve
+      ctx.fillStyle = bc.grain;
+      if (butt === 'birdseye') {
+        for (let i = 0; i < 160; i++) {
+          const bx = (i * 197) % W;
+          const by = collarY + ((i * 353) % (H - collarY));
+          ctx.globalAlpha = 0.25;
+          ctx.beginPath();
+          ctx.arc(bx, by, 4 + (i % 5), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1.0;
+      } else {
+        ctx.globalAlpha = 0.28;
+        for (let i = 0; i < 120; i++) {
+          const gx = (i * 89) % W;
+          ctx.fillRect(gx, collarY, 3, H - collarY);
+        }
+        ctx.globalAlpha = 1.0;
+      }
 
-    // Mother-of-pearl / Brass maker's badge plaque near butt cap
-    ctx.fillStyle = '#e6c875';
-    ctx.fillRect(Math.round(W * 0.22), Math.round(H * 0.89), Math.round(W * 0.06), Math.round(H * 0.045));
+      // Draw Signature Inlays per Archetype!
+      if (inlayStyle === 'dragon_gold_abalone') {
+        // 4 Floating Gold-Trimmed Abalone Spearheads + Abalone Diamonds on Forearm & Butt Sleeve!
+        const drawDiamond = (cx: number, cy: number, rx: number, ry: number) => {
+          ctx.fillStyle = '#eab308'; // 24K Gold bezel
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - ry - 4);
+          ctx.lineTo(cx + rx + 4, cy);
+          ctx.lineTo(cx, cy + ry + 4);
+          ctx.lineTo(cx - rx - 4, cy);
+          ctx.closePath();
+          ctx.fill();
+
+          const abGrad = ctx.createLinearGradient(cx - rx, cy - ry, cx + rx, cy + ry);
+          abGrad.addColorStop(0, '#2dd4bf');
+          abGrad.addColorStop(0.5, '#38bdf8');
+          abGrad.addColorStop(1, '#a78bfa');
+          ctx.fillStyle = abGrad;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - ry);
+          ctx.lineTo(cx + rx, cy);
+          ctx.lineTo(cx, cy + ry);
+          ctx.lineTo(cx - rx, cy);
+          ctx.closePath();
+          ctx.fill();
+        };
+
+        for (let p = 0; p < 4; p++) {
+          const cx = (p + 0.5) * (W / 4);
+          // Forearm long golden dagger point + abalone diamond
+          ctx.fillStyle = '#ca8a04';
+          ctx.beginPath();
+          ctx.moveTo(cx - 26, H * 0.68);
+          ctx.lineTo(cx, H * 0.525);
+          ctx.lineTo(cx + 26, H * 0.68);
+          ctx.closePath();
+          ctx.fill();
+
+          drawDiamond(cx, H * 0.62, 13, 34);
+          // Butt sleeve matching abalone crown diamonds
+          drawDiamond(cx, H * 0.91, 18, 42);
+        }
+
+        // Precision Silver/Gold Railroad Check Rings!
+        for (const ry of [H * 0.495, H * 0.685, H * 0.855, H * 0.965]) {
+          ctx.fillStyle = '#d4af37';
+          ctx.fillRect(0, ry - 4, W, 8);
+          ctx.fillStyle = '#111113';
+          for (let rx = 0; rx < W; rx += 32) {
+            ctx.fillRect(rx, ry - 2.5, 14, 5);
+          }
+        }
+      } else if (inlayStyle === 'tulip_6pt_pearl') {
+        // Birdseye Maple Forearm with 6 Floating Brazilian Tulipwood Points & Mother-of-Pearl Inlays!
+        ctx.fillStyle = '#e5be82';
+        ctx.fillRect(0, collarY, W, Math.round(H * 0.21));
+        for (let p = 0; p < 6; p++) {
+          const cx = (p + 0.5) * (W / 6);
+          ctx.fillStyle = '#992b24';
+          ctx.beginPath();
+          ctx.moveTo(cx - 24, H * 0.69);
+          ctx.lineTo(cx, H * 0.52);
+          ctx.lineTo(cx + 24, H * 0.69);
+          ctx.closePath();
+          ctx.fill();
+
+          // Mother-of-pearl oval dot inside each point & butt sleeve
+          ctx.fillStyle = '#f8fafc';
+          ctx.beginPath();
+          ctx.ellipse(cx, H * 0.63, 8, 18, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.ellipse(cx, H * 0.915, 11, 24, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (inlayStyle === 'stealth_carbon_rings') {
+        // Cobalt-Blue & Brushed Titanium Double Accent Bands
+        for (const ry of [H * 0.495, H * 0.675, H * 0.915]) {
+          ctx.fillStyle = '#0ea5e9';
+          ctx.fillRect(0, ry - 5, W, 10);
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillRect(0, ry - 9, W, 3);
+          ctx.fillRect(0, ry + 6, W, 3);
+        }
+      } else if (inlayStyle === 'thunder_break_bands') {
+        // Gloss Black & Metallic Violet Power Chevrons on Purpleheart Break Forearm
+        for (const ry of [H * 0.51, H * 0.66, H * 0.92]) {
+          ctx.fillStyle = '#111216';
+          ctx.fillRect(0, ry - 12, W, 24);
+          ctx.fillStyle = '#c084fc';
+          ctx.fillRect(0, ry - 3, W, 6);
+        }
+      } else if (inlayStyle === 'feather_jump_minimal') {
+        ctx.fillStyle = '#34d399';
+        ctx.fillRect(0, H * 0.5 - 4, W, 8);
+      }
+    }
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -439,10 +688,10 @@ export class ProceduralTextureFactory {
     canvas.height = S;
     const ctx = canvas.getContext('2d')!;
 
-    const grad = ctx.createRadialGradient(S * 0.5, S * 0.5, S * 0.03, S * 0.5, S * 0.5, S * 0.48);
-    grad.addColorStop(0, 'rgba(0, 0, 0, 0.88)');
-    grad.addColorStop(0.38, 'rgba(0, 0, 0, 0.48)');
-    grad.addColorStop(0.75, 'rgba(0, 0, 0, 0.11)');
+    const grad = ctx.createRadialGradient(S / 2, S / 2, 2, S / 2, S / 2, S * 0.48);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0.82)');
+    grad.addColorStop(0.38, 'rgba(0, 0, 0, 0.42)');
+    grad.addColorStop(0.75, 'rgba(0, 0, 0, 0.1)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, S, S);
@@ -453,17 +702,16 @@ export class ProceduralTextureFactory {
     return tex;
   }
 
-  private static drawSpotCross(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    armPx: number
-  ): void {
+  private static drawSpotCross(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+    ctx.save();
+    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = 'rgba(240, 245, 235, 0.65)';
     ctx.beginPath();
-    ctx.moveTo(cx - armPx, cy);
-    ctx.lineTo(cx + armPx, cy);
-    ctx.moveTo(cx, cy - armPx);
-    ctx.lineTo(cx, cy + armPx);
+    ctx.moveTo(x - r, y);
+    ctx.lineTo(x + r, y);
+    ctx.moveTo(x, y - r);
+    ctx.lineTo(x, y + r);
     ctx.stroke();
+    ctx.restore();
   }
 }

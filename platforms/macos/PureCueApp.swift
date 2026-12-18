@@ -78,6 +78,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var mouseCaptured = false
     private var cursorHidden = false
 
+    // Coalesced 120Hz mouse delta accumulator: prevents high-polling (500-1000Hz) NSEvent storms
+    // from queuing asynchronous WebKit IPC messages ("mouse stopped but ball still moving" bug).
+    private var pendingDx: CGFloat = 0
+    private var pendingDy: CGFloat = 0
+    private var flushTimer: Timer?
+    private var evalInFlight = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenu()
 
@@ -111,7 +118,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(self, name: "nativeLock")
 
-        // Bridge HTML5 requestPointerLock / exitPointerLock & Esc menu state cleanly to native CoreGraphics!
         let bridgeJS = """
         window.__IS_NATIVE_MACOS_APP__ = true;
         Element.prototype.requestPointerLock = function() {
@@ -140,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         NSApp.activate(ignoringOtherApps: true)
 
         installRawMouseMonitor()
+        startCoalescedMouseFlushTimer()
 
         if let entryURL = URL(string: "purecue://app/index.html") {
             webView.load(URLRequest(url: entryURL))
@@ -157,14 +164,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        flushTimer?.invalidate()
+        flushTimer = nil
         setMouseCapture(false)
     }
 
     private func setMouseCapture(_ capture: Bool) {
+        pendingDx = 0
+        pendingDy = 0
         guard capture != mouseCaptured else { return }
         mouseCaptured = capture
         if capture {
-            // Warp cursor to center of window and disassociate screen edge clamping for infinite 360° aiming!
             let frame = window.frame
             if let screen = window.screen ?? NSScreen.main {
                 let cgY = screen.frame.height - frame.midY
@@ -186,19 +196,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
+    private func startCoalescedMouseFlushTimer() {
+        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.flushCoalescedMouseDeltas()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        flushTimer = timer
+    }
+
+    private func flushCoalescedMouseDeltas() {
+        guard mouseCaptured else {
+            pendingDx = 0
+            pendingDy = 0
+            return
+        }
+        // Backpressure guard: if WebContent process hasn't finished previous tick's JS eval,
+        // keep accumulating in native memory so zero IPC backlog ever builds up!
+        guard !evalInFlight else { return }
+        let dx = pendingDx
+        let dy = pendingDy
+        guard dx != 0 || dy != 0 else { return }
+
+        pendingDx = 0
+        pendingDy = 0
+        evalInFlight = true
+        webView.evaluateJavaScript(
+            "window.__NATIVE_MOUSE_DELTA__ && window.__NATIVE_MOUSE_DELTA__(\(dx), \(dy));"
+        ) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.evalInFlight = false
+            }
+        }
+    }
+
     private func installRawMouseMonitor() {
         NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .keyDown]) { [weak self] event in
             guard let self = self else { return event }
-            if event.type == .keyDown && event.keyCode == 53 { // Escape key
+            if event.type == .keyDown && (event.keyCode == 53 || event.keyCode == 40) {
+                // Escape (53) or K (40, Cue Armory) immediately releases cursor lock
                 self.setMouseCapture(false)
                 return event
             }
             if self.mouseCaptured && (event.type == .mouseMoved || event.type == .leftMouseDragged || event.type == .rightMouseDragged) {
-                let dx = event.deltaX
-                let dy = event.deltaY
-                if dx != 0 || dy != 0 {
-                    self.webView.evaluateJavaScript("window.__NATIVE_MOUSE_DELTA__ && window.__NATIVE_MOUSE_DELTA__(\(dx), \(dy));", completionHandler: nil)
-                }
+                self.pendingDx += event.deltaX
+                self.pendingDy += event.deltaY
             }
             return event
         }

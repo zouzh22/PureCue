@@ -16,9 +16,23 @@ export type PocketJawStyle = 'rounded_snooker' | 'angled_pool' | 'tight_pyramid'
 
 export type TipHardness = 'supersoft' | 'soft' | 'medium' | 'hard' | 'phenolic';
 export type ShaftMaterial = 'ash' | 'maple' | 'carbon';
-export type ButtWood = 'ebony' | 'rosewood' | 'birdseye' | 'walnut' | 'carbon_matte';
+export type ButtWood = 'ebony' | 'rosewood' | 'birdseye' | 'walnut' | 'carbon_matte' | 'purpleheart' | 'tulipwood';
 export type WrapStyle = 'linen' | 'leather' | 'wrapless' | 'rubber';
 export type FerruleMaterial = 'brass' | 'titanium' | 'juma' | 'carbon';
+export type CueInlayStyle =
+  | 'classic_4pt_flame'
+  | 'dragon_gold_abalone'
+  | 'stealth_carbon_rings'
+  | 'tulip_6pt_pearl'
+  | 'french_butterfly'
+  | 'royal_crown_8pt'
+  | 'thunder_break_bands'
+  | 'feather_jump_minimal';
+
+export type AimAidPresetId = 'off' | 'short_club' | 'standard_dual' | 'pro_master' | 'corridor_drill';
+export type AimLineStyle = 'solid' | 'dashed' | 'dotted' | 'corridor';
+export type GhostBallStyle = 'ring' | 'crystal' | 'off';
+export type AimLineColorPreset = 'classic_white' | 'cyan_ice' | 'emerald_neon' | 'amber_gold';
 
 export type ClothSpeedPreset = 'slow_humid' | 'club_standard' | 'tournament_fast' | 'heated_carom';
 export type ClothColorPreset =
@@ -162,12 +176,16 @@ export interface BallState {
 export interface CueSpec {
   id: string;
   name: string;
-  massOz: number; // 15..25 oz
-  lengthM: number; // 1.45..1.50 m
+  subtitleZh?: string;
+  archetypeZh?: string;
+  accentHex?: string;
+  inlayStyle?: CueInlayStyle;
+  massOz: number; // 9.5..25 oz
+  lengthM: number; // 1.05..1.62 m
   tipDiameterMm: number; // 9.0..14.0 mm
   tipHardness: TipHardness;
   shaftMaterial: ShaftMaterial;
-  /** 0.0 = zero squirt training shaft, 0.35 = Carbon LD, 0.8 = Maple, 1.0 = Classic Ash */
+  /** 0.0 = zero squirt training shaft, 0.28 = Carbon LD, 0.65 = Maple, 0.92 = Classic Ash */
   shaftDeflectionFactor: number;
   buttWood: ButtWood;
   wrapStyle: WrapStyle;
@@ -217,10 +235,20 @@ export interface CustomRuleConfig {
 }
 
 export interface TrainingAidsConfig {
+  aimPreset: AimAidPresetId;
   ghostBall: boolean;
+  ghostBallStyle: GhostBallStyle;
   geometricAimLine: boolean;
+  aimLineStyle: AimLineStyle;
+  aimLineLengthM: number; // 0.35 .. 4.0 m
   realDeflectedPath: boolean;
+  cuePathLengthM: number; // 0.0 .. 3.0 m
   objectBallPath: boolean;
+  objectLineLengthM: number; // 0.0 .. 3.2 m
+  cushionBounces: 0 | 1 | 2;
+  lineThicknessScale: number; // 0.6 .. 2.0
+  lineOpacity: number; // 0.2 .. 1.0
+  lineColorPreset: AimLineColorPreset;
   postShotRibbon: boolean;
   speedSpinTelemetry: boolean;
 }

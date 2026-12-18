@@ -7,8 +7,10 @@ import {
   StrokeTelemetry,
 } from './camera/ergonomicCamera';
 import {
+  buildAimAidPreset,
   CUE_PRESETS,
   DEFAULT_CAMERA_ERGONOMICS,
+  DEFAULT_TRAINING_AIDS,
   getDefaultCueForDiscipline,
   getDefaultRulesForDiscipline,
   getDefaultTableConditions,
@@ -16,6 +18,7 @@ import {
 import { buildTableBlueprint } from './core/tables';
 import {
   AIDifficulty,
+  AimAidPresetId,
   BallState,
   CameraErgonomicsConfig,
   CueSpec,
@@ -36,7 +39,7 @@ import { PRO_DRILLS, TrainingDrill } from './rules/drills';
 import { CueSportRuleEngine } from './rules/ruleEngine';
 import { DISCIPLINE_META, StudioHUDController } from './ui/hudController';
 
-const STORAGE_KEY = 'purecue_sim_prefs_v2';
+const STORAGE_KEY = 'purecue_sim_prefs_v3';
 
 export class PureCueApplication {
   public discipline: DisciplineId = 'heyball';
@@ -87,15 +90,7 @@ export class PureCueApplication {
       document.body.classList.add('qa-mode');
     }
     this.ergonomics = { ...DEFAULT_CAMERA_ERGONOMICS };
-    // Pure simulation default: zero arcade aiming lines on screen!
-    this.trainingAids = {
-      ghostBall: false,
-      geometricAimLine: false,
-      realDeflectedPath: false,
-      objectBallPath: false,
-      postShotRibbon: false,
-      speedSpinTelemetry: true,
-    };
+    this.trainingAids = { ...DEFAULT_TRAINING_AIDS };
     this.cueCase = this.buildDefaultCueCase('heyball');
     this.loadPersistedPrefs();
 
@@ -287,8 +282,42 @@ export class PureCueApplication {
           }
           if (!this.hud.isMenuOpen()) {
             this.camCtrl.releasePointerLock();
+            this.syncHudSnapshot();
           }
           this.hud.togglePauseMenu();
+        },
+        onToggleCueArmory: () => {
+          if (this.replay.isReplaying) {
+            this.replay.stopReplay();
+          }
+          if (!this.hud.isMenuOpen()) {
+            this.camCtrl.releasePointerLock();
+            this.syncHudSnapshot();
+          }
+          this.hud.togglePauseMenu('cue_armory');
+        },
+        onCycleAimAidPreset: () => {
+          const order: AimAidPresetId[] = [
+            'standard_dual',
+            'short_club',
+            'corridor_drill',
+            'pro_master',
+            'off',
+          ];
+          const names: Record<AimAidPresetId, string> = {
+            standard_dual: '标准双线 (主瞄准线 + 接触圆环 + 目标球线)',
+            short_club: '俱乐部短虚线',
+            corridor_drill: '双轨球宽防蹭走廊',
+            pro_master: '大师全路线 (含 2 库解球反弹预测)',
+            off: '纯净拟真 (已关闭辅助线)',
+          };
+          const idx = order.indexOf(this.trainingAids.aimPreset);
+          const next = order[(idx + 1) % order.length];
+          this.trainingAids = buildAimAidPreset(next, this.trainingAids);
+          this.aimPredictionDirty = true;
+          this.persistPrefs();
+          this.syncHudSnapshot();
+          this.hud.showBanner(`辅助线模式：${names[next]}`, '按 G 键随时切换 · Esc 菜单可无级调节长短与配色', 1800);
         },
         onAimOrSpinChanged: () => {
           this.aimPredictionDirty = true;
@@ -358,11 +387,8 @@ export class PureCueApplication {
     this.conditions = getDefaultTableConditions(discipline);
     this.table = buildTableBlueprint(discipline, this.conditions.pocketTightnessDeltaM);
     this.cueCase[0] = getDefaultCueForDiscipline(discipline);
-    this.cueCase[3] = { ...this.cueCase[0], hasExtension: true };
-    this.activeCueSlot =
-      discipline === 'heyball' || discipline === 'american8' || discipline === 'american9'
-        ? 1 // Auto-equip Break Cue [2] on Pool break shot, just like real tournament play!
-        : 0;
+    this.cueCase[3] = { ...this.cueCase[0], name: `${this.cueCase[0].name.split(' · ')[0]} · 加长把`, hasExtension: true };
+    this.activeCueSlot = 0;
 
     this.rules = new CueSportRuleEngine(
       discipline,
@@ -402,7 +428,7 @@ export class PureCueApplication {
     this.syncHudSnapshot();
     this.hud.showBanner(
       DISCIPLINE_META[discipline].titleZh,
-      '移动鼠标直接瞄准 · 按住 S 前后推拉出杆 · 按住 E 打点 · 按住 B 抬杆 · 按住 H 查看键位'
+      '移动鼠标瞄准 · 按住 S 推拉出杆 · 按住 V 平移视角 · 按住 M 摆球 · 按 K 打开 3D 球杆库'
     );
   }
 
@@ -749,10 +775,11 @@ export class PureCueApplication {
         );
 
         const anyAidActive =
-          this.trainingAids.geometricAimLine ||
-          this.trainingAids.ghostBall ||
-          this.trainingAids.realDeflectedPath ||
-          this.trainingAids.objectBallPath;
+          this.trainingAids.aimPreset !== 'off' &&
+          (this.trainingAids.geometricAimLine ||
+            this.trainingAids.ghostBall ||
+            this.trainingAids.realDeflectedPath ||
+            this.trainingAids.objectBallPath);
 
         if (anyAidActive && this.aimPredictionDirty) {
           this.aimPredictionDirty = false;

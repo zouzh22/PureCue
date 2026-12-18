@@ -43,8 +43,9 @@
 9. **多力度分层弹性动力学采样与镜像源房间脉冲响应 (`48kHz Multi-Velocity WAV & Image-Source Stereo IR`)**：
    - **定义**：离线脚本 `scripts/bake_hd_audio.py` 按赫兹弹性球接触时间 $t_c \propto v^{-1/5}$（撞击越重接触越短、高频泛音越丰富）预合成 29 组 `48kHz` 16-bit WAV 采样（覆盖轻/中/重/炸球四档力度与 Round-Robin 轮换采样），并按三维长方体球房六壁反射系数计算早期镜像声源到达延迟与高频空气吸收，生成立体声卷积混响脉冲响应（`ConvolverNode` IR）；运行时再叠加随全体运动球动能连续调制的低通滤波毛昵滚动摩擦声流。
 
-10. **原生鼠标位移解耦桥接 (`CoreGraphics Cursor Disassociation Bridge`)**：
-    - **定义**：在 macOS 原生端 `PureCueApp.swift` 中调用 `CGAssociateMouseAndMouseCursorPosition(0)` 解除硬件鼠标传感器与系统屏幕光标坐标的绑定，使光标锁定于窗口内不触碰屏幕边界，并通过 `NSEvent` 直接读取硬件级相对位移 `(deltaX, deltaY)` 注入渲染层的 `window.__NATIVE_MOUSE_DELTA__`，实现零按键 360° 无边界瞄准。
+10. **原生 `120Hz` 增量合并与背压门禁鼠标桥接 (`Coalesced Backpressure Mouse Bridge`)**：
+    - **定义**：在 macOS 原生端 `PureCueApp.swift` 中调用 `CGAssociateMouseAndMouseCursorPosition(0)` 解除硬件鼠标位移与屏幕光标边界的绑定；`NSEvent` 高频回调（`500~1000 Hz`）仅在原生内存中执行 $O(1)$ 浮点累加 $(\Delta X_{\text{acc}}, \Delta Y_{\text{acc}})$，由 `120 Hz` 主循环定时器配合 `evalInFlight` 布尔背压锁合并下发至 WebKit 渲染进程，从架构上彻底消除跨进程异步 IPC 队列积压导致的停手漂移。
+    - **相机局部正交平面映射**：`ErgonomicCameraController.getCameraHorizontalBasis` 每帧从相机世界变换矩阵第 0 列提取水平单位屏幕右向量 $\hat{\mathbf{r}} = (r_x, 0, r_z)$，并由右手叉积 $\hat{\mathbf{f}} = (0,1,0) \times \hat{\mathbf{r}} = (r_z, 0, -r_x)$ 构造水平屏幕前向量，使 `按住 M` 摆球与 `按住 V` 视角平移在任意 $360^\circ$ 旋转角及垂直俯视态下均严格对齐当前屏幕方向。
 
 ---
 
@@ -90,7 +91,8 @@
 | `src/render/pbrAssetLoader.ts` | `loadPbrMaterialMaps`, `loadRealVenueHdri` | 4K 贴图集名称、32-bit `.hdr` 路径 | 异步加载并缓存 `Diffuse` / `NormalGL` / `ARM` 4K 各向异性纹理与 `RGBELoader` 场馆高动态光场，支持离线降级回退 | GPU 纹理句柄与 `PMREM` 环境贴图 |
 | `src/render/sceneManager.ts` | `SceneManager` | 画布容器、画质档位 | 组装半精度浮点 `EffectComposer`（`N8AOPostPass` + `BloomEffect` + `SMAAEffect` + `ToneMappingEffect(ACES_FILMIC)`）与球房光场切换 | 次世代后处理渲染帧 |
 | `src/render/tableBuilder.ts` | `buildTableMeshGroup` | `TableBlueprint`、台布配色 | 石板圆孔镂空、天鹅绒 `sheen` 台昵 + 库边烘焙 AO 裙边、4K 紫檀木轨、车削柱腿、铆钉铜箍、4K 真皮袋罩与三维编织落袋网兜 | `THREE.Group` 三维球台 |
-| `src/render/cueRenderer.ts` | `CueRenderer` | `CueSpec`、实时打点与拉杆量 | 构建手工四插火焰纹蝴蝶插角后把、3K 碳纤/白蜡木前肢、透明亚克力先角垫片与多层皮头，实时跟随打点与仰角 | `THREE.Group` 第一人称三维球杆 |
+| `src/render/cueRenderer.ts` | `buildDetailedCueStickMesh`, `CueRenderer` | `CueSpec`、实时打点与拉杆量 | 构建 4 层叠压皮头、蓝宝石垫片、金属先角、8 套手工镶嵌（鲍鱼贝/蝴蝶花/郁金香木/3K碳纤）、立体金属环与尾部铜铭牌 | `THREE.Group` 第一人称与展厅共享三维球杆 |
+| `src/render/cueShowcaseRenderer.ts` | `CueShowcaseRenderer`, `renderCueCardIllustrationSVG` | 展厅画布、`CueSpec` | 在独立天鹅绒黄铜展台上驱动 3D 球杆 `360°` 拖拽旋转与四档部位微距特写，面板关闭即彻底释放渲染循环 | 3D 球杆装备库交互视口与 SVG 卡片缩略图 |
 | `src/render/roomBuilder.ts` | `buildBilliardHallGroup` | 球房主题 ID | 构建 360° 四面闭合的 4K 红砖胡桃木俱乐部（含壁灯、边柜、画框、球杆架、邻桌）、克鲁斯堡环绕看台赛场与练球工坊 | 三维球房环境网格 |
 | `src/audio/acousticSynth.ts` | `BilliardAcousticSynth` | `PhysicsEvent[]`、实时球态数组 | 解码 29 组 48kHz 多力度 WAV 采样、加载三维场馆立体声 IR 脉冲混响，并实时调制石板毛昵连续滚动摩擦声（内置程序化回退） | 立体声空间化声学输出 |
 | `src/camera/ergonomicCamera.ts` | `ErgonomicCameraController` | 原生无边界鼠标位移与 `E/B/S/V/M` 组合键 | 零按键即刻旋转瞄准、9 轴独立灵敏度与发力 `Gamma` 曲线、四槽球杆盒秒切、无畸变光学变焦及出杆后自然抬头跟随 | 实时相机矩阵与 `onExecuteShot` 回调 |
