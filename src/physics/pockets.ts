@@ -147,7 +147,7 @@ export function stepPocketGravityAndCapture(
           const vRad = ball.vel.x * ux + ball.vel.z * uz;
           if (vRad > 0) {
             if (
-              vRad >= 0.92 &&
+              vRad >= 0.72 &&
               !events.some(
                 (e) => e.type === 'pocket_hood_slam' && e.ballA === ball.id && simTime - e.time < 0.25
               )
@@ -189,7 +189,7 @@ export function stepPocketGravityAndCapture(
             if (
               inBackHoodHalfSpace &&
               ball.pos.y > -0.65 * R &&
-              vRad >= 0.92 &&
+              vRad >= 0.72 &&
               !events.some(
                 (e) => e.type === 'pocket_hood_slam' && e.ballA === ball.id && simTime - e.time < 0.25
               )

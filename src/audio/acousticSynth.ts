@@ -18,6 +18,9 @@ export class BilliardAcousticSynth {
   private rollGain: GainNode | null = null;
 
   private buffers = new Map<string, AudioBuffer>();
+  private rawArrayBuffers = new Map<string, ArrayBuffer>();
+  private rawPrefetchPromise: Promise<void> | null = null;
+  private decodePromise: Promise<void> | null = null;
   private loadingStarted = false;
   private poolCursors = new Map<string, number>();
   private recentHoodSlamTimeByBall = new Map<number, number>();
@@ -25,6 +28,12 @@ export class BilliardAcousticSynth {
   public enabled = true;
   public masterVolume = 0.85;
   private currentHall: HallThemeId = 'crucible_arena';
+
+  constructor() {
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      this.rawPrefetchPromise = this.prefetchRawWavBytes();
+    }
+  }
 
   private static readonly BALL_POOLS: Record<string, readonly string[]> = {
     v1: ['ball_v1_1', 'ball_v1_2', 'ball_v1_3', 'ball_v1_4'],
@@ -113,25 +122,54 @@ export class BilliardAcousticSynth {
     }
   }
 
-  private async preloadAllSamples(): Promise<void> {
-    if (this.loadingStarted || !this.ctx) return;
-    this.loadingStarted = true;
-
+  private async prefetchRawWavBytes(): Promise<void> {
     await Promise.all(
       BilliardAcousticSynth.SAMPLE_MANIFEST.map(async (name) => {
         try {
           const res = await fetch(`./assets/audio/${name}.wav`);
-          if (!res.ok || !this.ctx) return;
+          if (!res.ok) return;
           const arr = await res.arrayBuffer();
-          const decoded = await this.ctx.decodeAudioData(arr);
-          this.buffers.set(name, decoded);
+          this.rawArrayBuffers.set(name, arr);
         } catch {
-          // Ignore individual sample load error in headless tests
+          // Ignore individual sample prefetch error in headless unit tests
         }
       })
     );
+  }
 
-    this.startRollingClothLoopIfReady();
+  private preloadAllSamples(): Promise<void> {
+    if (this.decodePromise) return this.decodePromise;
+    if (this.loadingStarted || !this.ctx) return Promise.resolve();
+    this.loadingStarted = true;
+
+    this.decodePromise = (async () => {
+      if (this.rawPrefetchPromise) {
+        await this.rawPrefetchPromise;
+      }
+      await Promise.all(
+        BilliardAcousticSynth.SAMPLE_MANIFEST.map(async (name) => {
+          try {
+            if (!this.ctx) return;
+            let arr = this.rawArrayBuffers.get(name);
+            if (!arr) {
+              const res = await fetch(`./assets/audio/${name}.wav`);
+              if (!res.ok || !this.ctx) return;
+              arr = await res.arrayBuffer();
+            } else {
+              // Slice copy in case decodeAudioData detaches underlying ArrayBuffer
+              arr = arr.slice(0);
+            }
+            const decoded = await this.ctx.decodeAudioData(arr);
+            this.buffers.set(name, decoded);
+          } catch {
+            // Ignore individual sample load error in headless tests
+          }
+        })
+      );
+      this.startRollingClothLoopIfReady();
+    })();
+
+    return this.decodePromise;
   }
 
   private startRollingClothLoopIfReady(): void {
@@ -518,25 +556,25 @@ export class BilliardAcousticSynth {
     delaySec: number
   ): void {
     let tier: keyof typeof BilliardAcousticSynth.CUE_POOLS;
-    if (hardness === 'phenolic' || speedMs >= 4.35) {
+    if (hardness === 'phenolic' || speedMs >= 4.25) {
       tier = 'break';
     } else {
       const hardBias =
         hardness === 'hard'
           ? 0.45
           : hardness === 'soft'
-            ? -0.3
+            ? -0.25
             : hardness === 'supersoft'
-              ? -0.55
+              ? -0.45
               : 0.0;
       const effSpd = Math.max(0.1, speedMs + hardBias);
-      if (effSpd >= 3.55) {
+      if (effSpd >= 3.35) {
         tier = 'v5';
-      } else if (effSpd >= 2.45) {
+      } else if (effSpd >= 2.25) {
         tier = 'v4';
-      } else if (effSpd >= 1.5) {
+      } else if (effSpd >= 1.35) {
         tier = 'v3';
-      } else if (effSpd >= 0.78) {
+      } else if (effSpd >= 0.72) {
         tier = 'v2';
       } else {
         tier = 'v1';
@@ -544,9 +582,23 @@ export class BilliardAcousticSynth {
     }
 
     const key = this.nextFromPool(`cue_${tier}`, BilliardAcousticSynth.CUE_POOLS[tier]);
-    const norm = Math.min(1.0, Math.max(0, (speedMs - 0.08) / 5.0));
-    const gain = Math.min(0.96, (0.08 + 0.88 * Math.pow(norm, 0.9)) * distAtten);
-    this.triggerBuffer(key, gain, 0.995 + Math.random() * 0.01, pan, delaySec);
+    // First-person close-field cue-tip clarity (~70cm right in front of shooter's ears):
+    // Even gentle 0.38 m/s touch strokes produce a clearly audible, crystalline leather-on-phenolic "嗒" (~0.42 gain),
+    // scaling smoothly up to 0.98 on power breaks with FULL 24kHz bandwidth (zero lowpass dulling!).
+    const norm = Math.min(1.0, Math.max(0, (speedMs - 0.06) / 4.6));
+    const nearEarBoost = Math.max(0.92, distAtten);
+    const gain = Math.min(0.99, (0.38 + 0.61 * Math.pow(norm, 0.56)) * nearEarBoost);
+    const hardnessRate =
+      hardness === 'phenolic'
+        ? 1.035
+        : hardness === 'hard'
+          ? 1.018
+          : hardness === 'soft'
+            ? 0.988
+            : hardness === 'supersoft'
+              ? 0.976
+              : 1.0;
+    this.triggerBuffer(key, gain, hardnessRate * (0.995 + Math.random() * 0.01), pan, delaySec);
   }
 
   private triggerCushionSample(
@@ -604,7 +656,16 @@ export class BilliardAcousticSynth {
   ): void {
     if (!this.ctx || !this.dryBus) return;
     const buf = this.buffers.get(key);
-    if (!buf) return;
+    if (!buf) {
+      if (this.decodePromise) {
+        void this.decodePromise.then(() => {
+          if (this.buffers.has(key)) {
+            this.triggerBuffer(key, gainVal, playbackRate, pan, 0, lowpassHz);
+          }
+        });
+      }
+      return;
+    }
 
     const t0 = this.ctx.currentTime + delaySec;
 

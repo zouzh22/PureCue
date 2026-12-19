@@ -187,13 +187,23 @@ export function resolveCushionCollisions(
     }
   }
 
-  // Elevated contact point on sphere relative to ball center:
-  // Cushion nose is at y = noseHeight above slate; clamped to ball height range
-  const dyNose = Math.max(-0.85 * R, Math.min(0.45 * R, noseHeight - ball.pos.y));
+  // Pre-impact total mechanical energy (strictly enforced non-increasing E_after <= E_before!)
+  const M = ball.mass;
+  const I = 0.4 * M * R * R;
+  const EBefore =
+    0.5 * M * (ball.vel.x * ball.vel.x + ball.vel.y * ball.vel.y + ball.vel.z * ball.vel.z) +
+    0.5 * I * (ball.angVel.x * ball.angVel.x + ball.angVel.y * ball.angVel.y + ball.angVel.z * ball.angVel.z);
+
+  // Elevated contact point on sphere relative to ball center (Mathavan, Jackson & Parkin 2010):
+  // Cushion nose is at y = noseHeight (~0.635 * 2R) above slate, depressing slightly downward under high normal force
+  const isAirborneCrestClip = dyAboveNose > 0.002;
+  const rawVnHoriz = -(ball.vel.x * c.nx + ball.vel.z * c.nz);
+  const noseDepressM = !isAirborneCrestClip && rawVnHoriz > 0 ? Math.min(0.09, 0.015 * rawVnHoriz) * R : 0;
+  const dyNose = Math.max(-0.85 * R, Math.min(0.45 * R, noseHeight - noseDepressM - ball.pos.y));
   const sinAlpha = dyNose / R;
   const horizScale = Math.sqrt(Math.max(0.2, 1 - sinAlpha * sinAlpha));
 
-  // Contact normal points inward from cushion nose onto ball surface
+  // Contact normal points inward & slightly downward from elevated cushion nose onto ball surface
   const normal3D = {
     x: c.nx * horizScale,
     y: -sinAlpha,
@@ -203,16 +213,15 @@ export function resolveCushionCollisions(
 
   // Velocity of sphere contact point against cushion rubber
   const vContact = v3Add(ball.vel, v3Cross(ball.angVel, rContact));
-  const vn3D =
-    dyAboveNose > 0.002
-      ? ball.vel.x * normal3D.x + ball.vel.y * normal3D.y + ball.vel.z * normal3D.z
-      : ball.vel.x * c.nx + ball.vel.z * c.nz;
+  const vn3D = isAirborneCrestClip
+    ? ball.vel.x * normal3D.x + ball.vel.y * normal3D.y + ball.vel.z * normal3D.z
+    : ball.vel.x * c.nx + ball.vel.z * c.nz;
   if (vn3D >= 0) return;
 
   const approachSpeed = -vn3D;
 
   // Mathavan speed-dependent rubber restitution + Authentic Vulcanized Pocket Jaw Facing Damping:
-  // - Main straight rails: soft ~0.85, hard (~6+ m/s) ~0.64.
+  // - Main straight rails: soft ~0.85, hard (~5+ m/s) ~0.68.
   // - Pocket jaw facings (`c.isJaw`): cantilever cushion tip + thick neoprene/rubber shim + folded cloth
   //   absorbs ~45-58% normal bounce energy (`e_jaw ≈ 0.36..0.54`), directing grazing balls across into
   //   the opposite jaw for genuine multi-tap Jaw Rattle ("晃袋") instead of kicking straight out!
@@ -221,12 +230,9 @@ export function resolveCushionCollisions(
     const jawRest = Math.max(0.35, Math.min(0.55, 0.54 - 0.042 * approachSpeed));
     eCushion = Math.min(0.62, jawRest * restitutionScale);
   } else {
-    const baseRestitution = Math.max(0.56, Math.min(0.89, 0.86 - 0.033 * approachSpeed));
+    const baseRestitution = Math.max(0.58, Math.min(0.89, 0.855 - 0.030 * approachSpeed));
     eCushion = Math.min(0.93, baseRestitution * restitutionScale);
   }
-
-  const M = ball.mass;
-  const I = 0.4 * M * R * R;
 
   // Primary normal impulse
   const Jn = M * (1 + eCushion) * approachSpeed;
@@ -240,23 +246,38 @@ export function resolveCushionCollisions(
   const slipTv =
     (vContact.x * c.nx + vContact.z * c.nz) * sinAlpha + vContact.y * horizScale;
 
-  const muCushion = c.isJaw ? 0.2 : 0.145;
+  // Mathavan (2010) measured ball-on-cushion-cloth friction (mu_w ≈ 0.15..0.20)
+  const muWallHoriz = c.isJaw
+    ? 0.20
+    : 0.152 + 0.018 * Math.min(4.8, approachSpeed);
+  const muWallVert = c.isJaw ? 0.13 : 0.255;
 
-  // Horizontal tangential impulse (Running vs Check English!)
+  // Horizontal tangential impulse (Running vs Check English + rail-induced gearing sidespin!)
   const effHorizInvMass = 1 / M + (R * R) / I;
   const JtHorizMax = Math.abs(slipHoriz) / effHorizInvMass;
-  const JtHoriz = -Math.sign(slipHoriz) * Math.min(JtHorizMax, muCushion * Jn);
+  const JtHoriz = -Math.sign(slipHoriz) * Math.min(JtHorizMax, muWallHoriz * Jn);
 
-  // Vertical-plane tangential nose friction (converts stun/rolling nose climb into natural topspin/backspin modulation)
+  // Vertical-plane tangential nose friction (drives outgoing forward-roll reversal at elevated 0.635*2R nose!)
   const effTvInvMass = (sinAlpha * sinAlpha) / M + (R * R) / I;
   const JtTvMax = Math.abs(slipTv) / effTvInvMass;
-  const JtTv = -Math.sign(slipTv) * Math.min(JtTvMax, muCushion * 0.62 * Jn);
+  const JtTv = -Math.sign(slipTv) * Math.min(JtTvMax, muWallVert * Jn);
 
-  const isAirborneCrestClip = dyAboveNose > 0.002;
+  // Viscoelastic Rubber Indentation Bow-Wave / Plowing Drag on straight rails (Alciatore TP A.4; Cross 2011):
+  // As the sphere indents 2-7mm into the vulcanized rubber cushion at an oblique angle, the leading
+  // viscoelastic pocket wall opposes tangential motion AND damps forward tangential overspin—causing
+  // spinless bank shots to rebound steeper/shorter (theta_out < theta_in), especially at higher speeds,
+  // and attenuating reflection angle gradually across multi-cushion zig-zags!
+  const vtIn = ball.vel.x * tx + ball.vel.z * tz;
+  const plowCoeff = c.isJaw ? 0 : 0.012 + 0.032 * Math.min(4.8, approachSpeed);
+  const obliquity = Math.abs(vtIn) / Math.max(1e-5, Math.hypot(approachSpeed, vtIn));
+  const Jplow = isAirborneCrestClip
+    ? 0
+    : -Math.sign(vtIn) * Math.min(Math.abs(vtIn) * M * 0.52, plowCoeff * Jn * obliquity);
+
   const Jvec = {
-    x: (isAirborneCrestClip ? normal3D.x : c.nx) * Jn + tx * JtHoriz + c.nx * sinAlpha * JtTv,
+    x: (isAirborneCrestClip ? normal3D.x : c.nx) * Jn + tx * (JtHoriz + Jplow) + c.nx * sinAlpha * JtTv,
     y: isAirborneCrestClip ? normal3D.y * Jn + horizScale * JtTv : 0,
-    z: (isAirborneCrestClip ? normal3D.z : c.nz) * Jn + tz * JtHoriz + c.nz * sinAlpha * JtTv,
+    z: (isAirborneCrestClip ? normal3D.z : c.nz) * Jn + tz * (JtHoriz + Jplow) + c.nz * sinAlpha * JtTv,
   };
 
   ball.vel.x += Jvec.x / M;
@@ -269,10 +290,7 @@ export function resolveCushionCollisions(
     ball.vel.y = approachSpeed > 6.8 ? Math.min(0.35, (approachSpeed - 6.8) * 0.08) : 0;
   }
 
-  // Torque on sphere (Mathavan 2010 two-contact cushion nose + slate-pinch dynamics):
-  // (1) Tangential rubber friction (JtHoriz * t_h + JtTv * t_v) at rContact, AND
-  // (2) Grounded bottom-slate cloth pinch friction at rBottom = (0, -R, 0) opposing outgoing bottom skid
-  //     (Jpinch along -c.n => rBottom x Jpinch = (+R*nz, 0, -R*nx)*Jp, driving natural outgoing forward roll!)
+  // Torque on sphere (Mathavan 2010 coupled cushion-wall + grounded 2D bottom-slate pinch dynamics):
   const JrubberTangential = {
     x: tx * JtHoriz + c.nx * sinAlpha * JtTv,
     y: horizScale * JtTv,
@@ -281,19 +299,44 @@ export function resolveCushionCollisions(
   const dOmegaRubber = v3Scale(v3Cross(rContact, JrubberTangential), 1 / I);
   ball.angVel = v3Add(ball.angVel, dOmegaRubber);
 
+  // Damping of forward tangential roll inside viscoelastic indentation pocket
+  if (Jplow !== 0) {
+    const dVtPlow = (Jplow / M) * 1.24;
+    ball.angVel.x += c.nx * (-dVtPlow / R);
+    ball.angVel.z += c.nz * (-dVtPlow / R);
+  }
+
+  // 2D Grounded Slate-Cloth Pinch Friction under downward normal reaction Jn_slate = Jn * sinAlpha
   if (!isAirborneCrestClip && ball.pos.y <= R + 0.0015 && sinAlpha > 0) {
-    const outVn = ball.vel.x * c.nx + ball.vel.z * c.nz;
-    // Bottom contact slip along +c.n: v_out - R * (omega x (0,-R,0) along -c.n) = outVn + R*(angVel.z*nx - angVel.x*nz)
-    const bottomSlipAlongN = outVn + R * (ball.angVel.z * c.nx - ball.angVel.x * c.nz);
-    if (bottomSlipAlongN > 1e-5) {
-      const maxPinchNoSlip = bottomSlipAlongN / (1 / M + (R * R) / I);
-      const pinchJ = Math.min(maxPinchNoSlip, 0.12 * Jn * sinAlpha);
-      const Jpinch = { x: -c.nx * pinchJ, y: 0, z: -c.nz * pinchJ };
+    const JnSlate = c.isJaw
+      ? Math.max(0, Jn * sinAlpha * 0.55)
+      : Math.max(0, Jn * (sinAlpha + 0.14) - JtTv * horizScale * 0.35);
+    const bSlipX = ball.vel.x + R * ball.angVel.z;
+    const bSlipZ = ball.vel.z - R * ball.angVel.x;
+    const bSlip = Math.hypot(bSlipX, bSlipZ);
+    if (JnSlate > 0 && bSlip > 1e-5) {
+      const maxPinchNoSlip = bSlip / effHorizInvMass;
+      const pinchJ = Math.min(maxPinchNoSlip, 0.22 * JnSlate);
+      const Jpinch = { x: -(bSlipX / bSlip) * pinchJ, y: 0, z: -(bSlipZ / bSlip) * pinchJ };
       ball.vel.x += Jpinch.x / M;
       ball.vel.z += Jpinch.z / M;
       const rBottom = { x: 0, y: -R, z: 0 };
       ball.angVel = v3Add(ball.angVel, v3Scale(v3Cross(rBottom, Jpinch), 1 / I));
     }
+  }
+
+  // Strict passive viscoelastic dissipation guard: total kinetic + rotational energy never exceeds pre-impact energy
+  const EAfter =
+    0.5 * M * (ball.vel.x * ball.vel.x + ball.vel.y * ball.vel.y + ball.vel.z * ball.vel.z) +
+    0.5 * I * (ball.angVel.x * ball.angVel.x + ball.angVel.y * ball.angVel.y + ball.angVel.z * ball.angVel.z);
+  if (EBefore > 1e-9 && EAfter > EBefore * 0.96) {
+    const scaleE = Math.sqrt((EBefore * 0.96) / EAfter);
+    ball.vel.x *= scaleE;
+    ball.vel.y *= scaleE;
+    ball.vel.z *= scaleE;
+    ball.angVel.x *= scaleE;
+    ball.angVel.y *= scaleE;
+    ball.angVel.z *= scaleE;
   }
 
   if (ball.phase !== 'airborne') {

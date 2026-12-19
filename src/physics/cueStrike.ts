@@ -32,7 +32,11 @@ export function applyCueStrike(
   const clothProfile = CLOTH_PHYSICS[clothSpeed];
 
   const psi = strike.aimAzimuthRad + (strike.strokeAngleErrorRad ?? 0);
-  const elevRad = Math.max(0, Math.min(82, strike.elevationDeg)) * (Math.PI / 180);
+  // Even a "level" human cue bridge clearing a 48mm rail cap has ~1.8° natural inclination when applying side English,
+  // producing authentic slow-shot Swerve-vs-Squirt speed crossover while keeping center/pure-follow/pure-draw 100.000% straight!
+  const naturalMinElevDeg = Math.abs(strike.tipOffsetX) > 1e-4 ? 1.8 : 0;
+  const elevRad =
+    Math.max(naturalMinElevDeg, Math.min(82, strike.elevationDeg)) * (Math.PI / 180);
 
   // Horizontal forward & shooter's-right orthonormal basis
   const fh = v3(Math.cos(psi), 0, Math.sin(psi));

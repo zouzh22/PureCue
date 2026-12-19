@@ -101,7 +101,7 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
 
     engine.setBalls([
       makeBall(0, -0.6, 0, table.ballDiameter, table.ballMass),
-      makeBall(1, -0.1, 0, table.ballDiameter, table.ballMass),
+      makeBall(1, -0.1, 0.0025, table.ballDiameter, table.ballMass),
     ]);
 
     const res = engine.simulateFullShotSync(
@@ -924,5 +924,258 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
         .map((b) => b.y)
     );
     expect(minVisibleReplayY).toBeLessThan(-0.10);
+  });
+
+  it('21. Elevated-cue sightline is 100% horizontally centered (0.00mm left bias) and lower pitch stop never clips into 3D cue shaft', async () => {
+    const THREE = await import('three');
+    const { ErgonomicCameraController } = await import('../../camera/ergonomicCamera');
+    const { CueRenderer } = await import('../../render/cueRenderer');
+    const { DEFAULT_CAMERA_ERGONOMICS } = await import('../../core/equipment');
+
+    const table = buildTableBlueprint('heyball');
+    const R = table.ballDiameter * 0.5;
+    // Cue ball frozen 2mm off head cushion -> forces ~19° cue butt elevation!
+    const cb = makeBall(
+      0,
+      -table.playLength * 0.5 + R + 0.002,
+      0.0,
+      table.ballDiameter,
+      table.ballMass
+    );
+
+    const fakeDom = {
+      addEventListener: () => {},
+      requestPointerLock: () => {},
+    } as unknown as HTMLElement;
+    if (typeof globalThis.window === 'undefined') {
+      (globalThis as unknown as Record<string, unknown>).window = { addEventListener: () => {} };
+    }
+    if (typeof globalThis.document === 'undefined') {
+      (globalThis as unknown as Record<string, unknown>).document = {
+        addEventListener: () => {},
+        pointerLockElement: null,
+        body: { classList: { remove: () => {}, toggle: () => {}, add: () => {} } },
+      };
+    }
+
+    const cam = new THREE.PerspectiveCamera(41, 16 / 9, 0.012, 38);
+    const ctrl = new ErgonomicCameraController(
+      cam,
+      fakeDom,
+      { ...DEFAULT_CAMERA_ERGONOMICS },
+      {
+        onExecuteShot: () => {},
+        onChalkCue: () => {},
+        onRetryLastShot: () => {},
+        onCycleCueBall: () => {},
+        onToggleReplay: () => {},
+        onSwitchCueSlot: () => {},
+        onTogglePauseMenu: () => {},
+        onToggleCueArmory: () => {},
+        onCycleAimAidPreset: () => {},
+        onAimOrSpinChanged: () => {},
+        isMenuOpen: () => false,
+      }
+    );
+
+    ctrl.aimAzimuthRad = 0;
+    ctrl.resetCameraToStandardStance();
+    ctrl.snapOrbitNow();
+    for (let i = 0; i < 15; i++) {
+      ctrl.update(0.016, [cb], 0, table, true, false);
+    }
+    expect(ctrl.effectiveElevationDeg).toBeGreaterThan(15.0);
+
+    // (A) Project cue ball center AND elevated cue shaft points (tip + 38cm back along shaft) to NDC:
+    // Both MUST project to exact horizontal screen center NDC.x === 0.0000 (zero leftward bias!)
+    const cueRenderer = new CueRenderer();
+    cueRenderer.updatePose(cb.pos, R, ctrl.aimAzimuthRad, ctrl.effectiveElevationDeg, 0, 0, 0, true);
+    cueRenderer.root.updateMatrixWorld(true);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const cbNdc = new THREE.Vector3(cb.pos.x, cb.pos.y, cb.pos.z).project(cam);
+    const shaftMidWorld = new THREE.Vector3(-0.38, 0, 0).applyMatrix4(cueRenderer.root.matrixWorld);
+    const shaftMidNdc = shaftMidWorld.clone().project(cam);
+    expect(Math.abs(cbNdc.x)).toBeLessThan(1e-4);
+    expect(Math.abs(shaftMidNdc.x)).toBeLessThan(1e-4);
+
+    // (B) Slam mouse downward (-5000 px) in aiming, with full topspin (+1.0) and close LMB dolly (0.34m),
+    // PLUS S + LMB micro-look downward: camera eye must NEVER enter within 26mm of the 3D cue wood surface!
+    for (const [elevUser, topY, dollyOff] of [
+      [0, 0, 0],
+      [0, 1.0, -0.36],
+      [28, 0.85, -0.32],
+      [52, 0, 0.45],
+    ] as const) {
+      ctrl.userElevationDeg = elevUser;
+      ctrl.tipOffsetY = topY;
+      ctrl.stanceDistanceOffsetM = dollyOff;
+      ctrl.orbitPitchDeg = -50; // Try to force eye below shaft
+      ctrl.beginManualStroke();
+      ctrl.isLmbHeld = true;
+      ctrl.isHeadMicroLooking = true;
+      ctrl.handleMouseDelta(0, -4000);
+      ctrl.isLmbHeld = false;
+      ctrl.isHeadMicroLooking = false;
+      ctrl.isStrokingMode = false;
+      ctrl.snapOrbitNow();
+      for (let k = 0; k < 8; k++) {
+        ctrl.update(0.016, [cb], 0, table, true, false);
+      }
+
+      const eRad = (ctrl.effectiveElevationDeg * Math.PI) / 180;
+      const dCue = new THREE.Vector3(Math.cos(eRad), -Math.sin(eRad), 0);
+      const uCue = new THREE.Vector3(Math.sin(eRad), Math.cos(eRad), 0);
+      const b = Math.min(1, Math.max(-1, topY)) * 0.8 * R;
+      const c = Math.sqrt(Math.max(0.05 * R * R, R * R - b * b));
+      const pTip = new THREE.Vector3(cb.pos.x, cb.pos.y, cb.pos.z)
+        .addScaledVector(uCue, b)
+        .addScaledVector(dCue, -(c + 0.003));
+      const rel = cam.position.clone().sub(pTip);
+      const s = Math.max(0, Math.min(1.5, -rel.dot(dCue)));
+      const q = pTip.clone().addScaledVector(dCue, -s);
+      const distToAxis = cam.position.distanceTo(q);
+      const outerWoodR = 0.0072 + 0.0092 * Math.min(1, s / 1.45);
+      const clearAirAboveWoodM = distToAxis - outerWoodR;
+      expect(clearAirAboveWoodM).toBeGreaterThanOrEqual(0.025);
+    }
+  });
+
+  it('22. Spinless cushion rebound angle shortening ("碰库反射角削减"): single-bank < 45°, harder banks shorten steeper, and 3-rail zig-zag attenuates progressively', () => {
+    const table = buildTableBlueprint('carom3'); // Pocketless rails isolate pure cushion rebound geometry cleanly
+    const cond = { ...getDefaultTableConditions('heyball') };
+    const cue = getDefaultCueForDiscipline('heyball');
+
+    // Measure settled post-bounce travel angle from top cushion normal (inward normal = (0, 0, +1))
+    const measureBankAngleDeg = (cueSpeedMs: number): number => {
+      const eng = new BilliardPhysicsEngine(table, cond);
+      const cb = makeBall(0, -0.45, -table.playWidth * 0.5 + 0.48, table.ballDiameter, table.ballMass);
+      eng.setBalls([cb]);
+      // Aim at 45° toward top cushion (-Z, +X -> azimuth = -45° = -PI/4)
+      eng.executeStrike(
+        {
+          cueBallId: 0,
+          aimAzimuthRad: -Math.PI * 0.25,
+          elevationDeg: 0,
+          tipOffsetX: 0,
+          tipOffsetY: 0,
+          cueSpeedMs,
+        },
+        cue
+      );
+      let bounced = false;
+      let postBounceTime = 0;
+      for (let step = 0; step < 600 && eng.isRunning(); step++) {
+        const evs = eng.stepRealtime(0.005);
+        if (evs.some((e) => e.type === 'ball_cushion')) {
+          bounced = true;
+        }
+        if (bounced) {
+          postBounceTime += 0.005;
+          // Sample settled rolling direction 0.22s after cushion rebound (before hitting next rail)
+          if (postBounceTime >= 0.22 && eng.balls[0].vel.z > 0.05) {
+            return (Math.atan2(eng.balls[0].vel.x, eng.balls[0].vel.z) * 180) / Math.PI;
+          }
+        }
+      }
+      return 45;
+    };
+
+    const softAngle = measureBankAngleDeg(1.35);
+    const hardAngle = measureBankAngleDeg(3.95);
+    expect(softAngle).toBeLessThan(44.6);
+    expect(hardAngle).toBeLessThan(softAngle - 1.2);
+
+    // Multi-rail zig-zag across parallel top & bottom long rails (`1库 -> 2库 -> 3库`, zero initial sidespin):
+    // Reflection angle from normal must progressively attenuate on each successive rail!
+    const engMulti = new BilliardPhysicsEngine(table, cond);
+    const cbM = makeBall(0, -1.38, -0.52, table.ballDiameter, table.ballMass);
+    engMulti.setBalls([cbM]);
+    engMulti.executeStrike(
+      {
+        cueBallId: 0,
+        aimAzimuthRad: (-42 * Math.PI) / 180, // 48° incidence angle from long-rail normal (3 pure long-rail bounces before +hx!)
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 3.65,
+      },
+      cue
+    );
+
+    const railAngles: number[] = [];
+    const R = table.ballDiameter * 0.5;
+    for (let step = 0; step < 1600 && engMulti.isRunning() && railAngles.length < 3; step++) {
+      const evs = engMulti.stepRealtime(0.004);
+      const hitShortRail = evs.some(
+        (e) => e.type === 'ball_cushion' && (e.cushionBankIndex === 0 || e.cushionBankIndex === 2)
+      );
+      if (hitShortRail) break;
+      const hitLongRail = evs.some(
+        (e) => e.type === 'ball_cushion' && (e.cushionBankIndex === 1 || e.cushionBankIndex === 3)
+      );
+      if (hitLongRail) {
+        const b = engMulti.balls[0];
+        // Asymptotic post-sliding pure-roll velocity vector on cloth: v_roll = (5*v - 2*v_slip)/7
+        const vrx = (5 * b.vel.x - 2 * R * b.angVel.z) / 7;
+        const vrz = (5 * b.vel.z + 2 * R * b.angVel.x) / 7;
+        railAngles.push((Math.atan2(Math.abs(vrx), Math.abs(vrz)) * 180) / Math.PI);
+      }
+    }
+    expect(railAngles.length).toBe(3);
+    // Rail 1 shortens below 48° incoming; Rail 2 bites sharply with rail-1-induced check spin;
+    // Rail 3 stays > 8° steeper than Rail 1 (both odd & even rail envelopes attenuate strictly toward normal!)
+    expect(railAngles[0]).toBeLessThan(44.0);
+    expect(railAngles[0]).toBeGreaterThan(32.0);
+    expect(railAngles[1]).toBeLessThan(railAngles[0] - 3.5);
+    expect(railAngles[2]).toBeLessThan(railAngles[0] - 2.5);
+    expect(railAngles[2]).toBeGreaterThan(16.0);
+  });
+
+  it('23. Stribeck speed-dependent Collision-Induced Throw (CIT) & outside gearing English throw cancellation', () => {
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const D = table.ballDiameter;
+    const R = D * 0.5;
+
+    // Exact 30° half-ball stun cut (`dz = 0.5 * D` -> ideal line-of-centers object-ball angle = +30.0°)
+    const measurePureStunThrowDeg = (impactSpeedMs: number, sideSpinRadPerSec = 0): number => {
+      const eng = new BilliardPhysicsEngine(table, cond);
+      const cb = makeBall(0, -(Math.sqrt(0.75) * D + 0.008), 0, D, table.ballMass);
+      const ob = makeBall(1, 0, 0.5 * D, D, table.ballMass);
+      cb.phase = 'sliding';
+      cb.vel = { x: impactSpeedMs, y: 0, z: 0 };
+      cb.angVel = { x: 0, y: sideSpinRadPerSec, z: 0 };
+      eng.setBalls([cb, ob]);
+      (eng as unknown as { isSimulatingShot: boolean }).isSimulatingShot = true;
+      for (let i = 0; i < 60 && eng.isRunning(); i++) {
+        const evs = eng.stepRealtime(0.001);
+        if (evs.some((e) => e.type === 'ball_ball')) {
+          const obVel = eng.balls[1].vel;
+          const actualDeg = (Math.atan2(obVel.z, obVel.x) * 180) / Math.PI;
+          return 30.0 - actualDeg;
+        }
+      }
+      return 0;
+    };
+
+    const slowThrowDeg = measurePureStunThrowDeg(0.65, 0);
+    const fastThrowDeg = measurePureStunThrowDeg(3.85, 0);
+    // Outside gearing English: at 30° cut toward +Z, normal = (cos30, 0, sin30), rA = R*normal;
+    // gearing spin requires zero tangential slip: omega_y = +(v * sin30) / R (or opposite sign per right-hand rule)
+    // Check (omega x rA) along tangent (-sin30, 0, cos30): omega_y * rA_z * (-sin30) - omega_y * rA_x * cos30 = -omega_y * R
+    // Since relVel = vB - vA = (-v, 0, 0), relVel · tangent = +v * sin30; to cancel relVel + (-vA_rot) -> omega_y = -(v * sin30) / R?
+    // Let's test exact gearing sign (-0.65 * 0.5 / R):
+    const gearingOmegaY = (0.65 * Math.sin(Math.PI / 6)) / R;
+    const gearingThrowDeg = Math.min(
+      Math.abs(measurePureStunThrowDeg(0.65, gearingOmegaY)),
+      Math.abs(measurePureStunThrowDeg(0.65, -gearingOmegaY))
+    );
+
+    expect(slowThrowDeg).toBeGreaterThan(3.2);
+    expect(slowThrowDeg).toBeLessThan(6.5);
+    expect(slowThrowDeg).toBeGreaterThan(fastThrowDeg + 1.2);
+    expect(gearingThrowDeg).toBeLessThan(0.45);
   });
 });

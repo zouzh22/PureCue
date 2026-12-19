@@ -33,7 +33,11 @@ function computePairImpulse(
   const invMb = 1 / b.mass;
   const invMassSum = invMa + invMb;
 
-  const Jn = (-(1 + BALL_RESTITUTION) * vn) / invMassSum;
+  // Hertzian speed-dependent phenolic resin sphere restitution (Cross 2011; Marlow 1995):
+  // ~0.960 on gentle kisses, ~0.942 on medium pots, ~0.905 on 7+ m/s power break impacts
+  const approachVn = -vn;
+  const eBall = Math.max(0.895, Math.min(0.965, BALL_RESTITUTION + 0.014 - 0.0082 * approachVn));
+  const Jn = (-(1 + eBall) * vn) / invMassSum;
 
   const vt = v3AddScaled(relVel, normal, -vn);
   const vtSpeed = Math.sqrt(vt.x * vt.x + vt.y * vt.y + vt.z * vt.z);
@@ -43,7 +47,12 @@ function computePairImpulse(
     const tangent = v3Scale(vt, 1 / vtSpeed);
     const effTangentialInvMass = 3.5 * invMassSum;
     const JtNoSlip = vtSpeed / effTangentialInvMass;
-    const muBall = ballFrictionCoeff / (1 + 0.08 * vtSpeed);
+    // Alciatore (TP A.14) velocity-weakening Stribeck phenolic ball-ball friction:
+    // Slow stun/roll cuts develop ~4.3° Collision-Induced Throw (mu ≈ 0.082..0.095),
+    // while fast shots drop smoothly to kinetic sliding (mu ≈ 0.035..0.042, ~2.0° throw),
+    // and outside gearing English (vtSpeed -> 0) cancels throw cleanly!
+    const muScale = ballFrictionCoeff / 0.06;
+    const muBall = muScale * (0.032 + 0.074 * Math.exp(-vtSpeed / 0.74));
     const JtMag = Math.min(JtNoSlip, muBall * Jn);
     JtVec = v3Scale(tangent, -JtMag);
   }

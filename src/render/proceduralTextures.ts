@@ -489,15 +489,15 @@ export class ProceduralTextureFactory {
     drawEdgeAO(0, 0, aoMarginX, 0, 0, 0, aoMarginX, H);
     drawEdgeAO(W, 0, W - aoMarginX, 0, W - aoMarginX, 0, aoMarginX, H);
 
-    // Pocket Mouth Subtle Wear & Deep Throat Shadow Vignettes
+    // Subtle natural cloth lip contour around pockets (zero dark black-hole ring!)
     if (table.hasPockets) {
       for (const p of table.pockets) {
         const px = toPxX(p.fallCenterX);
         const py = toPxY(p.fallCenterZ);
-        const pr = p.fallRadius * scalePxPerMX * 2.1;
-        const pg = ctx.createRadialGradient(px, py, pr * 0.35, px, py, pr);
-        pg.addColorStop(0, 'rgba(0, 0, 0, 0.55)');
-        pg.addColorStop(0.6, 'rgba(0, 0, 0, 0.18)');
+        const pr = p.fallRadius * scalePxPerMX * 1.42;
+        const pg = ctx.createRadialGradient(px, py, pr * 0.55, px, py, pr);
+        pg.addColorStop(0, 'rgba(0, 0, 0, 0.14)');
+        pg.addColorStop(0.7, 'rgba(0, 0, 0, 0.05)');
         pg.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
         ctx.fillStyle = pg;
         ctx.beginPath();

@@ -498,14 +498,16 @@ export class BallRenderer {
       // (`y: +0.35*R -> -5.2*R`) into the shadowed leather pocket bag, smoothly darken albedo & IBL reflections
       // so it never pops out of existence near the lip and never glows underground!
       const bMat = mesh.material as THREE.MeshPhysicalMaterial;
-      if (b.offTableSince === undefined && b.pos.y < b.radius * 0.45) {
+      if (b.offTableSince === undefined && b.pos.y < -b.radius * 0.65) {
+        // Keep ball 100% full brightness while flying across the pocket mouth & hitting the leather back-hood ("空心入袋响袋"),
+        // then shade gently down to 50% (never pitch-black!) inside the visible woven cotton net basket!
         const wellDepthT = Math.max(
           0,
-          Math.min(1, (b.radius * 0.45 - b.pos.y) / (b.radius * 5.2))
+          Math.min(1, (-b.radius * 0.65 - b.pos.y) / (b.radius * 4.6))
         );
-        const shade = Math.max(0.08, 1 - wellDepthT * 0.92);
+        const shade = Math.max(0.5, 1 - wellDepthT * 0.5);
         bMat.color.setRGB(shade, shade, shade);
-        bMat.envMapIntensity = 3.4 * Math.max(0.03, (1 - wellDepthT) * (1 - wellDepthT));
+        bMat.envMapIntensity = 3.4 * Math.max(0.38, 1 - wellDepthT * 0.62);
       } else {
         bMat.color.setRGB(1, 1, 1);
         bMat.envMapIntensity = 3.4;
@@ -568,14 +570,14 @@ export class BallRenderer {
 
       const overHole = isInsidePocketCutout(fb.x, fb.z, table);
       const fbMat = mesh.material as THREE.MeshPhysicalMaterial;
-      if (overHole && fb.y < this.currentRadius * 0.45) {
+      if (overHole && fb.y < -this.currentRadius * 0.65) {
         const wellDepthT = Math.max(
           0,
-          Math.min(1, (this.currentRadius * 0.45 - fb.y) / (this.currentRadius * 5.2))
+          Math.min(1, (-this.currentRadius * 0.65 - fb.y) / (this.currentRadius * 4.6))
         );
-        const shade = Math.max(0.08, 1 - wellDepthT * 0.92);
+        const shade = Math.max(0.5, 1 - wellDepthT * 0.5);
         fbMat.color.setRGB(shade, shade, shade);
-        fbMat.envMapIntensity = 3.4 * Math.max(0.03, (1 - wellDepthT) * (1 - wellDepthT));
+        fbMat.envMapIntensity = 3.4 * Math.max(0.38, 1 - wellDepthT * 0.62);
       } else {
         fbMat.color.setRGB(1, 1, 1);
         fbMat.envMapIntensity = 3.4;

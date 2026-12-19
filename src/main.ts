@@ -453,6 +453,8 @@ export class PureCueApplication {
 
     const canvasEl = this.sceneMgr.renderer.domElement;
     canvasEl.addEventListener('mousedown', () => this.audio.unlock());
+    window.addEventListener('pointerdown', () => this.audio.unlock(), { passive: true });
+    window.addEventListener('keydown', () => this.audio.unlock(), { passive: true });
 
     this.enterRoom(this.activeRoom);
     const autoStart =
@@ -2176,6 +2178,9 @@ export class PureCueApplication {
         if (isMigratingV7 || parsed.ergonomics.chinHeightCm === 11) {
           this.ergonomics.strokePowerCurveGamma = DEFAULT_CAMERA_ERGONOMICS.strokePowerCurveGamma;
           this.ergonomics.chinHeightCm = DEFAULT_CAMERA_ERGONOMICS.chinHeightCm;
+        }
+        if (this.ergonomics.chinHeightCm < 4.5) {
+          this.ergonomics.chinHeightCm = 4.5;
         }
       }
       if (parsed.trainingAids) {

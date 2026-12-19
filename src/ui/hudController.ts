@@ -2911,8 +2911,8 @@ export class StudioHUDController {
 
             <div class="slider-row">
               <span class="slider-row-label">视线高度</span>
-              <input type="range" id="ri-chin" min="3.5" max="20.0" step="0.5" value="${erg.chinHeightCm}" />
-              <span class="slider-row-val" id="rv-chin">${erg.chinHeightCm.toFixed(1)}cm</span>
+              <input type="range" id="ri-chin" min="4.5" max="20.0" step="0.5" value="${Math.max(4.5, erg.chinHeightCm)}" />
+              <span class="slider-row-val" id="rv-chin">${Math.max(4.5, erg.chinHeightCm).toFixed(1)}cm</span>
             </div>
 
             <div class="slider-row">

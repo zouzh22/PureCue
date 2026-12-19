@@ -213,30 +213,77 @@ export class ErgonomicCameraController {
     return Math.max(0.34, Math.min(2.15, defaultDist + this.stanceDistanceOffsetM));
   }
 
+  private getActiveCueBallRadius(): number {
+    const cb = this.liveBallsRef.find(
+      (b) =>
+        b.id === this.liveActiveCueBallId &&
+        b.phase !== 'potted' &&
+        b.phase !== 'off_table'
+    );
+    if (cb) return cb.radius;
+    if (this.liveTableRef) return this.liveTableRef.ballDiameter * 0.5;
+    return 0.028575;
+  }
+
+  private getClampedTipSpinUnit(): { ux: number; uy: number } {
+    let ux = this.tipOffsetX;
+    let uy = this.tipOffsetY;
+    const mag = Math.hypot(ux, uy);
+    if (mag > 1) {
+      ux /= mag;
+      uy /= mag;
+    }
+    return { ux, uy };
+  }
+
   /**
    * Computes the standard chin-on-cue shooting sightline elevation angle (degrees),
    * staying strictly above the cue shaft at any forced (rear-snooker / rail) or manual (`B`) elevation!
    */
   public computeStandardShootingPitchDeg(): number {
-    const chinM = this.ergonomics.chinHeightCm * 0.01;
+    const chinM = Math.max(0.045, this.ergonomics.chinHeightCm * 0.01);
     const dist = this.computeBaseStanceDistanceM();
-    const chinAboveShaftDeg = (Math.atan2(chinM, dist) * 180) / Math.PI;
-    return Math.min(78.0, this.effectiveElevationDeg + chinAboveShaftDeg);
+    const { uy } = this.getClampedTipSpinUnit();
+    const R = this.getActiveCueBallRadius();
+    const topSpinLiftM = Math.max(0, uy * 0.8 * R * 0.75);
+    const chinAboveShaftDeg = (Math.atan2(chinM + topSpinLiftM, dist) * 180) / Math.PI;
+    return Math.max(
+      this.computeMinAllowedPitchDeg(),
+      Math.min(78.0, this.effectiveElevationDeg + chinAboveShaftDeg)
+    );
   }
 
   /**
-   * Minimum allowed aiming pitch:
-   * - When cue is flat (<= 1.5°), allows dipping down to 1.8° (slightly below shaft height for table-level line sighting);
-   * - When cue is forced up by rear snooker / rail or raised via `B`, rises smoothly with the cue shaft (`effectiveElevationDeg + 3.6°`)
-   *   so the camera NEVER drops underneath an elevated cue stick!
+   * Exact 3D Physical Minimum Aiming Pitch Above the Tapered Cue Shaft & Table Rail:
+   * - Uses exact spherical-to-shaft perpendicular clearance `R_sphere * sin(phi - E) - b >= r_cue(s) + 0.028m`
+   *   so the camera eye and near plane (`0.012m`) ALWAYS maintain >= 2.8 cm clear air above the top wood surface
+   *   of the 3D cue stick across ALL cue elevations (0°..80°), ALL topspin/draw tip offsets, and ALL LMB dolly distances!
+   * - Simultaneously enforces >= 3.8 cm vertical clearance above cue-ball center (~6.4-6.7 cm above slate)
+   *   so low draw shots never dip into the hardwood rail cap or +11.5mm raised cowhide pocket leather hoods.
    */
   public computeMinAllowedPitchDeg(): number {
-    if (this.effectiveElevationDeg <= 1.2) {
-      return 1.8;
-    }
-    const blend = Math.min(1, (this.effectiveElevationDeg - 1.2) / 3.5);
-    const elevatedFloor = Math.min(77.0, this.effectiveElevationDeg + 3.6);
-    return 1.8 * (1 - blend) + elevatedFloor * blend;
+    const chinM = Math.max(0.045, this.ergonomics.chinHeightCm * 0.01);
+    const baseStanceDist = this.computeBaseStanceDistanceM();
+    const sphereRadius = Math.max(0.34, Math.hypot(baseStanceDist, chinM));
+
+    const { uy } = this.getClampedTipSpinUnit();
+    const R = this.getActiveCueBallRadius();
+    const b = uy * 0.8 * R;
+
+    const shaftOuterR = 0.0072 + 0.0092 * Math.min(1, Math.max(0, baseStanceDist / 1.45));
+    const minAxisClearanceM = shaftOuterR + 0.028;
+
+    const sinAboveShaft = Math.max(
+      0.018,
+      Math.min(0.96, (b + minAxisClearanceM) / sphereRadius)
+    );
+    const minAboveShaftDeg =
+      this.effectiveElevationDeg + (Math.asin(sinAboveShaft) * 180) / Math.PI;
+
+    const sinAboveRail = Math.min(0.92, 0.038 / sphereRadius);
+    const minAboveTableDeg = (Math.asin(sinAboveRail) * 180) / Math.PI;
+
+    return Math.min(78.0, Math.max(minAboveTableDeg, minAboveShaftDeg));
   }
 
   public get orbitPitchDeg(): number {
@@ -818,9 +865,15 @@ export class ErgonomicCameraController {
 
     this.smoothedStanceDistOffsetM +=
       (this.stanceDistanceOffsetM - this.smoothedStanceDistOffsetM) * Math.min(1, dt * 20);
+    const minPitchNow = this.computeMinAllowedPitchDeg();
     const targetPitchDeg = this.orbitPitchDeg;
     this.smoothedOrbitPitchDeg +=
       (targetPitchDeg - this.smoothedOrbitPitchDeg) * Math.min(1, dt * 20);
+    if (this.smoothedOrbitPitchDeg < minPitchNow) {
+      // Instantaneous physical floor contact when cue elevation rises over a rail or rear obstacle ball:
+      // lifts camera directly on top of the cue shaft with zero transient lag through the wood!
+      this.smoothedOrbitPitchDeg = minPitchNow;
+    }
     this.smoothedMicroYawRad +=
       (this.headMicroYawRad - this.smoothedMicroYawRad) * Math.min(1, dt * 20);
     this.smoothedMicroPitchDeg +=
@@ -832,17 +885,17 @@ export class ErgonomicCameraController {
     const rx = -fz;
     const rz = fx;
 
-    const chinM = this.ergonomics.chinHeightCm * 0.01;
+    const chinM = Math.max(0.045, this.ergonomics.chinHeightCm * 0.01);
     const eyeOffsetM = this.ergonomics.dominantEyeOffsetMm * 0.001;
 
     const cueElevRad = (this.effectiveElevationDeg * Math.PI) / 180;
     const cueElevSin = Math.sin(cueElevRad);
-    const effPitchDeg = this.smoothedOrbitPitchDeg;
+    const effPitchDeg = Math.max(minPitchNow, this.smoothedOrbitPitchDeg);
     const phiRad = (effPitchDeg * Math.PI) / 180;
 
     // Exact 1:1 physical eye geometry (ZERO tOrbit or +0.2*chinM inflation in standard shooting stance!):
     // At standard stance (`effPitchDeg === stdPitchDeg`), `tOrbit === 0`, `horizBack === baseStanceDist (~70cm)`,
-    // and `vertOffset === chinM (~11.0cm above cue-ball center)`!
+    // and `vertOffset === chinM (~7.8cm above cue-ball center)`!
     const defaultStanceDist = 0.46 + this.bridgeDistanceM;
     const baseStanceDist = Math.max(
       0.34,
@@ -859,16 +912,20 @@ export class ErgonomicCameraController {
     const horizBack = Math.cos(phiRad) * sphereRadius;
     const vertOffset = Math.sin(phiRad) * sphereRadius;
 
-    const elevSideClearM =
-      this.effectiveElevationDeg > 6
-        ? -Math.sin(((this.effectiveElevationDeg - 6) * Math.PI) / 180) * 0.055 * (1 - tOrbit * 0.6)
-        : 0;
+    // Zero lateral shift on forced or manual cue elevation (`elevSideClearM === 0`):
+    // Sightline remains 100% centered in the vertical aiming plane directly over the cue shaft!
     const microHeadLeanM = Math.sin(this.smoothedMicroYawRad) * 0.13;
-    const latOffset = (eyeOffsetM + elevSideClearM) * (1 - tOrbit * 0.7) + microHeadLeanM;
+    const latOffset = eyeOffsetM * (1 - tOrbit * 0.7) + microHeadLeanM;
 
-    const stanceCamX = cueBall.pos.x - fx * horizBack + rx * latOffset;
-    const stanceCamZ = cueBall.pos.z - fz * horizBack + rz * latOffset;
-    const stanceCamY = Math.max(cueBall.pos.y + 0.018, cueBall.pos.y + vertOffset);
+    const rawStanceCam = this.enforceCueShaftCameraClearance(
+      cueBall,
+      cueBall.pos.x - fx * horizBack + rx * latOffset,
+      Math.max(cueBall.pos.y + 0.036, cueBall.pos.y + vertOffset),
+      cueBall.pos.z - fz * horizBack + rz * latOffset
+    );
+    const stanceCamX = rawStanceCam.x;
+    const stanceCamY = rawStanceCam.y;
+    const stanceCamZ = rawStanceCam.z;
 
     const gazeAz = az + this.smoothedMicroYawRad * 0.65;
     const gfx = Math.cos(gazeAz);
@@ -971,6 +1028,17 @@ export class ErgonomicCameraController {
       finalCamX = pivX + Math.cos(ang) * r;
       finalCamZ = pivZ + Math.sin(ang) * r;
       finalCamY = Math.max(0.08, pivY + ht + this.transDeltaHeight0 * w);
+      if (!this.isPanoramicOverview) {
+        const safeTransCam = this.enforceCueShaftCameraClearance(
+          cueBall,
+          finalCamX,
+          finalCamY,
+          finalCamZ
+        );
+        finalCamX = safeTransCam.x;
+        finalCamY = safeTransCam.y;
+        finalCamZ = safeTransCam.z;
+      }
       finalFov = finalFov + this.transDeltaFov0 * w;
 
       const refDx = finalLookX - finalCamX;
@@ -1713,9 +1781,96 @@ export class ErgonomicCameraController {
     );
   }
 
+  /**
+   * Hard 3D Tapered-Capsule Cue-Shaft Clearance Guard (1:1 unified with `CueRenderer.updatePose`):
+   * Guarantees `camera.position` NEVER intersects, clips via `camera.near` (12mm), or drops underneath
+   * the 3D cue shaft mesh across ALL elevations, spins, backswing positions, micro-looks, and transitions.
+   * Lifts strictly along `+uCue` (`uCue · rightVec === 0`), introducing 0.000mm lateral shift!
+   */
+  public enforceCueShaftCameraClearance(
+    cueBall: BallState,
+    camX: number,
+    camY: number,
+    camZ: number
+  ): { x: number; y: number; z: number } {
+    const elevRad = Math.max(0, Math.min(82, this.effectiveElevationDeg)) * (Math.PI / 180);
+    const cosE = Math.cos(elevRad);
+    const sinE = Math.sin(elevRad);
+
+    const fhX = Math.cos(this.aimAzimuthRad);
+    const fhZ = Math.sin(this.aimAzimuthRad);
+    const rightX = -fhZ;
+    const rightZ = fhX;
+
+    // Exact cue basis matching CueRenderer.updatePose:
+    const dCueX = cosE * fhX;
+    const dCueY = -sinE;
+    const dCueZ = cosE * fhZ;
+
+    const uCueX = sinE * fhX;
+    const uCueY = cosE;
+    const uCueZ = sinE * fhZ;
+
+    const { ux, uy } = this.getClampedTipSpinUnit();
+    const R = cueBall.radius;
+    const a = ux * 0.8 * R;
+    const b = uy * 0.8 * R;
+    const c = Math.sqrt(Math.max(0.05 * R * R, R * R - a * a - b * b));
+    const tipGap = 0.003 + Math.max(0, this.pullBackMeters);
+
+    const tipX = cueBall.pos.x + rightX * a + uCueX * b - dCueX * (c + tipGap);
+    const tipY = cueBall.pos.y + uCueY * b - dCueY * (c + tipGap);
+    const tipZ = cueBall.pos.z + rightZ * a + uCueZ * b - dCueZ * (c + tipGap);
+
+    const relX = camX - tipX;
+    const relY = camY - tipY;
+    const relZ = camZ - tipZ;
+
+    // Station `s` along cue shaft from tip (0) toward butt/extension (1.76m)
+    const sRaw = -(relX * dCueX + relY * dCueY + relZ * dCueZ);
+    if (sRaw < -0.05 || sRaw > 1.82) {
+      return { x: camX, y: camY, z: camZ };
+    }
+    const s = Math.max(0, Math.min(1.75, sRaw));
+
+    const qX = tipX - dCueX * s;
+    const qY = tipY - dCueY * s;
+    const qZ = tipZ - dCueZ * s;
+
+    const dx = camX - qX;
+    const dy = camY - qY;
+    const dz = camZ - qZ;
+
+    const perpLat = dx * rightX + dz * rightZ;
+    const perpUp = dx * uCueX + dy * uCueY + dz * uCueZ;
+
+    const shaftOuterR = 0.0072 + 0.0092 * Math.min(1, Math.max(0, s / 1.45));
+    const minCenterDist = shaftOuterR + 0.027;
+    const radialReqUp = Math.sqrt(
+      Math.max(0, minCenterDist * minCenterDist - perpLat * perpLat)
+    );
+    const reqUp = Math.max(shaftOuterR + 0.023, radialReqUp);
+
+    if (perpUp < reqUp) {
+      const lift = reqUp - perpUp;
+      return {
+        x: camX + uCueX * lift,
+        y: camY + uCueY * lift,
+        z: camZ + uCueZ * lift,
+      };
+    }
+
+    return { x: camX, y: camY, z: camZ };
+  }
+
   public beginManualStroke(): void {
     if (this.animStrokeActive) return;
     this.isStrokingMode = true;
+    const stdP = this.computeStandardShootingPitchDeg();
+    const minP = this.computeMinAllowedPitchDeg();
+    if (stdP + this.aimPitchDeltaDeg + this.headMicroPitchDeg < minP) {
+      this.aimPitchDeltaDeg = minP - stdP - this.headMicroPitchDeg;
+    }
     this.shouldPullToStandardPitchOnS = this.aimPitchDeltaDeg > 13.5;
     this.strokeHistory = [{ t: performance.now(), dtMs: 8.33, pullM: this.pullBackMeters, latPx: 0 }];
     this.maxPullDuringStrokeM = this.pullBackMeters;
@@ -1894,9 +2049,16 @@ export class ErgonomicCameraController {
           -0.42,
           Math.min(0.42, this.headMicroYawRad + dx * 0.0018 * this.ergonomics.aimYawSensitivity * fineMult)
         );
+        const stdP = this.computeStandardShootingPitchDeg();
+        const minP = this.computeMinAllowedPitchDeg();
+        const minMicroPitch = minP - (stdP + this.aimPitchDeltaDeg);
+        const maxMicroPitch = Math.max(minMicroPitch, Math.min(26.0, 78.5 - (stdP + this.aimPitchDeltaDeg)));
         this.headMicroPitchDeg = Math.max(
-          -3.5,
-          Math.min(26.0, this.headMicroPitchDeg + yDir * dy * 0.095 * this.ergonomics.aimPitchSensitivity * fineMult)
+          minMicroPitch,
+          Math.min(
+            maxMicroPitch,
+            this.headMicroPitchDeg + yDir * dy * 0.095 * this.ergonomics.aimPitchSensitivity * fineMult
+          )
         );
       } else {
         this.feedManualStrokeDelta(dy, dx, explicitDtMs);

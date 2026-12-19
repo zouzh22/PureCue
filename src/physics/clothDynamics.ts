@@ -271,13 +271,27 @@ export function stepBallClothDynamics(
     return;
   }
 
-  // 3. Airborne phase over playing surface (jump shot or lip hop)
+  // 3. Airborne phase over playing surface (jump shot, power-break hop, or cushion crest hop)
   if (ball.pos.y > R + 0.0004 || ball.vel.y > 0.02) {
     ball.phase = 'airborne';
     ball.vel.y -= GRAVITY * dt;
-    // Slight aerodynamic drag at high speeds
-    ball.vel.x *= 1 - 0.05 * dt;
-    ball.vel.z *= 1 - 0.05 * dt;
+
+    // 3D Reynolds quadratic aerodynamic drag + Robins-Magnus spin lift force:
+    //   F_drag   = -0.5 * rho * C_d * (pi * R^2) * |v| * v
+    //   F_Magnus = +0.5 * rho * C_L * (pi * R^2) * R * (omega x v)
+    const airSpeed = Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z);
+    if (airSpeed > 0.05) {
+      const area = Math.PI * R * R;
+      const rho = 1.204;
+      const dragK = (0.5 * rho * 0.47 * area * airSpeed) / ball.mass;
+      const magnusK = (0.5 * rho * 0.22 * area * R) / ball.mass;
+      const mx = ball.angVel.y * ball.vel.z - ball.angVel.z * ball.vel.y;
+      const my = ball.angVel.z * ball.vel.x - ball.angVel.x * ball.vel.z;
+      const mz = ball.angVel.x * ball.vel.y - ball.angVel.y * ball.vel.x;
+      ball.vel.x += (-dragK * ball.vel.x + magnusK * mx) * dt;
+      ball.vel.y += (-dragK * ball.vel.y + magnusK * my) * dt;
+      ball.vel.z += (-dragK * ball.vel.z + magnusK * mz) * dt;
+    }
 
     ball.pos.x += ball.vel.x * dt;
     ball.pos.y += ball.vel.y * dt;
@@ -293,11 +307,26 @@ export function stepBallClothDynamics(
     ) {
       const impactVy = -ball.vel.y;
       ball.pos.y = R;
+      const eLand = impactVy > 0.32 ? cloth.slateRestitution : 0;
+      // Exact 3D Coulomb cloth spin-bite impulse on slate impact (makes draw/side jump shots check & kick realistically on bounce!)
+      const JnLand = ball.mass * (1 + eLand) * Math.max(0, impactVy);
+      const landSlipX = ball.vel.x + R * ball.angVel.z;
+      const landSlipZ = ball.vel.z - R * ball.angVel.x;
+      const landSlip = Math.hypot(landSlipX, landSlipZ);
+      if (JnLand > 0 && landSlip > 1e-5) {
+        const effInvM = 3.5 / ball.mass;
+        const JtLand = Math.min(landSlip / effInvM, cloth.slidingFriction * JnLand);
+        const jtx = -(landSlipX / landSlip) * JtLand;
+        const jtz = -(landSlipZ / landSlip) * JtLand;
+        ball.vel.x += jtx / ball.mass;
+        ball.vel.z += jtz / ball.mass;
+        const invI = 1 / (0.4 * ball.mass * R * R);
+        // rBottom = (0, -R, 0) => rBottom x Jt = (-R * jtz, 0, +R * jtx)
+        ball.angVel.x += (-R * jtz) * invI;
+        ball.angVel.z += (R * jtx) * invI;
+      }
       if (impactVy > 0.32) {
         ball.vel.y = impactVy * cloth.slateRestitution;
-        // Landing friction bite slightly dampens horizontal slip
-        ball.vel.x *= 0.96;
-        ball.vel.z *= 0.96;
         events.push({
           time: simTime,
           type: 'ball_slate_bounce',
@@ -424,9 +453,13 @@ export function stepBallClothDynamics(
     }
   }
 
-  // Vertical spin (English omega_y) pivot friction decay on contact patch
+  // Vertical spin (English omega_y) Contensou coupled sliding-pivoting contact-patch decay + high-RPM air skin drag:
+  // When fast-sliding (slipSpeed >> patchRadius * |omega_y|), linear sliding dominates the 2D Coulomb patch integral,
+  // preserving crisp side-spin bite on long-table stun shots; once rolling or stationary, full pivot friction engages.
   if (Math.abs(ball.angVel.y) > SPIN_STOP_EPS) {
-    const spinLoss = cloth.spinDecayRadPerSec2 * dt;
+    const contensouCoupling = 0.36 + 0.64 / Math.sqrt(1 + (slipSpeed / 0.16) * (slipSpeed / 0.16));
+    const airSpinDrag = 0.00045 * Math.abs(ball.angVel.y) * Math.abs(ball.angVel.y);
+    const spinLoss = (cloth.spinDecayRadPerSec2 * contensouCoupling + airSpinDrag) * dt;
     if (Math.abs(ball.angVel.y) <= spinLoss) {
       ball.angVel.y = 0;
     } else {

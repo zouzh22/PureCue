@@ -1439,7 +1439,7 @@ def build_pocket_assemblies_and_armor(spec: RawTableSpec, bp: dict) -> List[Mesh
         hood_steps = 40
         hood_r_in = p.fallRadius + 0.0003
         hood_r_out = p.fallRadius + 0.0138
-        hood_y_bot = -0.070
+        hood_y_bot = -0.046
         hood_a0 = a0 - 0.05
         hood_a1 = a1 + 0.05
         h_verts: List[Tuple[float, float, float]] = []
@@ -1500,49 +1500,59 @@ def build_pocket_assemblies_and_armor(spec: RawTableSpec, bp: dict) -> List[Mesh
                     h_faces.append((c_idx, rs + kn, rs + k))
         leather_raw.append((np.asarray(h_verts, dtype=np.float64), np.asarray(h_faces, dtype=np.int64)))
 
-        # Leather bottom catch cup at y = -0.215 .. -0.190 (deep below -0.16m raycast clearance!)
-        r_bot = p.fallRadius * 0.64
-        cup_outer = m3d.Manifold.cylinder(0.025, r_bot * 0.86, r_bot, 28)
+        # Leather bottom catch cup at y = -0.210 .. -0.184 (deep below -0.155m raycast clearance!)
+        r_bot = p.fallRadius * 0.62
+        cup_outer = m3d.Manifold.cylinder(0.026, r_bot * 0.86, r_bot, 28)
         cup_inner = m3d.Manifold.cylinder(0.022, r_bot * 0.76, r_bot * 0.90, 28).translate([0, 0, 0.006])
-        cup = (cup_outer - cup_inner).translate([p.fallCenterX, p.fallCenterZ, -0.215])
+        cup = (cup_outer - cup_inner).translate([p.fallCenterX, p.fallCenterZ, -0.210])
         leather_raw.append(manifold_to_yup_verts_faces(cup))
 
-        # Dark shock-absorbing full-circle pocket throat liner below slate (`y = -0.074 .. -0.008`)
-        liner_outer = m3d.Manifold.cylinder(0.066, p.fallRadius + 0.003, p.fallRadius + 0.003, 40)
-        liner_inner = m3d.Manifold.cylinder(0.070, p.fallRadius + 0.0002, p.fallRadius + 0.0002, 40).translate([0, 0, -0.002])
-        liner = (liner_outer - liner_inner).translate([p.fallCenterX, p.fallCenterZ, -0.074])
+        # Warm walnut-leather under-lip stone trim collar (`y = -0.044 .. -0.0135`, `r_in = fallRadius + 0.0018 > hood_r_in`
+        # so it NEVER covers the inner saddle-leather back-hood wall and eliminates any dark black-hole cylinder!)
+        liner_outer = m3d.Manifold.cylinder(0.0305, p.fallRadius + 0.0052, p.fallRadius + 0.0052, 40)
+        liner_inner = m3d.Manifold.cylinder(0.035, p.fallRadius + 0.0018, p.fallRadius + 0.0018, 40).translate([0, 0, -0.002])
+        liner = (liner_outer - liner_inner).translate([p.fallCenterX, p.fallCenterZ, -0.044])
         liner_raw.append(manifold_to_yup_verts_faces(liner))
 
-        # 3D Braided Helical Drop-Pocket Net Basket (`y = -0.072 .. -0.195`)
-        net_top_y = -0.072
-        net_bot_y = -0.194
-        r_top = p.fallRadius * 0.95
-        for ring_frac in [0.04, 0.50]:
-            rr = r_top + (r_bot - r_top) * ring_frac
-            ry = net_top_y + (net_bot_y - net_top_y) * ring_frac
-            ring_o = m3d.Manifold.cylinder(0.005, rr + 0.003, rr + 0.003, 32)
-            ring_i = m3d.Manifold.cylinder(0.009, rr - 0.002, rr - 0.002, 32).translate([0, 0, -0.002])
+        # Visible 3D Woven Diamond Cotton/Hemp Drop-Pocket Net Basket (`y = -0.042 .. -0.188`)
+        # Starts right under the leather back-hood skirt & stone lip so players clearly see the 3D woven diamond mesh!
+        net_top_y = -0.042
+        net_mid_y = -0.128
+        net_bot_y = -0.188
+        r_top = p.fallRadius * 0.985
+        r_mid = p.fallRadius * 0.92
+        for ring_y, ring_r in [
+            (net_top_y - 0.003, r_top),
+            (-0.082, 0.5 * (r_top + r_mid)),
+            (net_mid_y, r_mid),
+            (-0.160, 0.5 * (r_mid + r_bot)),
+        ]:
+            ring_o = m3d.Manifold.cylinder(0.0052, ring_r + 0.0028, ring_r + 0.0028, 32)
+            ring_i = m3d.Manifold.cylinder(0.009, ring_r - 0.0022, ring_r - 0.0022, 32).translate([0, 0, -0.002])
             net_cord_raw.append(
-                manifold_to_yup_verts_faces((ring_o - ring_i).translate([p.fallCenterX, p.fallCenterZ, ry]))
+                manifold_to_yup_verts_faces((ring_o - ring_i).translate([p.fallCenterX, p.fallCenterZ, ring_y]))
             )
 
-        num_strands = 12
+        num_strands = 14
         for s_idx in range(num_strands):
             for twist in (-1, 1):
                 ang0 = (s_idx / num_strands) * math.pi * 2.0
-                ang1 = ang0 + twist * 0.55
-                p0 = np.array([p.fallCenterX + math.cos(ang0) * r_top, p.fallCenterZ + math.sin(ang0) * r_top, net_top_y])
-                p1 = np.array([p.fallCenterX + math.cos(ang1) * r_bot, p.fallCenterZ + math.sin(ang1) * r_bot, net_bot_y])
-                # Hull of two small spheres/discs forms a clean 3D braided cord strut!
-                s_a = m3d.Manifold.sphere(0.0022, 8).translate(p0.tolist())
-                s_b = m3d.Manifold.sphere(0.0020, 8).translate(p1.tolist())
-                net_cord_raw.append(manifold_to_yup_verts_faces((s_a + s_b).hull()))
+                ang_mid = ang0 + twist * 0.42
+                ang1 = ang0 + twist * 0.78
+                p0 = [p.fallCenterX + math.cos(ang0) * r_top, p.fallCenterZ + math.sin(ang0) * r_top, net_top_y]
+                pm = [p.fallCenterX + math.cos(ang_mid) * r_mid, p.fallCenterZ + math.sin(ang_mid) * r_mid, net_mid_y]
+                p1 = [p.fallCenterX + math.cos(ang1) * r_bot, p.fallCenterZ + math.sin(ang1) * r_bot, net_bot_y]
+                s_0 = m3d.Manifold.sphere(0.0025, 8).translate(p0)
+                s_m = m3d.Manifold.sphere(0.0024, 8).translate(pm)
+                s_1 = m3d.Manifold.sphere(0.0022, 8).translate(p1)
+                net_cord_raw.append(manifold_to_yup_verts_faces((s_0 + s_m).hull()))
+                net_cord_raw.append(manifold_to_yup_verts_faces((s_m + s_1).hull()))
 
     for part_name, raw_list, col, rough, metal, crease in [
         ("PocketIrons", iron_raw, (0.86, 0.70, 0.34, 1.0), 0.22, 0.92, 38.0),
-        ("PocketLeathers", leather_raw, (0.34, 0.17, 0.09, 1.0), 0.44, 0.04, 52.0),
-        ("PocketLiners", liner_raw, (0.04, 0.05, 0.06, 1.0), 0.95, 0.0, 50.0),
-        ("PocketNets", net_cord_raw, (0.78, 0.69, 0.52, 1.0), 0.84, 0.02, 55.0),
+        ("PocketLeathers", leather_raw, (0.56, 0.30, 0.15, 1.0), 0.38, 0.04, 52.0),
+        ("PocketLiners", liner_raw, (0.38, 0.20, 0.10, 1.0), 0.62, 0.0, 50.0),
+        ("PocketNets", net_cord_raw, (0.90, 0.82, 0.66, 1.0), 0.72, 0.02, 55.0),
     ]:
         mv, mf = merge_raw_meshes(raw_list)
         mpos, mnorm, midx = expand_with_crease_normals(mv, mf, crease_deg=crease)

@@ -1150,6 +1150,97 @@ async function main() {
     await snap(page, cdp, 'v6_5_pocket_compound_jaw_and_leather_hood.png');
 
     // =========================================================================
+    // 11b. V6.6 BRIGHT 3D POCKET LEATHER & WOVEN NET ("空心入袋响袋") + ELEVATED-CUE CENTERED MIN-PITCH FLOOR
+    // =========================================================================
+    await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const tr = app.table.pockets.find((p) => p.id === 'pocket_TR');
+      const R = app.table.ballDiameter * 0.5;
+      const redBall = app.physics.balls.find((b) => b.id !== 0);
+      if (redBall) {
+        // Place object ball mid-swish hitting the inner saddle-leather back-hood wall above the 3D cotton net!
+        const maxDist = Math.max(0.004, tr.basketRadius - R) * 0.86;
+        redBall.phase = 'falling_pocket';
+        redBall.pos.set
+          ? redBall.pos.set(tr.fallCenterX + Math.SQRT1_2 * maxDist, R * 0.42, tr.fallCenterZ - Math.SQRT1_2 * maxDist)
+          : Object.assign(redBall.pos, {
+              x: tr.fallCenterX + Math.SQRT1_2 * maxDist,
+              y: R * 0.42,
+              z: tr.fallCenterZ - Math.SQRT1_2 * maxDist,
+            });
+        app.sceneMgr.ballRenderer.syncFromPhysics(app.physics.balls, app.table, false);
+      }
+      const railTopY = app.table.cushionNoseHeightRatio * app.table.ballDiameter + 0.0115;
+      app.sceneMgr.camera.fov = 34;
+      app.sceneMgr.camera.updateProjectionMatrix();
+      app.sceneMgr.camera.position.set(tr.fallCenterX - 0.19, railTopY + 0.145, tr.fallCenterZ + 0.19);
+      app.sceneMgr.camera.lookAt(tr.fallCenterX + 0.008, -0.048, tr.fallCenterZ - 0.008);
+      app.sceneMgr.render();
+    });
+    await snap(page, cdp, 'v6_6_bright_pocket_leather_and_net_swish.png');
+
+    const elevCameraAudit = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const R = app.table.ballDiameter * 0.5;
+      const cb = app.physics.balls.find((b) => b.id === 0);
+      cb.phase = 'stationary';
+      cb.pos.x = -app.table.playLength * 0.5 + R + 0.002;
+      cb.pos.y = R;
+      cb.pos.z = 0;
+      app.camCtrl.menuCinemaActive = false;
+      app.camCtrl.posture = 'stance';
+      app.camCtrl.aimAzimuthRad = 0;
+      app.camCtrl.tipOffsetX = 0;
+      app.camCtrl.tipOffsetY = 0;
+      app.camCtrl.resetCameraToStandardStance();
+      app.camCtrl.orbitPitchDeg = -50; // Slam pitch all the way to the lowest allowed limit!
+      app.camCtrl.snapOrbitNow();
+      for (let i = 0; i < 8; i++) {
+        app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      }
+      app.sceneMgr.cueRenderer.updatePose(
+        cb.pos,
+        R,
+        app.camCtrl.aimAzimuthRad,
+        app.camCtrl.effectiveElevationDeg,
+        0,
+        0,
+        0,
+        true
+      );
+      app.sceneMgr.cueRenderer.root.updateMatrixWorld(true);
+      app.sceneMgr.ballRenderer.syncFromPhysics(app.physics.balls, app.table, false);
+      app.sceneMgr.camera.updateMatrixWorld(true);
+      app.sceneMgr.camera.updateProjectionMatrix();
+      app.sceneMgr.render();
+
+      const cam = app.sceneMgr.camera;
+      const tipWorld = app.sceneMgr.cueRenderer.root.position.clone();
+      const tipNdc = tipWorld.clone().project(cam);
+      const midWorld = tipWorld.clone();
+      const eRad = (app.camCtrl.effectiveElevationDeg * Math.PI) / 180;
+      midWorld.x -= Math.cos(eRad) * 0.35;
+      midWorld.y += Math.sin(eRad) * 0.35;
+      const midNdc = midWorld.clone().project(cam);
+      return {
+        effectiveElevDeg: Number(app.camCtrl.effectiveElevationDeg.toFixed(2)),
+        minOrbitPitchDeg: Number(app.camCtrl.orbitPitchDeg.toFixed(2)),
+        tipNdcX: Number(tipNdc.x.toFixed(5)),
+        midShaftNdcX: Number(midNdc.x.toFixed(5)),
+      };
+    });
+    console.log('[ASSERT V6.6 ELEVATED-CUE CENTER ALIGNMENT & MIN PITCH FLOOR]', JSON.stringify(elevCameraAudit));
+    if (
+      elevCameraAudit.effectiveElevDeg < 14.0 ||
+      Math.abs(elevCameraAudit.tipNdcX) > 0.001 ||
+      Math.abs(elevCameraAudit.midShaftNdcX) > 0.001 ||
+      elevCameraAudit.minOrbitPitchDeg <= elevCameraAudit.effectiveElevDeg + 2.5
+    ) {
+      throw new Error(`V6.6 elevated cue camera alignment/floor failed: ${JSON.stringify(elevCameraAudit)}`);
+    }
+    await snap(page, cdp, 'v6_6_elevated_cue_centered_and_min_pitch.png');
+
+    // =========================================================================
     // 12. V6.4 ZERO-LEAK GPU/WEBGL STRESS TEST (20x CUE ARMORY + 10x ROOM/CLOTH REBUILD)
     // =========================================================================
     const gpuLeakAudit = await page.evaluate(async () => {

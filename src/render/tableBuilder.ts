@@ -92,10 +92,14 @@ export function buildTableMeshGroup(
           mesh.castShadow = true;
           break;
         case 'SlateUnderbody':
+          mesh.material = mats.darkTrimWoodMat;
+          mesh.castShadow = true;
+          mesh.receiveShadow = false;
+          break;
         case 'PocketLiners':
           mesh.material = mats.pocketInteriorMat;
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
           break;
         case 'CushionBanks':
           mesh.material = mats.cushionClothMat;
@@ -122,11 +126,12 @@ export function buildTableMeshGroup(
         case 'PocketLeathers':
           mesh.material = mats.pocketLeatherMat;
           mesh.castShadow = true;
-          mesh.receiveShadow = true;
+          mesh.receiveShadow = false;
           break;
         case 'PocketNets':
           mesh.material = mats.cordStrandMat;
-          mesh.castShadow = true;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
           break;
         case 'CrossRestShaft':
           mesh.material = mats.ashRestMat;
@@ -261,26 +266,36 @@ function createChampionshipTableMaterials(
     envMapIntensity: 2.6,
   });
 
+  // Warm, clearly visible tournament saddle-tan / chestnut cowhide leather pocket hood ("袋口皮邦内壁"):
+  // Indirect warm fill (`emissive`) + `receiveShadow: false` prevents narrow-well shadow maps from turning pockets into black holes!
   const pocketLeatherMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0x562b16),
-    roughness: 0.42,
+    color: new THREE.Color(0x945027),
+    emissive: new THREE.Color(0x281307),
+    emissiveIntensity: 0.36,
+    roughness: 0.38,
     metalness: 0.04,
-    clearcoat: 0.32,
-    clearcoatRoughness: 0.34,
-    envMapIntensity: 1.25,
+    clearcoat: 0.36,
+    clearcoatRoughness: 0.3,
+    envMapIntensity: 1.65,
   });
 
+  // Bright natural braided cotton-hemp pocket net cords ("棉线编织网兜")
   const cordStrandMat = new THREE.MeshStandardMaterial({
-    color: 0xc5b088,
-    roughness: 0.85,
+    color: 0xe8d5ab,
+    emissive: new THREE.Color(0x362a19),
+    emissiveIntensity: 0.38,
+    roughness: 0.72,
     metalness: 0.02,
-    envMapIntensity: 0.4,
+    envMapIntensity: 0.9,
   });
 
+  // Warm walnut-leather under-lip throat trim (never a pitch-black void!)
   const pocketInteriorMat = new THREE.MeshStandardMaterial({
-    color: 0x07090c,
-    roughness: 0.97,
-    envMapIntensity: 0.05,
+    color: 0x66361b,
+    emissive: new THREE.Color(0x1f0f06),
+    emissiveIntensity: 0.32,
+    roughness: 0.62,
+    envMapIntensity: 0.55,
     side: THREE.DoubleSide,
   });
 
@@ -497,35 +512,87 @@ function buildParametricFallbackTableGroup(
   railMesh.receiveShadow = true;
   group.add(railMesh);
 
-  // 4. Raised 3D Moulded Saddle-Leather Back-Hoods ("袋口硬邦"), Flush Brass Pocket Plates ("铜口"), Deep Liners & Sights
+  // 4. Raised 3D Moulded Saddle-Leather Back-Hoods ("袋口硬邦"), Flush Brass Pocket Plates ("铜口"), & Visible 3D Woven Cotton Nets
   if (table.hasPockets) {
     for (const p of table.pockets) {
+      // Under-lip walnut-leather collar strictly above the woven pocket net (`y = -0.044 .. -0.013`)
       const liner = new THREE.Mesh(
         new THREE.CylinderGeometry(
-          p.fallRadius + 0.002,
-          p.fallRadius * 0.9,
-          0.145,
+          p.fallRadius + 0.0022,
+          p.fallRadius + 0.0022,
+          0.031,
           32,
           1,
           true
         ),
         mats.pocketInteriorMat
       );
-      liner.position.set(p.fallCenterX, -0.075, p.fallCenterZ);
+      liner.position.set(p.fallCenterX, -0.0285, p.fallCenterZ);
       group.add(liner);
+
+      // Visible 3D Woven Diamond Cotton/Hemp Pocket Net Basket (`y = -0.042 .. -0.184`) + Leather Base Cup
+      const rTop = p.fallRadius * 0.985;
+      const rBot = p.fallRadius * 0.62;
+      for (const [ry, rr] of [
+        [-0.044, rTop],
+        [-0.088, (rTop + rBot) * 0.56],
+        [-0.136, (rTop + rBot) * 0.46],
+      ] as const) {
+        const ringMesh = new THREE.Mesh(
+          new THREE.TorusGeometry(rr, 0.0025, 8, 28),
+          mats.cordStrandMat
+        );
+        ringMesh.rotation.x = Math.PI * 0.5;
+        ringMesh.position.set(p.fallCenterX, ry, p.fallCenterZ);
+        group.add(ringMesh);
+      }
+      const numStrands = 12;
+      for (let sIdx = 0; sIdx < numStrands; sIdx++) {
+        for (const twist of [-1, 1]) {
+          const a0 = (sIdx / numStrands) * Math.PI * 2;
+          const a1 = a0 + twist * 0.72;
+          const v0 = new THREE.Vector3(
+            p.fallCenterX + Math.cos(a0) * rTop,
+            -0.042,
+            p.fallCenterZ + Math.sin(a0) * rTop
+          );
+          const v1 = new THREE.Vector3(
+            p.fallCenterX + Math.cos(a1) * rBot,
+            -0.184,
+            p.fallCenterZ + Math.sin(a1) * rBot
+          );
+          const len = v0.distanceTo(v1);
+          const strand = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.0022, 0.002, len, 6),
+            mats.cordStrandMat
+          );
+          strand.position.copy(v0).add(v1).multiplyScalar(0.5);
+          strand.quaternion.setFromUnitVectors(
+            new THREE.Vector3(0, 1, 0),
+            v1.clone().sub(v0).normalize()
+          );
+          group.add(strand);
+        }
+      }
+      const cupMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(rBot, rBot * 0.85, 0.022, 24),
+        mats.pocketLeatherMat
+      );
+      cupMesh.position.set(p.fallCenterX, -0.194, p.fallCenterZ);
+      group.add(cupMesh);
 
       const outAng = p.isMiddle
         ? Math.atan2(p.fallCenterZ >= 0 ? 1 : -1, 0)
         : Math.atan2(p.fallCenterZ >= 0 ? 1 : -1, p.fallCenterX >= 0 ? 1 : -1);
       const halfArc = p.isMiddle ? Math.PI * 0.54 : Math.PI * 0.65;
 
-      // Sculpted raised 3D cowhide leather pocket impact hood (+11.5mm above railTopY!)
+      // Sculpted raised 3D cowhide leather pocket impact hood (+11.5mm above railTopY down to -46mm!)
       const hoodGeom = buildRaisedPocketHoodGeometry(
         p.fallCenterX,
         p.fallCenterZ,
         p.fallRadius + 0.0004,
         p.fallRadius + 0.0138,
-        -0.068,
+        -0.046,
         railTopY,
         outAng - halfArc - 0.05,
         outAng + halfArc + 0.05,
@@ -533,7 +600,7 @@ function buildParametricFallbackTableGroup(
       );
       const hoodMesh = new THREE.Mesh(hoodGeom, mats.pocketLeatherMat);
       hoodMesh.castShadow = true;
-      hoodMesh.receiveShadow = true;
+      hoodMesh.receiveShadow = false;
       group.add(hoodMesh);
 
       // Flush outer machined brass horseshoe pocket plate wrapping around the leather hood base
