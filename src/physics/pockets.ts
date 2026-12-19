@@ -41,11 +41,11 @@ export function stepPocketGravityAndCapture(
       continue;
     }
 
-    // Physical 14mm cloth-covered Slate Pocket Entrance Bevel (`fallRadius .. fallRadius + 0.014m`):
-    // - Soft/medium jaw-grazing shots linger on the gentle ~6.5° stone bevel long enough for gravity
-    //   to pull them cleanly over the pocket lip ("温柔擦袋角吃袋 / 晃两下掉袋");
-    // - Hard slammed off-center shots cross the 14mm bevel in ~3ms, rattle between the jaws, and spit out!
-    const bevelWidth = 0.014;
+    // Physical 6.3mm cloth-wrapped Slate Pocket Lip Fillet (`fallRadius .. fallRadius + 0.0063m`),
+    // matching the 3D CAD revolved stone-cloth bell rim 1:1 (ZERO early gravitational pull out on the flat slate shelf!):
+    // - Soft jaw-grazing / slow roll-in shots reach the rounded stone rim, tip forward with 3D rolling spin, and drop visibly;
+    // - Fast off-center jaw hits bounce across the flat horizontal slate shelf before reaching the rim, rattling between jaws and spitting out!
+    const bevelWidth = 0.0063;
     if (
       dist >= p.fallRadius &&
       dist < p.fallRadius + bevelWidth &&
@@ -126,6 +126,10 @@ export function stepPocketGravityAndCapture(
             const tipAccel = GRAVITY * sinAlpha * cosAlpha * 1.18;
             ball.vel.x -= ux * tipAccel * dt;
             ball.vel.z -= uz * tipAccel * dt;
+            // Impart physical 3D rolling torque over the curved stone rim so slow roll-in balls visibly pitch & roll down into the pocket!
+            const rollTorqueScale = (tipAccel * dt) / Math.max(0.02, R);
+            ball.angVel.x -= uz * rollTorqueScale;
+            ball.angVel.z += ux * rollTorqueScale;
             const vInward = -(ball.vel.x * ux + ball.vel.z * uz);
             const rimTangentVy = -Math.max(0, vInward) * (sinAlpha / Math.max(0.22, cosAlpha));
             if (ball.vel.y < rimTangentVy) {
@@ -142,6 +146,21 @@ export function stepPocketGravityAndCapture(
           ball.pos.z = p.fallCenterZ + uz * maxCenterDist;
           const vRad = ball.vel.x * ux + ball.vel.z * uz;
           if (vRad > 0) {
+            if (
+              vRad >= 0.92 &&
+              !events.some(
+                (e) => e.type === 'pocket_hood_slam' && e.ballA === ball.id && simTime - e.time < 0.25
+              )
+            ) {
+              events.push({
+                time: simTime,
+                type: 'pocket_hood_slam',
+                ballA: ball.id,
+                pocketIndex: p.index,
+                impulseSpeed: Math.max(vRad, ball.pocketEntrySpeed ?? vRad),
+                pos: v3Clone(ball.pos),
+              });
+            }
             ball.vel.x -= 1.32 * vRad * ux;
             ball.vel.z -= 1.32 * vRad * uz;
             ball.vel.x *= 0.65;
@@ -167,6 +186,23 @@ export function stepPocketGravityAndCapture(
           // Bounce inward off leather pocket back hood with heavy damping
           const vRad = ball.vel.x * ux + ball.vel.z * uz;
           if (vRad > 0) {
+            if (
+              inBackHoodHalfSpace &&
+              ball.pos.y > -0.65 * R &&
+              vRad >= 0.92 &&
+              !events.some(
+                (e) => e.type === 'pocket_hood_slam' && e.ballA === ball.id && simTime - e.time < 0.25
+              )
+            ) {
+              events.push({
+                time: simTime,
+                type: 'pocket_hood_slam',
+                ballA: ball.id,
+                pocketIndex: p.index,
+                impulseSpeed: Math.max(vRad, ball.pocketEntrySpeed ?? vRad),
+                pos: v3Clone(ball.pos),
+              });
+            }
             ball.vel.x -= 1.32 * vRad * ux;
             ball.vel.z -= 1.32 * vRad * uz;
             ball.vel.x *= 0.65;
@@ -175,8 +211,10 @@ export function stepPocketGravityAndCapture(
         }
       }
 
-      // Check completion of pocket drop
-      if (ball.pos.y <= -R * 1.35) {
+      // Complete pocket capture ONLY after the ball has visibly dropped all the way down the 3D pocket liner
+      // into the bottom leather catch cup (`y <= -0.152 m`, ~5.4x ball radius below the cloth — ZERO premature disappearance at the lip!)
+      const pocketBottomY = -Math.max(0.148, R * 5.2);
+      if (ball.pos.y <= pocketBottomY) {
         const dropSpeed = Math.max(
           Math.hypot(ball.vel.x, ball.vel.z),
           ball.pocketEntrySpeed ?? 0

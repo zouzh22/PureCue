@@ -27,6 +27,9 @@ export class BallRenderer {
   private designationGroup = new THREE.Group();
   private ballMarkerGroup = new THREE.Group();
   private pocketMarkerGroup = new THREE.Group();
+  private foulMarkerGroup = new THREE.Group();
+  private foulRingMat!: THREE.MeshBasicMaterial;
+  private foulArrowMat!: THREE.MeshBasicMaterial;
   private hoverMarkerMesh!: THREE.Mesh;
   private designationMaterials: Array<{ mat: THREE.MeshBasicMaterial; baseWeight: number }> = [];
   private selectionRing: THREE.Group;
@@ -104,6 +107,73 @@ export class BallRenderer {
     this.group.add(this.guideGroup);
     this.initDesignationIndicators();
     this.group.add(this.designationGroup);
+    this.initReplayFoulMarker();
+    this.group.add(this.foulMarkerGroup);
+  }
+
+  private initReplayFoulMarker(): void {
+    this.foulMarkerGroup.name = 'ReplayFoulMarker';
+    this.foulRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.foulRingMat.userData.pooledGuideAsset = true;
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.038, 0.046, 48), this.foulRingMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.y = 0.0022;
+    outerRing.renderOrder = 14;
+    outerRing.geometry.userData.pooledGuideAsset = true;
+    this.foulMarkerGroup.add(outerRing);
+
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.018, 0.022, 36), this.foulRingMat);
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.y = 0.0024;
+    innerRing.renderOrder = 14;
+    innerRing.geometry.userData.pooledGuideAsset = true;
+    this.foulMarkerGroup.add(innerRing);
+
+    this.foulArrowMat = new THREE.MeshBasicMaterial({
+      color: 0xfb7185,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.foulArrowMat.userData.pooledGuideAsset = true;
+    const arrowGeom = this.createArrowExtrudeGeometry(0.042, 0.015, 0.011, 0.0038, 0.0025);
+    arrowGeom.userData.pooledGuideAsset = true;
+    const a1 = new THREE.Mesh(arrowGeom, this.foulArrowMat);
+    a1.position.y = 0.072;
+    a1.renderOrder = 15;
+    const a2 = new THREE.Mesh(arrowGeom, this.foulArrowMat);
+    a2.rotation.y = Math.PI / 2;
+    a2.position.y = 0.072;
+    a2.renderOrder = 15;
+    this.foulMarkerGroup.add(a1, a2);
+    this.foulMarkerGroup.visible = false;
+  }
+
+  public updateReplayFoulMarker(
+    visible: boolean,
+    pos: { x: number; y: number; z: number } | null,
+    isNearFoulMoment: boolean,
+    timeSec: number
+  ): void {
+    if (!visible || !pos) {
+      this.foulMarkerGroup.visible = false;
+      return;
+    }
+    this.foulMarkerGroup.visible = true;
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * (isNearFoulMoment ? 9.5 : 4.2));
+    this.foulMarkerGroup.position.set(pos.x, Math.max(0, pos.y - this.currentRadius), pos.z);
+    this.foulMarkerGroup.rotation.y = timeSec * 1.1;
+    const scale = isNearFoulMoment ? 1.0 + 0.14 * pulse : 0.94 + 0.05 * pulse;
+    this.foulMarkerGroup.scale.set(scale, 1, scale);
+    this.foulRingMat.opacity = isNearFoulMoment ? 0.55 + 0.4 * pulse : 0.28 + 0.18 * pulse;
+    this.foulArrowMat.opacity = isNearFoulMoment ? 0.62 + 0.35 * pulse : 0.32 + 0.18 * pulse;
   }
 
   private createArrowExtrudeGeometry(
@@ -408,6 +478,7 @@ export class BallRenderer {
     table: TableBlueprint | null,
     highlightBallInHandId: number | false
   ): void {
+    this.foulMarkerGroup.visible = false;
     for (const b of balls) {
       const mesh = this.ballMeshes.get(b.id);
       const shadow = this.shadowMeshes.get(b.id);
@@ -422,6 +493,23 @@ export class BallRenderer {
       mesh.visible = true;
       mesh.position.set(b.pos.x, b.pos.y, b.pos.z);
       mesh.quaternion.set(b.orientation.x, b.orientation.y, b.orientation.z, b.orientation.w);
+
+      // Deep-pocket well ambient occlusion shading: as a potted ball drops visibly below the slate rim
+      // (`y: +0.35*R -> -5.2*R`) into the shadowed leather pocket bag, smoothly darken albedo & IBL reflections
+      // so it never pops out of existence near the lip and never glows underground!
+      const bMat = mesh.material as THREE.MeshPhysicalMaterial;
+      if (b.offTableSince === undefined && b.pos.y < b.radius * 0.45) {
+        const wellDepthT = Math.max(
+          0,
+          Math.min(1, (b.radius * 0.45 - b.pos.y) / (b.radius * 5.2))
+        );
+        const shade = Math.max(0.08, 1 - wellDepthT * 0.92);
+        bMat.color.setRGB(shade, shade, shade);
+        bMat.envMapIntensity = 3.4 * Math.max(0.03, (1 - wellDepthT) * (1 - wellDepthT));
+      } else {
+        bMat.color.setRGB(1, 1, 1);
+        bMat.envMapIntensity = 3.4;
+      }
 
       const overHole = table ? isInsidePocketCutout(b.pos.x, b.pos.z, table) : false;
       if (b.offTableSince !== undefined && table) {
@@ -479,6 +567,19 @@ export class BallRenderer {
       mesh.quaternion.set(fb.qx, fb.qy, fb.qz, fb.qw);
 
       const overHole = isInsidePocketCutout(fb.x, fb.z, table);
+      const fbMat = mesh.material as THREE.MeshPhysicalMaterial;
+      if (overHole && fb.y < this.currentRadius * 0.45) {
+        const wellDepthT = Math.max(
+          0,
+          Math.min(1, (this.currentRadius * 0.45 - fb.y) / (this.currentRadius * 5.2))
+        );
+        const shade = Math.max(0.08, 1 - wellDepthT * 0.92);
+        fbMat.color.setRGB(shade, shade, shade);
+        fbMat.envMapIntensity = 3.4 * Math.max(0.03, (1 - wellDepthT) * (1 - wellDepthT));
+      } else {
+        fbMat.color.setRGB(1, 1, 1);
+        fbMat.envMapIntensity = 3.4;
+      }
       const outsideSlate =
         Math.abs(fb.x) > table.playLength * 0.5 + 0.05 ||
         Math.abs(fb.z) > table.playWidth * 0.5 + 0.05 ||

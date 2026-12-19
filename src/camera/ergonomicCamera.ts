@@ -139,6 +139,7 @@ export class ErgonomicCameraController {
 
   public pullBackMeters = 0;
   public isStrokingMode = false;
+  private shouldPullToStandardPitchOnS = false;
   public isAdjustingSpin = false;
   public isAdjustingBridge = false;
   public isFreeViewing = false;
@@ -769,22 +770,28 @@ export class ErgonomicCameraController {
 
     if (!cueBall) return;
 
-    // Micro-look ONLY exists while holding 'S' (shooting stance); outside 'S', smoothly return to 0!
-    if (!this.isStrokingMode && !this.animStrokeActive) {
-      this.headMicroYawRad += (0 - this.headMicroYawRad) * Math.min(1, dt * 18);
-      this.headMicroPitchDeg += (0 - this.headMicroPitchDeg) * Math.min(1, dt * 18);
-      if (Math.abs(this.headMicroYawRad) < 1e-4) this.headMicroYawRad = 0;
-      if (Math.abs(this.headMicroPitchDeg) < 1e-3) this.headMicroPitchDeg = 0;
-    } else {
-      // When holding 'S', exit panoramic overview and glide pre-shot vertical orbit delta back to 0
-      // (standard shooting sightline height above cue stick), while preserving any S+LMB/RMB micro-look!
+    // When holding 'S' (shooting stance):
+    // 1) Exit panoramic overview if active;
+    // 2) If the player's current camera pitch is ALREADY within the comfortable adjustable shooting range
+    //    (above cue-shaft clearance floor and `aimPitchDeltaDeg <= 13.5°`), DO NOT forcibly yank it to 0 — preserve their chosen sighting position!
+    //    Only glide down to 0 if they were standing high above the shooting range (`aimPitchDeltaDeg > 13.5°`).
+    // 3) Keep any S+LMB/RMB micro-adjustment (`headMicroYawRad`, `headMicroPitchDeg`) intact on release of mouse buttons during the current shot
+    //    (resets cleanly on next turn via `resetSpinAndElevation()` or manually via `C`).
+    if (this.isStrokingMode || this.animStrokeActive) {
       if (this.isPanoramicOverview) {
         this.capturePreTransitionCamera();
         this.isPanoramicOverview = false;
+        this.aimPitchDeltaDeg = 0;
+        this.shouldPullToStandardPitchOnS = false;
         this.armCameraPoseTransition(0.42);
+      } else if (this.shouldPullToStandardPitchOnS) {
+        this.aimPitchDeltaDeg += (0 - this.aimPitchDeltaDeg) * (1 - Math.exp(-dt * 10.5));
+        if (Math.abs(this.aimPitchDeltaDeg) < 0.02) {
+          this.aimPitchDeltaDeg = 0;
+          this.shouldPullToStandardPitchOnS = false;
+        }
       }
       this.glideAutoAzAuthority = 0;
-      this.aimPitchDeltaDeg += (0 - this.aimPitchDeltaDeg) * (1 - Math.exp(-dt * 10.5));
     }
 
     // Cooperative C^2 Quintic Auto-Azimuth Integrator: yields smoothly (~80ms) on manual mouse input!
@@ -1456,6 +1463,7 @@ export class ErgonomicCameraController {
       this.keysDown.delete(e.code);
       if (e.code === 'KeyS') {
         this.isStrokingMode = false;
+        this.shouldPullToStandardPitchOnS = false;
         this.isHeadMicroLooking = false;
         this.strokeHistory = [];
       } else if (e.code === 'KeyE') {
@@ -1618,6 +1626,20 @@ export class ErgonomicCameraController {
         return;
       }
 
+      // Native macOS Desktop App Seamless Re-Capture:
+      // After switching to another app and returning to PureCue, moving the mouse inside the active 3D table
+      // (outside top window chrome & HUD corner buttons) automatically re-engages boundless CoreGraphics delta capture
+      // so aiming NEVER dies at the window border!
+      if (
+        (window as unknown as Record<string, unknown>).__IS_NATIVE_MACOS_APP__ &&
+        document.hasFocus() &&
+        e.clientY > 18 &&
+        !(e.target as HTMLElement | null)?.closest?.('.hud-interactive')
+      ) {
+        this.requestTablePointerLock();
+        return;
+      }
+
       let dx = 0;
       let dy = 0;
       if (document.pointerLockElement === this.domElement) {
@@ -1694,6 +1716,7 @@ export class ErgonomicCameraController {
   public beginManualStroke(): void {
     if (this.animStrokeActive) return;
     this.isStrokingMode = true;
+    this.shouldPullToStandardPitchOnS = this.aimPitchDeltaDeg > 13.5;
     this.strokeHistory = [{ t: performance.now(), dtMs: 8.33, pullM: this.pullBackMeters, latPx: 0 }];
     this.maxPullDuringStrokeM = this.pullBackMeters;
     this.lateralAccumPx = 0;

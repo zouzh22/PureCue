@@ -586,7 +586,12 @@ export class CueSportRuleEngine {
     return false;
   }
 
-  public autoUpdateCalledPocketFromAim(balls: BallState[], aimAzimuthRad: number): void {
+  public autoUpdateCalledPocketFromAim(
+    balls: BallState[],
+    aimAzimuthRad: number,
+    predictedObjectPath?: Array<{ x: number; z: number }>,
+    predictedFirstTargetId?: number | null
+  ): void {
     if (!this.table.hasPockets || this.table.pockets.length === 0) return;
     if (this.calledPocketLocked && this.calledPocketIndex !== null) return;
     if (!this.isCallPocketRequiredNow(balls)) {
@@ -594,6 +599,62 @@ export class CueSportRuleEngine {
         this.calledPocketIndex = null;
       }
       return;
+    }
+
+    const legal = this.getLegalTargetBallIds(balls);
+
+    // 1. Exact 2000Hz physics rollout path (accounts for squirt, swerve, CIT/SIT throw, and multi-rail bank shots!):
+    if (
+      predictedObjectPath &&
+      predictedObjectPath.length >= 2 &&
+      (predictedFirstTargetId === undefined ||
+        predictedFirstTargetId === null ||
+        legal.includes(predictedFirstTargetId))
+    ) {
+      let closestPocketIdx = -1;
+      let closestPocketRatio = 2.6;
+      for (let k = Math.max(1, predictedObjectPath.length - 14); k < predictedObjectPath.length; k++) {
+        const pt = predictedObjectPath[k];
+        for (let i = 0; i < this.table.pockets.length; i++) {
+          const p = this.table.pockets[i];
+          const ratio =
+            Math.hypot(pt.x - p.fallCenterX, pt.z - p.fallCenterZ) / Math.max(0.03, p.fallRadius);
+          if (ratio < closestPocketRatio) {
+            closestPocketRatio = ratio;
+            closestPocketIdx = i;
+          }
+        }
+      }
+      if (closestPocketIdx >= 0) {
+        this.calledPocketIndex = closestPocketIdx;
+        return;
+      }
+
+      // Otherwise align with the final post-bank / post-impact velocity vector of `predictedObjectPath`
+      const tailB = predictedObjectPath[predictedObjectPath.length - 1];
+      const tailA = predictedObjectPath[Math.max(0, predictedObjectPath.length - 4)];
+      const tdx = tailB.x - tailA.x;
+      const tdz = tailB.z - tailA.z;
+      const tLen = Math.hypot(tdx, tdz);
+      if (tLen > 0.006) {
+        const ux = tdx / tLen;
+        const uz = tdz / tLen;
+        let bestBankIdx = this.calledPocketIndex ?? 0;
+        let bestBankAlign = -Infinity;
+        for (let i = 0; i < this.table.pockets.length; i++) {
+          const p = this.table.pockets[i];
+          const px = p.mouthX - tailA.x;
+          const pz = p.mouthZ - tailA.z;
+          const d = Math.hypot(px, pz) || 1;
+          const align = (px * ux + pz * uz) / d;
+          if (align > bestBankAlign) {
+            bestBankAlign = align;
+            bestBankIdx = i;
+          }
+        }
+        this.calledPocketIndex = bestBankIdx;
+        return;
+      }
     }
 
     const cb = balls.find(
@@ -604,8 +665,7 @@ export class CueSportRuleEngine {
     const fx = Math.cos(aimAzimuthRad);
     const fz = Math.sin(aimAzimuthRad);
 
-    // Find aimed legal object ball first; if found, pick the pocket most aligned with the cut direction!
-    const legal = this.getLegalTargetBallIds(balls);
+    // 2. Geometric fallback: find aimed legal object ball first; if found, pick pocket aligned with ghost-ball cut direction
     let aimedOb: BallState | null = null;
     let bestObPerp = 0.22;
     let bestObDist = Infinity;
@@ -1896,13 +1956,24 @@ export class CueSportRuleEngine {
     } else if (!wasBreak && !legalTargets.includes(firstHit)) {
       foulReason = '首碰非本方合法目标球犯规';
     } else if (wasBreak && this.config.breakFourBallsRail && pottedIds.length === 0) {
-      const distinctCushionBalls = new Set(
+      const distinctDrivenBalls = new Set(
         events
           .filter((e) => (e.type === 'ball_cushion' || e.type === 'ball_jaw') && e.ballA !== 0)
           .map((e) => e.ballA)
       );
-      if (distinctCushionBalls.size < 4) {
-        foulReason = `开球违例 (无球落袋且仅有 ${distinctCushionBalls.size} 颗目标球吃库，不足 4 颗)`;
+      // Official CBSA / ICEA Chinese 8-Ball (Heyball) break rule also credits object balls driven across the center/head line!
+      if (this.discipline === 'heyball') {
+        for (const pb of postBalls) {
+          if (pb.id !== 0 && pb.phase !== 'potted' && pb.pos.x <= 0.02) {
+            distinctDrivenBalls.add(pb.id);
+          }
+        }
+      }
+      if (distinctDrivenBalls.size < 4) {
+        foulReason =
+          this.discipline === 'heyball'
+            ? `开球违例 (无球落袋且吃库/过中线目标球仅 ${distinctDrivenBalls.size} 颗，不足 4 颗)`
+            : `开球违例 (无球落袋且仅有 ${distinctDrivenBalls.size} 颗目标球吃库，不足 4 颗)`;
       }
     } else if (!wasBreak && pottedIds.length === 0 && !railAfterContact) {
       foulReason = '撞击后无球落袋且无任何球吃库犯规';
@@ -2313,7 +2384,9 @@ export class CueSportRuleEngine {
         : preBalls.find((b) => b.id === realOnTargets[0])?.spec.pointValue ?? 4;
 
     const offIds = this.collectOffTableBallIds(postBalls, events);
-    const firstHitIds = this.findInitialSimultaneousCueBallContacts(0, events, 0.002);
+    // True simultaneous first contact at 2000Hz (dt = 0.5ms): strictly same substep (<= 0.25ms),
+    // NEVER lumping a secondary pack-split collision 1-2ms (~6-10mm) AFTER a legal Red impact!
+    const firstHitIds = this.findInitialSimultaneousCueBallContacts(0, events, 0.00025);
     const firstHitId = firstHitIds[0] ?? null;
     const firstHitBall = preBalls.find((b) => b.id === firstHitId);
     const pottedBalls = events
@@ -3130,11 +3203,16 @@ export class CueSportRuleEngine {
   }
 
   private didAnyBallHitCushionAfterContact(events: PhysicsEvent[]): boolean {
-    let seenContact = false;
+    let firstContactTime = Infinity;
     for (const e of events) {
-      if (e.type === 'ball_ball') seenContact = true;
+      if (e.type === 'ball_ball' && e.time < firstContactTime) {
+        firstContactTime = e.time;
+      }
+    }
+    if (!Number.isFinite(firstContactTime)) return false;
+    for (const e of events) {
       if (
-        seenContact &&
+        e.time >= firstContactTime - 1e-6 &&
         (e.type === 'ball_cushion' || e.type === 'ball_jaw' || e.type === 'ball_potted')
       ) {
         return true;

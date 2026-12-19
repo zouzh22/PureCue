@@ -71,6 +71,7 @@ export class PureCueApplication {
   public activeCueSlot = 0; // [0]=Playing, [1]=Break, [2]=Jump, [3]=Extension
   public ergonomics: CameraErgonomicsConfig;
   public trainingAids: TrainingAidsConfig;
+  private savedActiveAimAids: TrainingAidsConfig = { ...DEFAULT_TRAINING_AIDS };
 
   public physics: BilliardPhysicsEngine;
   public rules: CueSportRuleEngine;
@@ -223,6 +224,9 @@ export class PureCueApplication {
       },
       onUpdateTrainingAids: (aids) => {
         this.trainingAids = aids;
+        if (aids.aimPreset !== 'off') {
+          this.savedActiveAimAids = { ...aids };
+        }
         this.aimPredictionDirty = true;
         this.persistPrefs();
         this.syncHudSnapshot();
@@ -383,29 +387,25 @@ export class PureCueApplication {
           this.hud.togglePauseMenu('cue_armory');
         },
         onCycleAimAidPreset: () => {
-          const order: AimAidPresetId[] = [
-            'shooters_pro',
-            'standard_dual',
-            'short_club',
-            'corridor_drill',
-            'pro_master',
-            'off',
-          ];
-          const names: Record<AimAidPresetId, string> = {
-            shooters_pro: '光学精瞄',
-            standard_dual: '标准双线',
-            short_club: '短虚线',
-            corridor_drill: '球宽走廊',
-            pro_master: '双库全线',
-            off: '关闭辅助线',
-          };
-          const idx = order.indexOf(this.trainingAids.aimPreset);
-          const next = order[(idx + 1) % order.length];
-          this.trainingAids = buildAimAidPreset(next, this.trainingAids);
+          if (this.trainingAids.aimPreset !== 'off') {
+            this.savedActiveAimAids = { ...this.trainingAids };
+            this.trainingAids = buildAimAidPreset('off', this.trainingAids);
+            this.hud.showBanner('辅助线：关', '', 950);
+          } else {
+            const baseRestore =
+              this.savedActiveAimAids.aimPreset !== 'off'
+                ? this.savedActiveAimAids
+                : DEFAULT_TRAINING_AIDS;
+            this.trainingAids = {
+              ...baseRestore,
+              postShotRibbon: this.trainingAids.postShotRibbon,
+              speedSpinTelemetry: this.trainingAids.speedSpinTelemetry,
+            };
+            this.hud.showBanner('辅助线：开', '', 950);
+          }
           this.aimPredictionDirty = true;
           this.persistPrefs();
           this.syncHudSnapshot();
-          this.hud.showBanner(names[next], '', 1100);
         },
         onAimOrSpinChanged: () => {
           this.aimPredictionDirty = true;
@@ -513,6 +513,7 @@ export class PureCueApplication {
   private closeReplayCleanly(): void {
     this.replay.stopReplay();
     this.audio.updateReplayRollingClothAudio(null, true);
+    this.sceneMgr.ballRenderer.updateReplayFoulMarker(false, null, false, 0);
     document.body.classList.remove('replay-active', 'replay-dragging');
     this.sceneMgr.ballRenderer.syncFromPhysics(
       this.physics.balls,
@@ -1165,6 +1166,32 @@ export class PureCueApplication {
           strokeAngleErrorRad,
         };
 
+    // Refresh unlocked Snooker colour nomination & 8-Ball / Pyramid called pocket at the exact shot speed
+    // (accounting for real-speed squirt, swerve, throw, and multi-rail bank paths before evaluation)!
+    if (!overrideStrike && !this.rules.isRulelessMode()) {
+      const exactPred = this.physics.predictAimTrajectory(strike, this.activeCue);
+      const isSnk = this.discipline === 'snooker15' || this.discipline === 'snooker6';
+      if (
+        isSnk &&
+        (this.rules.isFreeBallActive ||
+          (!this.rules.snookerOnRed &&
+            !this.rules.isInClearancePhase &&
+            !this.rules.snookerNominationLocked))
+      ) {
+        this.rules.autoDetectSnookerNomination(
+          this.physics.balls,
+          strike.aimAzimuthRad,
+          exactPred.firstTargetBallId
+        );
+      }
+      this.rules.autoUpdateCalledPocketFromAim(
+        this.physics.balls,
+        strike.aimAzimuthRad,
+        exactPred.targetBallPath,
+        exactPred.firstTargetBallId
+      );
+    }
+
     const res = this.physics.executeStrike(strike, this.activeCue);
     this.camCtrl.notifyShotStarted();
     this.activeStrikeRecordMeta = {
@@ -1204,6 +1231,17 @@ export class PureCueApplication {
     this.physics.setBalls(postBalls);
 
     if (this.activeStrikeRecordMeta) {
+      const shotDuration = Math.max(0.1, this.physics.simTime);
+      const diag = this.buildShotRefereeDiagnostics(
+        this.activeStrikeRecordMeta.strike.cueBallId,
+        this.preShotBallsBackup,
+        postBalls,
+        events,
+        shotDuration,
+        outcome.isFoul,
+        outcome.foulReasonZh,
+        this.activeStrikeRecordMeta.isMiscue
+      );
       const rec: ShotRecord = {
         shotNumber: this.shotHistory.length + 1,
         playerName: shooterName,
@@ -1215,12 +1253,18 @@ export class PureCueApplication {
         events,
         cueBallRibbon: [...this.physics.currentCueBallRibbon],
         replayFrames: [...this.physics.currentReplayFrames],
-        duration: Math.max(0.1, this.physics.simTime),
+        duration: shotDuration,
         squirtAngleDeg: this.activeStrikeRecordMeta.squirtDeg,
         initialBallSpeedMs: this.activeStrikeRecordMeta.initSpeed,
         initialSpinRpm: this.activeStrikeRecordMeta.initRpm,
         isMiscue: this.activeStrikeRecordMeta.isMiscue,
         summaryText: outcome.bannerTitleZh,
+        isFoul: outcome.isFoul,
+        foulReasonZh: outcome.foulReasonZh ?? (outcome.isFoul ? outcome.bannerTitleZh : null),
+        foulTimeSec: diag.foulTimeSec,
+        foulPos: diag.foulPos,
+        foulBallId: diag.foulBallId,
+        refereeAuditZh: diag.refereeAuditZh,
       };
       this.shotHistory.push(rec);
       if (this.shotHistory.length > 30) this.shotHistory.shift();
@@ -1570,6 +1614,21 @@ export class PureCueApplication {
       if (frameBalls) {
         this.sceneMgr.ballRenderer.syncFromReplayFrame(frameBalls, this.table);
       }
+      const activeRec = this.replay.activeRecord;
+      if (activeRec?.isFoul && activeRec.foulPos) {
+        const nearFoul =
+          activeRec.foulTimeSec !== null &&
+          activeRec.foulTimeSec !== undefined &&
+          Math.abs(this.replay.currentTime - activeRec.foulTimeSec) <= 0.38;
+        this.sceneMgr.ballRenderer.updateReplayFoulMarker(
+          true,
+          activeRec.foulPos,
+          nearFoul,
+          now * 0.001
+        );
+      } else {
+        this.sceneMgr.ballRenderer.updateReplayFoulMarker(false, null, false, now * 0.001);
+      }
       this.sceneMgr.cueRenderer.root.visible = false;
       if (!this.isQaMode || now - this.lastQaRenderTime > 2500) {
         this.sceneMgr.render();
@@ -1682,14 +1741,9 @@ export class PureCueApplication {
             this.aimPredictionDirty = true;
           }
 
-          if (this.aimPredictionDirty) {
-            this.rules.autoUpdateCalledPocketFromAim(
-              this.physics.balls,
-              this.camCtrl.aimAzimuthRad
-            );
-          }
+          const needCallPocketRollout = this.rules.isCallPocketRequiredNow(this.physics.balls);
 
-          if ((anyAidActive || needSnookerTargetRollout) && this.aimPredictionDirty) {
+          if ((anyAidActive || needSnookerTargetRollout || needCallPocketRollout) && this.aimPredictionDirty) {
             this.aimPredictionDirty = false;
             const previewSpeedMs =
               this.camCtrl.lockedSpeedCapMs > 0
@@ -1715,6 +1769,12 @@ export class PureCueApplication {
                 pred.firstTargetBallId
               );
             }
+            this.rules.autoUpdateCalledPocketFromAim(
+              this.physics.balls,
+              this.camCtrl.aimAzimuthRad,
+              pred.targetBallPath,
+              pred.firstTargetBallId
+            );
             if (anyAidActive) {
               this.sceneMgr.ballRenderer.updateTrainingGuides(
                 cb.pos,
@@ -1726,8 +1786,17 @@ export class PureCueApplication {
             } else {
               this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
             }
-          } else if (!anyAidActive) {
-            this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
+          } else {
+            if (this.aimPredictionDirty) {
+              this.aimPredictionDirty = false;
+              this.rules.autoUpdateCalledPocketFromAim(
+                this.physics.balls,
+                this.camCtrl.aimAzimuthRad
+              );
+            }
+            if (!anyAidActive) {
+              this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
+            }
           }
         }
       } else {
@@ -1901,6 +1970,170 @@ export class PureCueApplication {
     });
   }
 
+  private formatBallAuditNameZh(ballId: number, refBalls: BallState[]): string {
+    if (this.discipline === 'snooker15' || this.discipline === 'snooker6') {
+      return ballId === 0 ? '母球' : this.rules.getSnookerBallNameZh(ballId);
+    }
+    if (this.discipline === 'carom3' || this.discipline === 'carom1') {
+      return ballId === 0 ? '白母球' : ballId === 1 ? '黄母球' : '红球';
+    }
+    if (this.discipline === 'pyramid') {
+      return ballId === 0 ? '红母球' : `#${ballId}白球`;
+    }
+    if (ballId === 0) return '母球';
+    if (ballId === 8 && (this.discipline === 'heyball' || this.discipline === 'american8')) {
+      return '#8黑八';
+    }
+    const b = refBalls.find((x) => x.id === ballId);
+    if (b && (this.discipline === 'heyball' || this.discipline === 'american8')) {
+      const gTag = b.spec.group === 'solids' ? '全色' : b.spec.group === 'stripes' ? '花色' : '';
+      return `#${ballId}${gTag}`;
+    }
+    return `#${ballId}号球`;
+  }
+
+  private buildShotRefereeDiagnostics(
+    cueBallId: number,
+    preBalls: BallState[],
+    postBalls: BallState[],
+    events: typeof this.physics.currentShotEvents,
+    durationSec: number,
+    isFoul: boolean,
+    foulReasonZh: string | null,
+    isMiscue: boolean
+  ): {
+    foulTimeSec: number | null;
+    foulPos: { x: number; y: number; z: number } | null;
+    foulBallId: number | null;
+    refereeAuditZh: string;
+  } {
+    const pocketNames = ['左上袋', '中上袋', '右上袋', '左下袋', '中下袋', '右下袋'];
+    const firstHitEv = events.find(
+      (e) => e.type === 'ball_ball' && (e.ballA === cueBallId || e.ballB === cueBallId)
+    );
+    const firstHitId = firstHitEv
+      ? firstHitEv.ballA === cueBallId
+        ? (firstHitEv.ballB ?? null)
+        : firstHitEv.ballA
+      : null;
+
+    const firstHitSegment =
+      firstHitEv && firstHitId !== null
+        ? `首碰：${this.formatBallAuditNameZh(firstHitId, preBalls)} (${firstHitEv.time.toFixed(2)}s)`
+        : '首碰：无';
+
+    const postContactRailEvents = firstHitEv
+      ? events.filter(
+          (e) =>
+            (e.type === 'ball_cushion' || e.type === 'ball_jaw') &&
+            e.time >= firstHitEv.time - 1e-6
+        )
+      : events.filter((e) => e.type === 'ball_cushion' || e.type === 'ball_jaw');
+    const railSegment = firstHitEv
+      ? `碰后吃库：${postContactRailEvents.length}次`
+      : `吃库：${postContactRailEvents.length}次`;
+
+    const potEvents = events.filter((e) => e.type === 'ball_potted');
+    const potSegment =
+      potEvents.length > 0
+        ? `落袋：${potEvents
+            .map((p) => {
+              const pName =
+                p.pocketIndex !== undefined ? pocketNames[p.pocketIndex] ?? '袋口' : '袋口';
+              return `${this.formatBallAuditNameZh(p.ballA, preBalls)}(${pName})`;
+            })
+            .join('、')}`
+        : '落袋：无';
+
+    const refereeAuditZh = `${firstHitSegment} · ${railSegment} · ${potSegment}`;
+
+    if (!isFoul) {
+      return {
+        foulTimeSec: null,
+        foulPos: null,
+        foulBallId: null,
+        refereeAuditZh,
+      };
+    }
+
+    const reason = foulReasonZh ?? '';
+
+    // 1. Miscue at strike moment
+    const miscueEv = events.find((e) => e.type === 'miscue');
+    if (isMiscue || (miscueEv && reason.includes('滑杆'))) {
+      const cbPre = preBalls.find((b) => b.id === cueBallId);
+      return {
+        foulTimeSec: miscueEv ? miscueEv.time : 0,
+        foulPos: miscueEv ? { ...miscueEv.pos } : cbPre ? { ...cbPre.pos } : null,
+        foulBallId: cueBallId,
+        refereeAuditZh,
+      };
+    }
+
+    // 2. Cue ball scratch into pocket
+    const scratchEv = potEvents.find((e) => e.ballA === cueBallId);
+    if (scratchEv && (reason.includes('洗袋') || reason.includes('母球落袋'))) {
+      return {
+        foulTimeSec: scratchEv.time,
+        foulPos: { ...scratchEv.pos },
+        foulBallId: cueBallId,
+        refereeAuditZh,
+      };
+    }
+
+    // 3. Ball jumped off table
+    const offEv = events.find((e) => e.type === 'ball_off_table');
+    if (offEv && (reason.includes('飞出') || reason.includes('跳出') || reason.includes('出界'))) {
+      return {
+        foulTimeSec: offEv.time,
+        foulPos: { ...offEv.pos },
+        foulBallId: offEv.ballA,
+        refereeAuditZh,
+      };
+    }
+
+    // 4. Illegal object-ball pot (wrong pocket / 8-ball early pot / wrong Snooker colour pot)
+    const illegalPotEv =
+      potEvents.find((e) => e.ballA === 8 && reason.includes('黑八')) ??
+      potEvents.find((e) => e.ballA !== cueBallId);
+    if (
+      illegalPotEv &&
+      (reason.includes('落袋') || reason.includes('指定袋') || reason.includes('黑八违规'))
+    ) {
+      return {
+        foulTimeSec: illegalPotEv.time,
+        foulPos: { ...illegalPotEv.pos },
+        foulBallId: illegalPotEv.ballA,
+        refereeAuditZh,
+      };
+    }
+
+    // 5. Wrong first ball contacted
+    if (
+      firstHitEv &&
+      firstHitId !== null &&
+      (reason.includes('首碰') || reason.includes('误碰') || reason.includes('先击打'))
+    ) {
+      const hitBallPre = preBalls.find((b) => b.id === firstHitId);
+      return {
+        foulTimeSec: firstHitEv.time,
+        foulPos: hitBallPre ? { ...hitBallPre.pos } : { ...firstHitEv.pos },
+        foulBallId: firstHitId,
+        refereeAuditZh,
+      };
+    }
+
+    // 6. Empty shot (no contact) or insufficient post-contact rails: highlight final cue-ball stop position
+    const cbPost =
+      postBalls.find((b) => b.id === cueBallId) ?? preBalls.find((b) => b.id === cueBallId);
+    return {
+      foulTimeSec: Math.max(0, durationSec - 0.04),
+      foulPos: cbPost ? { ...cbPost.pos } : firstHitEv ? { ...firstHitEv.pos } : null,
+      foulBallId: cueBallId,
+      refereeAuditZh,
+    };
+  }
+
   private exportActiveReplayJson(): void {
     const rec = this.replay.activeRecord;
     if (!rec) return;
@@ -1920,6 +2153,7 @@ export class PureCueApplication {
         JSON.stringify({
           ergonomics: this.ergonomics,
           trainingAids: this.trainingAids,
+          savedActiveAimAids: this.savedActiveAimAids,
           cueCase: this.cueCase,
           rooms: this.rooms,
           activeRoomId: this.activeRoom.roomId,
@@ -1939,12 +2173,20 @@ export class PureCueApplication {
       const parsed = JSON.parse(raw);
       if (parsed.ergonomics) {
         Object.assign(this.ergonomics, parsed.ergonomics);
-        if (isMigratingV7) {
+        if (isMigratingV7 || parsed.ergonomics.chinHeightCm === 11) {
           this.ergonomics.strokePowerCurveGamma = DEFAULT_CAMERA_ERGONOMICS.strokePowerCurveGamma;
           this.ergonomics.chinHeightCm = DEFAULT_CAMERA_ERGONOMICS.chinHeightCm;
         }
       }
-      if (parsed.trainingAids) Object.assign(this.trainingAids, parsed.trainingAids);
+      if (parsed.trainingAids) {
+        Object.assign(this.trainingAids, parsed.trainingAids);
+        if (this.trainingAids.aimPreset !== 'off') {
+          this.savedActiveAimAids = { ...this.trainingAids };
+        }
+      }
+      if (parsed.savedActiveAimAids && parsed.savedActiveAimAids.aimPreset !== 'off') {
+        this.savedActiveAimAids = { ...DEFAULT_TRAINING_AIDS, ...parsed.savedActiveAimAids };
+      }
       if (Array.isArray(parsed.cueCase) && parsed.cueCase.length === 4) {
         this.cueCase = parsed.cueCase as [CueSpec, CueSpec, CueSpec, CueSpec];
       }

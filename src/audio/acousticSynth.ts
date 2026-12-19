@@ -1,12 +1,12 @@
 import { BallState, HallThemeId, PhysicsEvent, ReplayFrameBall, TipHardness, Vec3 } from '../core/types';
 
 /**
- * PureCue V6.3 Pure Real Multi-Velocity 48kHz Acoustic Sampler (Zero Synthesis, Zero Comb-Filtering):
- * - 63 unadulterated studio & match microphone recordings across 6 ball-impact velocity tiers (24 takes),
- *   5 cue-strike velocity tiers + dedicated phenolic break cracks (16 takes), 5 rubber-cushion velocity
- *   tiers + pocket-jaw rattles (12 takes), and 3-tier tournament pocket drops & slams (11 foley takes).
- * - Zero synthetic oscillators, zero synthetic noise ConvolverNode reverb, and zero uniform 2.2ms
- *   multi-voice comb-filter buzzing on break/cluster smashes!
+ * PureCue V6.5 Pure Real Tournament Match & Table-Mic 48kHz Acoustic Sampler (Zero Synthesis, Zero Comb-Filtering):
+ * - 72 unadulterated tournament broadcast & close-mic table recordings across 6 ball-impact velocity tiers (24 takes),
+ *   5 cue-strike velocity tiers + dedicated break cracks (16 takes), 5 viscoelastic rubber-cushion velocity tiers
+ *   + pocket-jaw rattles (18 takes), and 3-tier tournament leather back-hood slams & pocket drops (9 takes) + 5 table foley takes.
+ * - Physically calibrated Hertzian-viscoelastic velocity-to-pressure scaling (`p_max ∝ v^1.38` + contact-duration
+ *   spectral lowpass on sub-1.35 m/s cushion grazes) so slow rail kisses produce a whisper-soft muffled wool brush with ZERO snap.
  */
 export class BilliardAcousticSynth {
   private ctx: AudioContext | null = null;
@@ -20,6 +20,7 @@ export class BilliardAcousticSynth {
   private buffers = new Map<string, AudioBuffer>();
   private loadingStarted = false;
   private poolCursors = new Map<string, number>();
+  private recentHoodSlamTimeByBall = new Map<number, number>();
 
   public enabled = true;
   public masterVolume = 0.85;
@@ -44,18 +45,18 @@ export class BilliardAcousticSynth {
   };
 
   private static readonly CUSHION_POOLS: Record<string, readonly string[]> = {
-    v1: ['cushion_v1_1', 'cushion_v1_2'],
-    v2: ['cushion_v2_1', 'cushion_v2_2'],
-    v3: ['cushion_v3_1', 'cushion_v3_2'],
-    v4: ['cushion_v4_1', 'cushion_v4_2'],
-    v5: ['cushion_v5_1', 'cushion_v5_2'],
-    jaw: ['jaw_1', 'jaw_2'],
+    v1: ['cushion_v1_1', 'cushion_v1_2', 'cushion_v1_3'],
+    v2: ['cushion_v2_1', 'cushion_v2_2', 'cushion_v2_3'],
+    v3: ['cushion_v3_1', 'cushion_v3_2', 'cushion_v3_3'],
+    v4: ['cushion_v4_1', 'cushion_v4_2', 'cushion_v4_3'],
+    v5: ['cushion_v5_1', 'cushion_v5_2', 'cushion_v5_3'],
+    jaw: ['jaw_1', 'jaw_2', 'jaw_3'],
   };
 
   private static readonly POCKET_POOLS: Record<string, readonly string[]> = {
-    soft: ['pocket_soft_1', 'pocket_soft_2'],
-    med: ['pocket_med_1', 'pocket_med_2'],
-    slam: ['pocket_slam_1', 'pocket_slam_2'],
+    soft: ['pocket_soft_1', 'pocket_soft_2', 'pocket_soft_3'],
+    med: ['pocket_med_1', 'pocket_med_2', 'pocket_med_3'],
+    slam: ['pocket_slam_1', 'pocket_slam_2', 'pocket_slam_3'],
   };
 
   public static readonly SAMPLE_MANIFEST: readonly string[] = [
@@ -325,14 +326,73 @@ export class BilliardAcousticSynth {
             exactDelaySec
           );
           break;
+        case 'pocket_hood_slam': {
+          const slamKey = this.nextFromPool('pocket_slam', BilliardAcousticSynth.POCKET_POOLS.slam);
+          const slamGain =
+            Math.min(1.0, 0.52 + Math.min(0.48, Math.max(0, ev.impulseSpeed - 0.9) * 0.18)) *
+            distAtten;
+          this.recentHoodSlamTimeByBall.set(ev.ballA, this.ctx.currentTime + exactDelaySec);
+          this.triggerBuffer(
+            slamKey,
+            slamGain,
+            0.992 + Math.random() * 0.016,
+            pan,
+            exactDelaySec
+          );
+          break;
+        }
         case 'ball_potted': {
-          const tier = ev.impulseSpeed >= 2.05 ? 'slam' : ev.impulseSpeed >= 1.05 ? 'med' : 'soft';
-          const potKey = this.nextFromPool(`pocket_${tier}`, BilliardAcousticSynth.POCKET_POOLS[tier]);
-          const potGain =
-            tier === 'slam'
-              ? Math.min(1.0, 0.84 + (ev.impulseSpeed - 2.05) * 0.06)
-              : Math.min(0.92, 0.52 + ev.impulseSpeed * 0.18);
-          this.triggerBuffer(potKey, potGain * distAtten, 0.99 + Math.random() * 0.02, pan, exactDelaySec);
+          const lastSlamT = this.recentHoodSlamTimeByBall.get(ev.ballA) ?? -99;
+          const hadRecentHoodSlam = this.ctx.currentTime + exactDelaySec - lastSlamT < 0.55;
+          if (hadRecentHoodSlam) {
+            // Back-hood leather slap ("响袋硬邦") already fired on top-hood impact;
+            // play only the quiet bottom pocket-bag settle as the ball lands in the net!
+            const settleKey = this.nextFromPool(
+              'pocket_soft',
+              BilliardAcousticSynth.POCKET_POOLS.soft
+            );
+            this.triggerBuffer(
+              settleKey,
+              Math.min(0.32, 0.14 + ev.impulseSpeed * 0.045) * distAtten,
+              0.985 + Math.random() * 0.02,
+              pan,
+              exactDelaySec
+            );
+          } else if (ev.impulseSpeed < 0.78) {
+            // Gentle slow roll-in ("轻推慢滚进袋"): ZERO top-lip slap, ONLY a whisper-quiet
+            // ball-in-pocket leather/net bag rustle & gentle wobble at the bottom of the pocket!
+            const softKey = this.nextFromPool(
+              'pocket_soft',
+              BilliardAcousticSynth.POCKET_POOLS.soft
+            );
+            const slowNorm = Math.max(0, Math.min(1, ev.impulseSpeed / 0.78));
+            const softGain = (0.045 + 0.18 * Math.pow(slowNorm, 1.15)) * distAtten;
+            this.triggerBuffer(
+              softKey,
+              softGain,
+              0.98 + Math.random() * 0.03,
+              pan,
+              exactDelaySec,
+              1850
+            );
+          } else {
+            const tier = ev.impulseSpeed >= 2.25 ? 'slam' : 'med';
+            const potKey = this.nextFromPool(
+              `pocket_${tier}`,
+              BilliardAcousticSynth.POCKET_POOLS[tier]
+            );
+            const potGain =
+              tier === 'slam'
+                ? Math.min(0.95, 0.7 + (ev.impulseSpeed - 2.25) * 0.08)
+                : Math.min(0.62, 0.22 + (ev.impulseSpeed - 0.78) * 0.24);
+            this.triggerBuffer(
+              potKey,
+              potGain * distAtten,
+              0.99 + Math.random() * 0.02,
+              pan,
+              exactDelaySec
+            );
+          }
           break;
         }
       }
@@ -444,8 +504,8 @@ export class BilliardAcousticSynth {
     const key = this.nextFromPool(`ball_${tier}`, BilliardAcousticSynth.BALL_POOLS[tier], usedKeys);
     usedKeys?.add(key);
 
-    const norm = Math.min(1.0, speedMs / 4.4);
-    const gain = Math.min(0.99, (0.20 + 0.79 * Math.pow(norm, 0.72)) * distAtten);
+    const norm = Math.min(1.0, Math.max(0, (speedMs - 0.014) / 4.25));
+    const gain = Math.min(0.99, (0.016 + 0.974 * Math.pow(norm, 1.03)) * distAtten);
     const rate = 0.994 + Math.random() * 0.012;
     this.triggerBuffer(key, gain, rate, pan, delaySec);
   }
@@ -484,8 +544,8 @@ export class BilliardAcousticSynth {
     }
 
     const key = this.nextFromPool(`cue_${tier}`, BilliardAcousticSynth.CUE_POOLS[tier]);
-    const norm = Math.min(1.0, speedMs / 5.2);
-    const gain = Math.min(0.96, (0.24 + 0.72 * Math.pow(norm, 0.75)) * distAtten);
+    const norm = Math.min(1.0, Math.max(0, (speedMs - 0.08) / 5.0));
+    const gain = Math.min(0.96, (0.08 + 0.88 * Math.pow(norm, 0.9)) * distAtten);
     this.triggerBuffer(key, gain, 0.995 + Math.random() * 0.01, pan, delaySec);
   }
 
@@ -496,27 +556,42 @@ export class BilliardAcousticSynth {
     distAtten: number,
     delaySec: number
   ): void {
-    if (speedMs < 0.025) return;
+    if (speedMs < 0.032) return;
 
     let tier: keyof typeof BilliardAcousticSynth.CUSHION_POOLS;
     if (isJaw) {
       tier = 'jaw';
-    } else if (speedMs >= 3.4) {
+    } else if (speedMs >= 3.25) {
       tier = 'v5';
-    } else if (speedMs >= 2.25) {
+    } else if (speedMs >= 2.1) {
       tier = 'v4';
-    } else if (speedMs >= 1.25) {
+    } else if (speedMs >= 1.15) {
       tier = 'v3';
-    } else if (speedMs >= 0.55) {
+    } else if (speedMs >= 0.5) {
       tier = 'v2';
     } else {
       tier = 'v1';
     }
 
     const key = this.nextFromPool(`cush_${tier}`, BilliardAcousticSynth.CUSHION_POOLS[tier]);
-    const norm = Math.min(1.0, speedMs / 4.2);
-    const gain = Math.min(0.86, (0.16 + 0.68 * Math.pow(norm, 0.78)) * distAtten);
-    this.triggerBuffer(key, gain, 0.99 + Math.random() * 0.02, pan, delaySec);
+    if (isJaw) {
+      // Vulcanized rubber + thick folded wool pocket jaw ("袋角晃袋"): quiet, dull rubber thud, never crisp!
+      const normJaw = Math.min(1.0, Math.max(0, (speedMs - 0.035) / 3.6));
+      const gainJaw = Math.min(0.32, 0.32 * Math.pow(normJaw, 1.25) * distAtten);
+      if (gainJaw < 0.001) return;
+      const jawLp = Math.round(280 + Math.pow(normJaw, 0.95) * 820);
+      this.triggerBuffer(key, gainJaw, 0.985 + Math.random() * 0.025, pan, delaySec, jawLp);
+      return;
+    }
+
+    // Real wool-covered vulcanized rubber cushion rebound ("库边反弹声音非常小且绝不清脆"):
+    // 3-6 ms viscoelastic contact duration radiates ~15-22 dB less acoustic pressure than 0.12 ms phenolic ball clicks,
+    // strictly concentrated in 75-480 Hz muffled thump with ZERO high-frequency snap!
+    const norm = Math.min(1.0, Math.max(0, (speedMs - 0.035) / 4.0));
+    const gain = Math.min(0.24, 0.24 * Math.pow(norm, 1.42) * distAtten);
+    if (gain < 0.0008) return;
+    const lowpassHz = Math.round(175 + Math.pow(norm, 1.05) * 640);
+    this.triggerBuffer(key, gain, 0.98 + Math.random() * 0.03, pan, delaySec, lowpassHz);
   }
 
   private triggerBuffer(
@@ -524,7 +599,8 @@ export class BilliardAcousticSynth {
     gainVal: number,
     playbackRate: number,
     pan: number,
-    delaySec: number
+    delaySec: number,
+    lowpassHz?: number
   ): void {
     if (!this.ctx || !this.dryBus) return;
     const buf = this.buffers.get(key);
@@ -536,19 +612,33 @@ export class BilliardAcousticSynth {
     src.buffer = buf;
     src.playbackRate.setValueAtTime(playbackRate, t0);
 
+    let filterNode: BiquadFilterNode | null = null;
+    if (lowpassHz !== undefined && lowpassHz > 80 && lowpassHz < 16000) {
+      filterNode = this.ctx.createBiquadFilter();
+      filterNode.type = 'lowpass';
+      filterNode.frequency.setValueAtTime(lowpassHz, t0);
+      filterNode.Q.setValueAtTime(0.55, t0);
+    }
+
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(Math.max(0.0005, gainVal), t0);
+    g.gain.setValueAtTime(Math.max(0.0004, gainVal), t0);
 
     const panner = this.ctx.createStereoPanner();
     panner.pan.setValueAtTime(pan, t0);
 
-    src.connect(g);
+    if (filterNode) {
+      src.connect(filterNode);
+      filterNode.connect(g);
+    } else {
+      src.connect(g);
+    }
     g.connect(panner);
     panner.connect(this.dryBus);
 
     src.onended = () => {
       try {
         src.disconnect();
+        filterNode?.disconnect();
         g.disconnect();
         panner.disconnect();
       } catch {

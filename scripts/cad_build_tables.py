@@ -51,7 +51,11 @@ class RawTableSpec:
     hasPockets: bool
     baseCornerMouth: float
     baseMiddleMouth: float
+    cornerEaseRadius: float
+    cornerEaseDeg: float
     cornerJawRadius: float
+    middleEaseRadius: float
+    middleEaseDeg: float
     middleJawRadius: float
     cornerShelfDepth: float
     middleShelfDepth: float
@@ -69,9 +73,13 @@ RAW_SPECS: Dict[str, RawTableSpec] = {
         hasPockets=True,
         baseCornerMouth=0.0885,
         baseMiddleMouth=0.098,
-        cornerJawRadius=0.044,
-        middleJawRadius=0.036,
-        cornerShelfDepth=0.018,
+        cornerEaseRadius=0.105,
+        cornerEaseDeg=12.0,
+        cornerJawRadius=0.036,
+        middleEaseRadius=0.088,
+        middleEaseDeg=15.0,
+        middleJawRadius=0.030,
+        cornerShelfDepth=0.020,
         middleShelfDepth=0.010,
     ),
     "american_9ft": RawTableSpec(
@@ -85,10 +93,14 @@ RAW_SPECS: Dict[str, RawTableSpec] = {
         hasPockets=True,
         baseCornerMouth=0.114,
         baseMiddleMouth=0.126,
-        cornerJawRadius=0.020,
-        middleJawRadius=0.018,
-        cornerShelfDepth=0.018,
-        middleShelfDepth=0.010,
+        cornerEaseRadius=0.032,
+        cornerEaseDeg=8.0,
+        cornerJawRadius=0.010,
+        middleEaseRadius=0.028,
+        middleEaseDeg=10.0,
+        middleJawRadius=0.009,
+        cornerShelfDepth=0.022,
+        middleShelfDepth=0.009,
     ),
     "snooker_12ft": RawTableSpec(
         id="snooker_12ft",
@@ -101,9 +113,13 @@ RAW_SPECS: Dict[str, RawTableSpec] = {
         hasPockets=True,
         baseCornerMouth=0.0865,
         baseMiddleMouth=0.094,
-        cornerJawRadius=0.048,
-        middleJawRadius=0.038,
-        cornerShelfDepth=0.020,
+        cornerEaseRadius=0.115,
+        cornerEaseDeg=13.0,
+        cornerJawRadius=0.038,
+        middleEaseRadius=0.095,
+        middleEaseDeg=16.0,
+        middleJawRadius=0.032,
+        cornerShelfDepth=0.022,
         middleShelfDepth=0.009,
     ),
     "pyramid_12ft": RawTableSpec(
@@ -117,8 +133,12 @@ RAW_SPECS: Dict[str, RawTableSpec] = {
         hasPockets=True,
         baseCornerMouth=0.073,
         baseMiddleMouth=0.083,
-        cornerJawRadius=0.016,
-        middleJawRadius=0.015,
+        cornerEaseRadius=0.044,
+        cornerEaseDeg=10.0,
+        cornerJawRadius=0.015,
+        middleEaseRadius=0.040,
+        middleEaseDeg=12.0,
+        middleJawRadius=0.014,
         cornerShelfDepth=0.026,
         middleShelfDepth=0.015,
     ),
@@ -133,7 +153,11 @@ RAW_SPECS: Dict[str, RawTableSpec] = {
         hasPockets=False,
         baseCornerMouth=0.0,
         baseMiddleMouth=0.0,
+        cornerEaseRadius=0.0,
+        cornerEaseDeg=0.0,
         cornerJawRadius=0.0,
+        middleEaseRadius=0.0,
+        middleEaseDeg=0.0,
         middleJawRadius=0.0,
         cornerShelfDepth=0.0,
         middleShelfDepth=0.0,
@@ -199,38 +223,51 @@ def compute_table_blueprint(spec: RawTableSpec):
     minPlayable = spec.ballDiameter + 0.0024
     cornerMouth = max(minPlayable, spec.baseCornerMouth)
     middleMouth = max(minPlayable + 0.005, spec.baseMiddleMouth)
+    rCornerEase = spec.cornerEaseRadius
+    thetaCornerEase = math.radians(spec.cornerEaseDeg)
     rCorner = spec.cornerJawRadius
+    rMidEase = spec.middleEaseRadius
+    thetaMidEase = math.radians(spec.middleEaseDeg)
     rMid = spec.middleJawRadius
 
     isFullRounded = spec.jawStyle == "rounded_snooker"
     isMouthCalibrated = isFullRounded or spec.jawStyle == "tight_pyramid"
-    alphaCorner = math.radians(54.0 if isFullRounded else (39.0 if spec.jawStyle == "angled_pool" else 49.0))
-    cornerThroatLen = 0.038 if isFullRounded else (0.036 if spec.jawStyle == "tight_pyramid" else 0.046)
+    alphaCorner = math.radians(53.0 if isFullRounded else (38.0 if spec.jawStyle == "angled_pool" else 49.0))
+    cornerThroatLen = 0.037 if isFullRounded else (0.036 if spec.jawStyle == "tight_pyramid" else 0.048)
     alphaMid = math.radians(90.0 if isMouthCalibrated else 76.0)
-    midThroatLen = 0.034 if isFullRounded else (0.032 if spec.jawStyle == "tight_pyramid" else 0.038)
+    midThroatLen = 0.033 if isFullRounded else (0.032 if spec.jawStyle == "tight_pyramid" else 0.038)
+
+    dCornerR = rCornerEase - rCorner
+    dMidR = rMidEase - rMid
 
     if isMouthCalibrated:
-        cornerCut = (cornerMouth + 2.0 * rCorner) / math.sqrt(2.0) - rCorner
-        middleCut = middleMouth * 0.5 + rMid
+        cornerCut = (
+            (cornerMouth + 2.0 * rCorner) / math.sqrt(2.0)
+            - rCornerEase
+            + dCornerR * (math.cos(thetaCornerEase) + math.sin(thetaCornerEase))
+        )
+        middleCut = middleMouth * 0.5 + rMid + dMidR * math.sin(thetaMidEase)
     else:
-        # Note: physics tables.ts uses cornerPhysThroat = 0.042, midPhysThroat = 0.034 for mouth calibration;
-        # keep exact same cornerCut & middleCut as physics tables.ts while extending visual CAD throat tail into leather liner!
-        physCornerThroat = 0.042
-        physMidThroat = 0.034
+        physCornerThroat = 0.046
+        physMidThroat = 0.036
         deltaCorner = math.pi * 0.25 - alphaCorner
         minBackHalf = max(
-            cornerMouth * 0.5 - (physCornerThroat * math.sin(deltaCorner) if spec.jawStyle == "angled_pool" else 0.0),
+            cornerMouth * 0.5 - physCornerThroat * math.sin(deltaCorner),
             minPlayable * 0.5 + 0.0012,
         )
         entryHalf = minBackHalf + physCornerThroat * math.sin(deltaCorner)
-        cornerCut = (entryHalf + rCorner * math.cos(deltaCorner)) * math.sqrt(2.0) - rCorner
+        cornerCut = (
+            (entryHalf + rCorner * math.cos(deltaCorner)) * math.sqrt(2.0)
+            - rCornerEase
+            + dCornerR * (math.cos(thetaCornerEase) + math.sin(thetaCornerEase))
+        )
 
         minMidBackHalf = max(
-            middleMouth * 0.5 - (physMidThroat * math.cos(alphaMid) if spec.jawStyle == "angled_pool" else 0.0),
+            middleMouth * 0.5 - physMidThroat * math.cos(alphaMid),
             (minPlayable + 0.004) * 0.5,
         )
         midEntryHalf = minMidBackHalf + physMidThroat * math.cos(alphaMid)
-        middleCut = midEntryHalf + rMid * Math_sin_alphaMid if False else midEntryHalf + rMid * math.sin(alphaMid)
+        middleCut = midEntryHalf + rMid * math.sin(alphaMid) + dMidR * math.sin(thetaMidEase)
 
     pockets: List[PocketGeom] = []
     diag = math.sqrt(0.5)
@@ -247,10 +284,14 @@ def compute_table_blueprint(spec: RawTableSpec):
             if isTightPyramid
             else max(cornerMouth * 0.67, spec.ballDiameter * 1.02)
         )
-        throatDiagOffset = (rCorner - cornerCut) * diag
+        throatDiagOffset = (
+            rCornerEase
+            - cornerCut
+            + dCornerR * (math.sin(thetaCornerEase) - math.cos(thetaCornerEase))
+        ) * diag
         fallDiagDist = max(
-            0.033 if isTightPyramid else 0.024,
-            throatDiagOffset + spec.cornerShelfDepth * (0.55 if isTightPyramid else 0.25) + fallRadius,
+            0.033 if isTightPyramid else 0.025,
+            throatDiagOffset + spec.cornerShelfDepth * (0.55 if isTightPyramid else 0.28) + fallRadius,
         )
         fcx = sx * hx + sx * diag * fallDiagDist
         fcz = sz * hz + sz * diag * fallDiagDist
@@ -268,13 +309,18 @@ def compute_table_blueprint(spec: RawTableSpec):
             )
         )
 
+    midKnuckleOutwardShift = dMidR * (1.0 - math.cos(thetaMidEase))
     for idx, pid, sz in [(1, "TM", -1), (4, "BM", 1)]:
         fallRadius = (
             max(middleMouth * 0.61, spec.ballDiameter * 0.96)
             if isTightPyramid
             else max(middleMouth * 0.64, spec.ballDiameter * 1.02)
         )
-        fcz = sz * hz + sz * (spec.middleShelfDepth * (0.55 if isTightPyramid else 0.25) + fallRadius)
+        fcz = sz * hz + sz * (
+            midKnuckleOutwardShift
+            + spec.middleShelfDepth * (0.55 if isTightPyramid else 0.28)
+            + fallRadius
+        )
         pockets.append(
             PocketGeom(
                 id=f"pocket_{pid}",
@@ -296,7 +342,11 @@ def compute_table_blueprint(spec: RawTableSpec):
         noseY=noseY,
         cornerCut=cornerCut,
         middleCut=middleCut,
+        rCornerEase=rCornerEase,
+        thetaCornerEase=thetaCornerEase,
         rCorner=rCorner,
+        rMidEase=rMidEase,
+        thetaMidEase=thetaMidEase,
         rMid=rMid,
         alphaCorner=alphaCorner,
         alphaMid=alphaMid,
@@ -364,7 +414,11 @@ def build_pocketed_banks(
     noseY: float,
     cornerCut: float,
     middleCut: float,
+    rCornerEase: float,
+    thetaCornerEase: float,
     rCorner: float,
+    rMidEase: float,
+    thetaMidEase: float,
     rMid: float,
     alphaCorner: float,
     alphaMid: float,
@@ -372,19 +426,27 @@ def build_pocketed_banks(
     midThroatLen: float,
 ) -> Tuple[List[List[CushionSpineNode]], List[Tuple[float, float, float]]]:
     """
-    Constructs exact C1-continuous 36-segment jaw arcs + throat walls + straight main segments
-    for all 6 cushion banks, plus 300 reference nose coordinates for < 0.08 mm verification.
+    Constructs exact C1-continuous Two-Radius Compound Pocket Template Curves
+    (Stage 1 `rEase` entry feathering -> Stage 2 `rJaw` knuckle -> Stage 3 throat facing)
+    for all 6 cushion banks, plus 300+ reference nose coordinates for < 0.08 mm verification.
     """
-    arcSteps = 32
-    throatSteps = 5
+    easeSteps = 12
+    arcSteps = 26
+    throatSteps = 6
+    dCornerR = rCornerEase - rCorner
+    dMidR = rMidEase - rMid
     checkPts: List[Tuple[float, float, float]] = []
 
     def sample_corner_short(sx: int, sz: int, reverse: bool) -> List[CushionSpineNode]:
-        # Short rail at x = sx * hx, inward normal (-sx, 0) at theta=0 -> throat at theta=alphaCorner
-        scx = sx * (hx + rCorner)
-        scz = sz * (hz - cornerCut)
+        # Short rail at x = sx * hx, inward normal (-sx, 0) at theta=0 -> ease at thetaCornerEase -> throat at alphaCorner
+        sEaseCx = sx * (hx + rCornerEase)
+        sEaseCz = sz * (hz - cornerCut)
+        n_mid_x = -sx * math.cos(thetaCornerEase)
+        n_mid_z = sz * math.sin(thetaCornerEase)
+        scx = sEaseCx + dCornerR * n_mid_x
+        scz = sEaseCz + dCornerR * n_mid_z
+
         nodes: List[CushionSpineNode] = []
-        # From deep throat back -> arc -> main rail tangent (theta: alphaCorner -> 0)
         sax = scx - sx * rCorner * math.cos(alphaCorner)
         saz = scz + sz * rCorner * math.sin(alphaCorner)
         stx = sx * math.sin(alphaCorner)
@@ -393,33 +455,45 @@ def build_pocketed_banks(
         snz = sz * math.sin(alphaCorner)
         for k in range(throatSteps, 0, -1):
             frac = k / throatSteps
+            px = sax + stx * cornerThroatLen * frac
+            pz = saz + stz * cornerThroatLen * frac
+            if 0 < k < throatSteps and k % 2 == 0:
+                checkPts.append((px, noseY, pz))
             nodes.append(
-                CushionSpineNode(
-                    sax + stx * cornerThroatLen * frac,
-                    saz + stz * cornerThroatLen * frac,
-                    snx,
-                    snz,
-                    0.42 + 0.30 * (1.0 - frac),
-                )
+                CushionSpineNode(px, pz, snx, snz, 0.42 + 0.30 * (1.0 - frac))
             )
-        for i in range(arcSteps, -1, -1):
+        for i in range(arcSteps, 0, -1):
             u = i / arcSteps
-            th = alphaCorner * u
+            th = thetaCornerEase + (alphaCorner - thetaCornerEase) * u
             nx = -sx * math.cos(th)
             nz = sz * math.sin(th)
             px = scx + rCorner * nx
             pz = scz + rCorner * nz
             if 0 < i < arcSteps and i % 4 == 0:
                 checkPts.append((px, noseY, pz))
-            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.72 + 0.28 * (1.0 - u)))
+            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.72 + 0.22 * (1.0 - u)))
+        for i in range(easeSteps, -1, -1):
+            u = i / easeSteps
+            th = thetaCornerEase * u
+            nx = -sx * math.cos(th)
+            nz = sz * math.sin(th)
+            px = sEaseCx + rCornerEase * nx
+            pz = sEaseCz + rCornerEase * nz
+            if 0 < i < easeSteps and i % 4 == 0:
+                checkPts.append((px, noseY, pz))
+            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.94 + 0.06 * (1.0 - u)))
         if reverse:
             nodes.reverse()
         return nodes
 
     def sample_corner_long(sx: int, sz: int, reverse: bool) -> List[CushionSpineNode]:
-        # Long rail at z = sz * hz, inward normal (0, -sz) at theta=0 -> throat at theta=alphaCorner
-        lcx = sx * (hx - cornerCut)
-        lcz = sz * (hz + rCorner)
+        lEaseCx = sx * (hx - cornerCut)
+        lEaseCz = sz * (hz + rCornerEase)
+        n_mid_x = sx * math.sin(thetaCornerEase)
+        n_mid_z = -sz * math.cos(thetaCornerEase)
+        lcx = lEaseCx + dCornerR * n_mid_x
+        lcz = lEaseCz + dCornerR * n_mid_z
+
         nodes: List[CushionSpineNode] = []
         lax = lcx + sx * rCorner * math.sin(alphaCorner)
         laz = lcz - sz * rCorner * math.cos(alphaCorner)
@@ -429,32 +503,45 @@ def build_pocketed_banks(
         lnz = -sz * math.cos(alphaCorner)
         for k in range(throatSteps, 0, -1):
             frac = k / throatSteps
+            px = lax + ltx * cornerThroatLen * frac
+            pz = laz + ltz * cornerThroatLen * frac
+            if 0 < k < throatSteps and k % 2 == 0:
+                checkPts.append((px, noseY, pz))
             nodes.append(
-                CushionSpineNode(
-                    lax + ltx * cornerThroatLen * frac,
-                    laz + ltz * cornerThroatLen * frac,
-                    lnx,
-                    lnz,
-                    0.42 + 0.30 * (1.0 - frac),
-                )
+                CushionSpineNode(px, pz, lnx, lnz, 0.42 + 0.30 * (1.0 - frac))
             )
-        for i in range(arcSteps, -1, -1):
+        for i in range(arcSteps, 0, -1):
             u = i / arcSteps
-            th = alphaCorner * u
+            th = thetaCornerEase + (alphaCorner - thetaCornerEase) * u
             nx = sx * math.sin(th)
             nz = -sz * math.cos(th)
             px = lcx + rCorner * nx
             pz = lcz + rCorner * nz
             if 0 < i < arcSteps and i % 4 == 0:
                 checkPts.append((px, noseY, pz))
-            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.72 + 0.28 * (1.0 - u)))
+            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.72 + 0.22 * (1.0 - u)))
+        for i in range(easeSteps, -1, -1):
+            u = i / easeSteps
+            th = thetaCornerEase * u
+            nx = sx * math.sin(th)
+            nz = -sz * math.cos(th)
+            px = lEaseCx + rCornerEase * nx
+            pz = lEaseCz + rCornerEase * nz
+            if 0 < i < easeSteps and i % 4 == 0:
+                checkPts.append((px, noseY, pz))
+            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.94 + 0.06 * (1.0 - u)))
         if reverse:
             nodes.reverse()
         return nodes
 
     def sample_middle(side: int, sz: int, reverse: bool) -> List[CushionSpineNode]:
-        cx = side * middleCut
-        cz = sz * (hz + rMid)
+        easeCx = side * middleCut
+        easeCz = sz * (hz + rMidEase)
+        n_mid_x = -side * math.sin(thetaMidEase)
+        n_mid_z = -sz * math.cos(thetaMidEase)
+        cx = easeCx + dMidR * n_mid_x
+        cz = easeCz + dMidR * n_mid_z
+
         nodes: List[CushionSpineNode] = []
         ax = cx - side * rMid * math.sin(alphaMid)
         az = cz - sz * rMid * math.cos(alphaMid)
@@ -464,25 +551,33 @@ def build_pocketed_banks(
         nz_end = -sz * math.cos(alphaMid)
         for k in range(throatSteps, 0, -1):
             frac = k / throatSteps
+            px = ax + tx * midThroatLen * frac
+            pz = az + tz * midThroatLen * frac
+            if 0 < k < throatSteps and k % 2 == 0:
+                checkPts.append((px, noseY, pz))
             nodes.append(
-                CushionSpineNode(
-                    ax + tx * midThroatLen * frac,
-                    az + tz * midThroatLen * frac,
-                    nx_end,
-                    nz_end,
-                    0.40 + 0.30 * (1.0 - frac),
-                )
+                CushionSpineNode(px, pz, nx_end, nz_end, 0.40 + 0.30 * (1.0 - frac))
             )
-        for i in range(arcSteps, -1, -1):
+        for i in range(arcSteps, 0, -1):
             u = i / arcSteps
-            th = alphaMid * u
+            th = thetaMidEase + (alphaMid - thetaMidEase) * u
             nx = -side * math.sin(th)
             nz = -sz * math.cos(th)
             px = cx + rMid * nx
             pz = cz + rMid * nz
             if 0 < i < arcSteps and i % 4 == 0:
                 checkPts.append((px, noseY, pz))
-            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.70 + 0.30 * (1.0 - u)))
+            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.70 + 0.24 * (1.0 - u)))
+        for i in range(easeSteps, -1, -1):
+            u = i / easeSteps
+            th = thetaMidEase * u
+            nx = -side * math.sin(th)
+            nz = -sz * math.cos(th)
+            px = easeCx + rMidEase * nx
+            pz = easeCz + rMidEase * nz
+            if 0 < i < easeSteps and i % 4 == 0:
+                checkPts.append((px, noseY, pz))
+            nodes.append(CushionSpineNode(px, pz, nx, nz, 0.94 + 0.06 * (1.0 - u)))
         if reverse:
             nodes.reverse()
         return nodes
@@ -1030,7 +1125,7 @@ def build_hardwood_rail_part(spec: RawTableSpec, bp: dict) -> Tuple[MeshPart, Me
     # so ZERO flat brown wood block ever peeks out inside the pocket mouth between the green cushion jaws!
     if spec.hasPockets:
         for p in pockets:
-            cut_r = p.fallRadius + 0.0065
+            cut_r = p.fallRadius + 0.0135
             well = m3d.Manifold.cylinder(0.26, cut_r, cut_r, 64).translate(
                 [p.fallCenterX, p.fallCenterZ, -0.10]
             )
@@ -1099,7 +1194,7 @@ def build_hardwood_rail_part(spec: RawTableSpec, bp: dict) -> Tuple[MeshPart, Me
             )
         fs_combined = m3d.Manifold.batch_boolean(fs_raw, m3d.OpType.Add)
         for p in pockets:
-            p_well = m3d.Manifold.cylinder(0.10, p.fallRadius + 0.0065, p.fallRadius + 0.0065, 48).translate(
+            p_well = m3d.Manifold.cylinder(0.10, p.fallRadius + 0.0135, p.fallRadius + 0.0135, 48).translate(
                 [p.fallCenterX, p.fallCenterZ, railTopY - 0.05]
             )
             mx = p.fallCenterX - math.cos(p.outwardAngle) * 0.038
@@ -1298,27 +1393,27 @@ def build_pocket_assemblies_and_armor(spec: RawTableSpec, bp: dict) -> List[Mesh
         a0 = p.outwardAngle - half_arc
         a1 = p.outwardAngle + half_arc
 
-        # Flush machined brass/chrome pocket plate (`y = railTopY - 0.004 .. railTopY + 0.0016`)
-        # Sits right at r = [p.fallRadius + 0.003 .. p.fallRadius + 0.025], seamlessly covering the leather-to-wood seam!
+        # Flush machined brass/chrome outer horseshoe pocket plate (`铜口压板`, `y = railTopY - 0.004 .. railTopY + 0.0018`)
+        # Wraps cleanly around the outer base of the raised moulded cowhide pocket back-hood (`r = [fallRadius + 0.0132 .. +0.032]`)!
         iron_raw.append(
             build_arc_strip_solid(
                 p.fallCenterX,
                 p.fallCenterZ,
-                p.fallRadius + 0.003,
-                p.fallRadius + 0.025,
+                p.fallRadius + 0.0132,
+                p.fallRadius + 0.032,
                 railTopY - 0.004,
-                railTopY + 0.0016,
+                railTopY + 0.0018,
                 a0,
                 a1,
-                bevel_top=0.0012,
+                bevel_top=0.0014,
                 steps=36,
             )
         )
-        # Countersunk hex bolts flush on pocket plate ends
+        # Countersunk hex bolts flush on brass pocket plate ends
         for b_ang in [a0 + 0.12, a1 - 0.12]:
-            bx = p.fallCenterX + math.cos(b_ang) * (p.fallRadius + 0.014)
-            bz = p.fallCenterZ + math.sin(b_ang) * (p.fallRadius + 0.014)
-            bolt = m3d.Manifold.cylinder(0.0014, 0.0038, 0.0035, 6).translate([bx, bz, railTopY + 0.0014])
+            bx = p.fallCenterX + math.cos(b_ang) * (p.fallRadius + 0.0225)
+            bz = p.fallCenterZ + math.sin(b_ang) * (p.fallRadius + 0.0225)
+            bolt = m3d.Manifold.cylinder(0.0013, 0.0038, 0.0035, 6).translate([bx, bz, railTopY + 0.0015])
             iron_raw.append(manifold_to_yup_verts_faces(bolt))
 
         # Curved brass ball-catch gully stirrup under basket
@@ -1337,22 +1432,73 @@ def build_pocket_assemblies_and_armor(spec: RawTableSpec, bp: dict) -> List[Mesh
             )
         )
 
-        # Molded saddle-leather pocket shield (`y = -0.070 .. railTopY + 0.0004`)
-        # Inner wall sits FLUSH with circular pocket hole `r = p.fallRadius` -> ZERO green ledge behind hole!
-        leather_raw.append(
-            build_arc_strip_solid(
-                p.fallCenterX,
-                p.fallCenterZ,
-                p.fallRadius + 0.0003,
-                p.fallRadius + 0.0072,
-                -0.070,
-                railTopY + 0.0004,
-                a0 - 0.06,
-                a1 + 0.06,
-                bevel_top=0.0018,
-                steps=36,
+        # Raised Sculpted Saddle-Leather Pocket Back-Hood ("袋口硬邦 / 牛皮响袋皮口"):
+        # - Thick 13.5mm moulded cowhide impact shield (`r = fallRadius + 0.0003 .. fallRadius + 0.0138`)
+        # - Arches prominently `+11.5 mm` ABOVE `railTopY` at the back-hood apex (where fast balls slam to make "响袋"!)
+        #   and tapers smoothly down to `railTopY + 0.0022 m` at the side horns where it meets the cushion jaws!
+        hood_steps = 40
+        hood_r_in = p.fallRadius + 0.0003
+        hood_r_out = p.fallRadius + 0.0138
+        hood_y_bot = -0.070
+        hood_a0 = a0 - 0.05
+        hood_a1 = a1 + 0.05
+        h_verts: List[Tuple[float, float, float]] = []
+        h_faces: List[Tuple[int, int, int]] = []
+        h_m = 8
+        for i in range(hood_steps + 1):
+            u = i / hood_steps
+            ang = hood_a0 + (hood_a1 - hood_a0) * u
+            ca = math.cos(ang)
+            sa = math.sin(ang)
+            # Smooth raised cowhide arch crest (`sin(pi * u)^0.75`): +2.2mm at horns -> +11.5mm at back-hood center!
+            arch = math.pow(max(0.0, math.sin(math.pi * u)), 0.75)
+            y_top_cur = railTopY + 0.0022 + 0.0093 * arch
+            b_rad = 0.0038
+            rmid = 0.5 * (hood_r_in + hood_r_out)
+            ring_prof = [
+                (hood_r_in, hood_y_bot),
+                (hood_r_in, y_top_cur - b_rad),
+                (hood_r_in + b_rad * 0.55, y_top_cur - b_rad * 0.25),
+                (rmid, y_top_cur),
+                (hood_r_out - b_rad * 0.55, y_top_cur - b_rad * 0.25),
+                (hood_r_out, y_top_cur - b_rad),
+                (hood_r_out, railTopY + 0.0002),
+                (hood_r_out, hood_y_bot),
+            ]
+            for pr, py in ring_prof:
+                h_verts.append((p.fallCenterX + ca * pr, py, p.fallCenterZ + sa * pr))
+        p0_h = np.array(h_verts[2])
+        p1_h = np.array(h_verts[h_m + 2])
+        p2_h = np.array(h_verts[3])
+        flip_h = np.cross(p1_h - p0_h, p2_h - p0_h)[1] < 0.0
+        for i in range(hood_steps):
+            b0 = i * h_m
+            b1 = (i + 1) * h_m
+            for k in range(h_m):
+                kn = (k + 1) % h_m
+                if not flip_h:
+                    h_faces.append((b0 + k, b1 + k, b0 + kn))
+                    h_faces.append((b0 + kn, b1 + k, b1 + kn))
+                else:
+                    h_faces.append((b0 + k, b0 + kn, b1 + k))
+                    h_faces.append((b0 + kn, b1 + kn, b1 + k))
+        for end_i, is_end in [(0, False), (hood_steps, True)]:
+            rs = end_i * h_m
+            c_idx = len(h_verts)
+            h_verts.append(
+                (
+                    float(np.mean([h_verts[rs + k][0] for k in range(h_m)])),
+                    float(np.mean([h_verts[rs + k][1] for k in range(h_m)])),
+                    float(np.mean([h_verts[rs + k][2] for k in range(h_m)])),
+                )
             )
-        )
+            for k in range(h_m):
+                kn = (k + 1) % h_m
+                if is_end ^ flip_h:
+                    h_faces.append((c_idx, rs + k, rs + kn))
+                else:
+                    h_faces.append((c_idx, rs + kn, rs + k))
+        leather_raw.append((np.asarray(h_verts, dtype=np.float64), np.asarray(h_faces, dtype=np.int64)))
 
         # Leather bottom catch cup at y = -0.215 .. -0.190 (deep below -0.16m raycast clearance!)
         r_bot = p.fallRadius * 0.64
@@ -1394,7 +1540,7 @@ def build_pocket_assemblies_and_armor(spec: RawTableSpec, bp: dict) -> List[Mesh
 
     for part_name, raw_list, col, rough, metal, crease in [
         ("PocketIrons", iron_raw, (0.86, 0.70, 0.34, 1.0), 0.22, 0.92, 38.0),
-        ("PocketLeathers", leather_raw, (0.18, 0.11, 0.08, 1.0), 0.52, 0.04, 48.0),
+        ("PocketLeathers", leather_raw, (0.34, 0.17, 0.09, 1.0), 0.44, 0.04, 52.0),
         ("PocketLiners", liner_raw, (0.04, 0.05, 0.06, 1.0), 0.95, 0.0, 50.0),
         ("PocketNets", net_cord_raw, (0.78, 0.69, 0.52, 1.0), 0.84, 0.02, 55.0),
     ]:

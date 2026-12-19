@@ -350,6 +350,15 @@ export function stepBallClothDynamics(
     ball.vel.x -= linAccel * ux * effDt;
     ball.vel.z -= linAccel * uz * effDt;
 
+    // Aerodynamic quadratic drag F_air = 0.5 * rho * C_d * (pi * R^2) * v^2 during high-speed sliding
+    const linSpd = Math.hypot(ball.vel.x, ball.vel.z);
+    if (linSpd > 0.25) {
+      const airDecel = ((0.5 * 1.204 * 0.47 * Math.PI * R * R) / ball.mass) * linSpd * linSpd * effDt;
+      const airScale = Math.max(0, (linSpd - airDecel) / linSpd);
+      ball.vel.x *= airScale;
+      ball.vel.z *= airScale;
+    }
+
     // Torque tau = (0, -R, 0) x F = (0, -R, 0) x (-M*linAccel*ux, 0, -M*linAccel*uz)
     // tau_x = (-R)*(-F_z) - 0 = +R * M * linAccel * uz  => d(omega_x)/dt = +(5 / 2R) * linAccel * uz
     // tau_z = 0 - (-R)*(-F_x) = -R * M * linAccel * ux  => d(omega_z)/dt = -(5 / 2R) * linAccel * ux
@@ -364,12 +373,28 @@ export function stepBallClothDynamics(
       ball.phase = 'rolling';
     }
   } else {
-    // PURE ROLLING PHASE
+    // PURE ROLLING PHASE (Mathavan, Jackson & Parkin 2010; Witters & Duymelinck 1986):
+    // Composite tribological deceleration:
+    //   -dv/dt = mu_r(theta_nap, v) * g + k_air * v^2
+    // where:
+    //   1) Primary hysteretic wool indentation loss is velocity-independent (p = 0) across [0.10, 3.5] m/s;
+    //   2) Low-speed viscoelastic fiber-dwell creep smoothly increases mu_r by up to +20% below 0.10 m/s;
+    //   3) High-speed aerodynamic drag adds exact Reynolds quadratic resistance k_air * v^2 (with m_eff = 7/5 M);
+    //   4) Directional Snooker wool nap (Strachan 6811, brushed -X -> +X) modulates mu_r isotropically by ±6.5%.
     const speed = Math.hypot(ball.vel.x, ball.vel.z);
     if (speed > LINEAR_STOP_EPS || (onActiveBevel && speed > 1e-7)) {
       ball.phase = 'rolling';
-      const settleBoost = !onActiveBevel && speed < 0.085 ? 1 + 0.16 * (1 - speed / 0.085) : 1.0;
-      const rollDecel = cloth.rollingFriction * settleBoost * GRAVITY * dt;
+      const creepRatio = !onActiveBevel && speed < 0.1 ? 1 - speed / 0.1 : 0;
+      const dwellCreepBoost = 1 + 0.2 * creepRatio * creepRatio;
+      const napAnisotropy =
+        table.hasDirectionalNap && cloth.napDriftAccel > 0
+          ? 1 - 0.065 * (ball.vel.x / speed)
+          : 1.0;
+      const kAirRolling = (5 * 1.204 * 0.47 * Math.PI * R * R) / (14 * ball.mass);
+      const rollDecel =
+        (cloth.rollingFriction * napAnisotropy * dwellCreepBoost * GRAVITY +
+          kAirRolling * speed * speed) *
+        dt;
       if (speed <= rollDecel) {
         ball.vel.x = 0;
         ball.vel.z = 0;
@@ -380,14 +405,8 @@ export function stepBallClothDynamics(
         ball.vel.x *= scale;
         ball.vel.z *= scale;
 
-        // Snooker directional wool nap drift ("顺毛/逆毛台昵效应"):
-        // Nap runs from Baulk (-X) to Top (+X). Rolling against nap (-X) experiences ~12% extra drag;
-        // slow cross-table shots gently drift slightly with the nap (+X) & spin coupling!
+        // Subtle lateral nap-grain drift on slow cross-nap Snooker shots (v < 0.85 m/s)
         if (table.hasDirectionalNap && cloth.napDriftAccel > 0) {
-          if (ball.vel.x < -0.02) {
-            ball.vel.x += cloth.rollingFriction * GRAVITY * 0.14 * dt;
-          }
-          // Subtle lateral nap-spin coupling on slow cross-nap shots
           if (speed < 0.85 && Math.abs(ball.vel.z) > 0.04) {
             ball.vel.x += cloth.napDriftAccel * (1 - speed / 0.9) * dt;
           }

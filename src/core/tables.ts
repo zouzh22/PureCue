@@ -26,7 +26,11 @@ interface RawTableSpec {
   hasDirectionalNap: boolean;
   baseCornerMouth: number;
   baseMiddleMouth: number;
+  cornerEaseRadius: number;
+  cornerEaseDeg: number;
   cornerJawRadius: number;
+  middleEaseRadius: number;
+  middleEaseDeg: number;
   middleJawRadius: number;
   cornerShelfDepth: number;
   middleShelfDepth: number;
@@ -35,7 +39,7 @@ interface RawTableSpec {
 const RAW_SPECS: Record<string, RawTableSpec> = {
   heyball_9ft: {
     id: 'heyball_9ft',
-    nameZh: '中式八球标准 9 尺赛台 (CBSA 弧形紧袋口)',
+    nameZh: '中式八球标准 9 尺赛台 (CBSA 复合弧度紧袋口)',
     nameEn: 'Chinese 8-Ball 9ft Tournament Table (CBSA)',
     playLength: 2.54,
     playWidth: 1.27,
@@ -51,15 +55,19 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     hasDirectionalNap: false,
     baseCornerMouth: 0.0885,
     baseMiddleMouth: 0.098,
-    cornerJawRadius: 0.044,
-    middleJawRadius: 0.036,
-    cornerShelfDepth: 0.018,
+    cornerEaseRadius: 0.105,
+    cornerEaseDeg: 12,
+    cornerJawRadius: 0.036,
+    middleEaseRadius: 0.088,
+    middleEaseDeg: 15,
+    middleJawRadius: 0.03,
+    cornerShelfDepth: 0.02,
     middleShelfDepth: 0.01,
   },
   american_9ft: {
     id: 'american_9ft',
-    nameZh: '美式普尔标准 9 尺赛台 (WPA 圆润导角宽袋)',
-    nameEn: 'American 9ft Pro-Cut Pool Table (WPA)',
+    nameZh: '美式普尔标准 9 尺赛台 (WPA 142°/104° 直切导角袋)',
+    nameEn: 'American 9ft Pro-Cut Pool Table (WPA 142°/104°)',
     playLength: 2.54,
     playWidth: 1.27,
     slateHeight: 0.77,
@@ -74,14 +82,18 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     hasDirectionalNap: false,
     baseCornerMouth: 0.114,
     baseMiddleMouth: 0.126,
-    cornerJawRadius: 0.02,
-    middleJawRadius: 0.018,
-    cornerShelfDepth: 0.018,
-    middleShelfDepth: 0.01,
+    cornerEaseRadius: 0.032,
+    cornerEaseDeg: 8,
+    cornerJawRadius: 0.01,
+    middleEaseRadius: 0.028,
+    middleEaseDeg: 10,
+    middleJawRadius: 0.009,
+    cornerShelfDepth: 0.022,
+    middleShelfDepth: 0.009,
   },
   snooker_12ft: {
     id: 'snooker_12ft',
-    nameZh: '英式斯诺克 12 尺锦标赛台 (WPBSA 定向顺毛台昵)',
+    nameZh: '英式斯诺克 12 尺锦标赛台 (WPBSA 复合模板袋角 + 顺毛台呢)',
     nameEn: 'WPBSA 12ft Championship Snooker Table',
     playLength: 3.569,
     playWidth: 1.778,
@@ -97,9 +109,13 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     hasDirectionalNap: true,
     baseCornerMouth: 0.0865,
     baseMiddleMouth: 0.094,
-    cornerJawRadius: 0.048,
-    middleJawRadius: 0.038,
-    cornerShelfDepth: 0.02,
+    cornerEaseRadius: 0.115,
+    cornerEaseDeg: 13,
+    cornerJawRadius: 0.038,
+    middleEaseRadius: 0.095,
+    middleEaseDeg: 16,
+    middleJawRadius: 0.032,
+    cornerShelfDepth: 0.022,
     middleShelfDepth: 0.009,
   },
   pyramid_12ft: {
@@ -120,8 +136,12 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     hasDirectionalNap: false,
     baseCornerMouth: 0.073, // Only ~5mm wider than 68mm ball!
     baseMiddleMouth: 0.083,
-    cornerJawRadius: 0.016,
-    middleJawRadius: 0.015,
+    cornerEaseRadius: 0.044,
+    cornerEaseDeg: 10,
+    cornerJawRadius: 0.015,
+    middleEaseRadius: 0.04,
+    middleEaseDeg: 12,
+    middleJawRadius: 0.014,
     cornerShelfDepth: 0.026,
     middleShelfDepth: 0.015,
   },
@@ -143,7 +163,11 @@ const RAW_SPECS: Record<string, RawTableSpec> = {
     hasDirectionalNap: false,
     baseCornerMouth: 0,
     baseMiddleMouth: 0,
+    cornerEaseRadius: 0,
+    cornerEaseDeg: 0,
     cornerJawRadius: 0,
+    middleEaseRadius: 0,
+    middleEaseDeg: 0,
     middleJawRadius: 0,
     cornerShelfDepth: 0,
     middleShelfDepth: 0,
@@ -248,53 +272,70 @@ export function buildTableBlueprint(
     raw.baseMiddleMouth + pocketTightnessDeltaM
   );
 
+  const rCornerEase = raw.cornerEaseRadius;
+  const thetaCornerEase = (raw.cornerEaseDeg * Math.PI) / 180;
   const rCorner = raw.cornerJawRadius;
+  const rMidEase = raw.middleEaseRadius;
+  const thetaMidEase = (raw.middleEaseDeg * Math.PI) / 180;
   const rMid = raw.middleJawRadius;
 
-  // Unified C1-continuous jaw sweep & throat parameters shared 1:1 with OpenCASCADE Solid CAD:
+  // Authentic C1-continuous Multi-Radius Compound Pocket Templates shared 1:1 with Solid CAD:
+  // - Snooker (WPBSA) & Chinese 8-Ball (CBSA): long gradual rail feathering arc (`rEase`) -> C1-tangent
+  //   tighter knuckle radius (`rJaw`) -> diverging throat + horizontal slate shelf (`shelfDepth`).
+  // - WPA American Pool (`angled_pool`): `142°` corner (`alpha = 38°`) / `104°` side (`alpha = 76°`)
+  //   flat straight vulcanized facings with small `9-10 mm` rounded cushion nose corners.
+  // - ICP Russian Pyramid (`tight_pyramid`): `73.0 mm` / `83.0 mm` mouth-calibrated compound tight jaws.
   const isFullRounded = raw.jawStyle === 'rounded_snooker';
   const isMouthCalibrated = isFullRounded || raw.jawStyle === 'tight_pyramid';
   const alphaCorner =
-    ((isFullRounded ? 54 : raw.jawStyle === 'angled_pool' ? 39 : 49) * Math.PI) / 180;
+    ((isFullRounded ? 53 : raw.jawStyle === 'angled_pool' ? 38 : 49) * Math.PI) / 180;
   const cornerThroatLen = isFullRounded
-    ? 0.036
+    ? 0.035
     : raw.jawStyle === 'tight_pyramid'
       ? 0.034
-      : 0.042;
+      : 0.046;
   const alphaMid =
     ((isMouthCalibrated ? 90 : 76) * Math.PI) / 180;
   const midThroatLen = isFullRounded
-    ? 0.032
+    ? 0.031
     : raw.jawStyle === 'tight_pyramid'
       ? 0.03
-      : 0.034;
+      : 0.036;
 
+  const dCornerR = rCornerEase - rCorner;
+  const dMidR = rMidEase - rMid;
   let cornerCut: number;
   let middleCut: number;
 
   if (isMouthCalibrated) {
-    // Minimum opening occurs at the pocket mouth knuckle (theta = 45 deg for corner, 90 deg for side)
-    // and gently diverges into the fall hole without back-throat choking!
-    cornerCut = (cornerMouth + 2 * rCorner) / Math.SQRT2 - rCorner;
-    middleCut = middleMouth / 2 + rMid;
+    // Exact closed-form solution for C1 two-radius compound curve so opposing knuckle arcs
+    // have exact clearance === cornerMouth (at 45°) and middleMouth (at 90°) to 0.000 mm!
+    cornerCut =
+      (cornerMouth + 2 * rCorner) / Math.SQRT2 -
+      rCornerEase +
+      dCornerR * (Math.cos(thetaCornerEase) + Math.sin(thetaCornerEase));
+    middleCut = middleMouth / 2 + rMid + dMidR * Math.sin(thetaMidEase);
   } else {
-    // Pro-cut converging jaw (alphaCorner < 45 deg): guarantee back-throat remains >= minPlayableMouth + 2mm!
+    // WPA 142°/104° converging flat-angled facing (`alphaCorner = 38° < 45°`):
+    // calibrate mouth at the cushion nose tips (`cornerMouth` tip-to-tip) while keeping back-throat > minPlayableMouth + 2mm!
     const deltaCorner = Math.PI / 4 - alphaCorner;
     const minBackHalf = Math.max(
-      cornerMouth * 0.5 -
-        (raw.jawStyle === 'angled_pool' ? cornerThroatLen * Math.sin(deltaCorner) : 0),
+      cornerMouth * 0.5 - cornerThroatLen * Math.sin(deltaCorner),
       minPlayableMouth * 0.5 + 0.0012
     );
     const entryHalf = minBackHalf + cornerThroatLen * Math.sin(deltaCorner);
-    cornerCut = (entryHalf + rCorner * Math.cos(deltaCorner)) * Math.SQRT2 - rCorner;
+    cornerCut =
+      (entryHalf + rCorner * Math.cos(deltaCorner)) * Math.SQRT2 -
+      rCornerEase +
+      dCornerR * (Math.cos(thetaCornerEase) + Math.sin(thetaCornerEase));
 
     const minMidBackHalf = Math.max(
-      middleMouth * 0.5 -
-        (raw.jawStyle === 'angled_pool' ? midThroatLen * Math.cos(alphaMid) : 0),
+      middleMouth * 0.5 - midThroatLen * Math.cos(alphaMid),
       (minPlayableMouth + 0.004) * 0.5
     );
     const midEntryHalf = minMidBackHalf + midThroatLen * Math.cos(alphaMid);
-    middleCut = midEntryHalf + rMid * Math.sin(alphaMid);
+    middleCut =
+      midEntryHalf + rMid * Math.sin(alphaMid) + dMidR * Math.sin(thetaMidEase);
   }
 
   // 6 Main Cushion Banks:
@@ -338,24 +379,29 @@ export function buildTableBlueprint(
     const fallRadius = isTightPyramid
       ? Math.max(cornerMouth * 0.64, raw.ballDiameter * 0.96)
       : Math.max(cornerMouth * 0.67, raw.ballDiameter * 1.02);
-    const throatDiagOffset = (rCorner - cornerCut) * diagUnit;
+    const throatDiagOffset =
+      (rCornerEase -
+        cornerCut +
+        dCornerR * (Math.sin(thetaCornerEase) - Math.cos(thetaCornerEase))) *
+      diagUnit;
     const fallDiagDist = Math.max(
-      isTightPyramid ? 0.033 : 0.024,
-      throatDiagOffset + raw.cornerShelfDepth * (isTightPyramid ? 0.55 : 0.25) + fallRadius
+      isTightPyramid ? 0.033 : 0.025,
+      throatDiagOffset + raw.cornerShelfDepth * (isTightPyramid ? 0.55 : 0.28) + fallRadius
     );
     const fallCenterX = cornerX + c.sx * diagUnit * fallDiagDist;
     const fallCenterZ = cornerZ + c.sz * diagUnit * fallDiagDist;
 
+    const effCornerSpan = cornerCut - dCornerR * (Math.cos(thetaCornerEase) + Math.sin(thetaCornerEase)) + dCornerR;
     const sMouth = Math.max(
       raw.ballDiameter * 0.24,
-      (cornerCut - rCorner) * diagUnit * 0.86
+      (effCornerSpan - rCornerEase) * diagUnit * 0.86
     );
     pockets.push({
       id: `pocket_${c.id}`,
       index: c.idx,
       isMiddle: false,
-      mouthX: cornerX - c.sx * cornerCut * 0.42,
-      mouthZ: cornerZ - c.sz * cornerCut * 0.42,
+      mouthX: cornerX - c.sx * effCornerSpan * 0.42,
+      mouthZ: cornerZ - c.sz * effCornerSpan * 0.42,
       fallCenterX,
       fallCenterZ,
       fallRadius,
@@ -365,21 +411,41 @@ export function buildTableBlueprint(
       aimTargetZ: cornerZ - c.sz * diagUnit * sMouth,
     });
 
-    // Unified C1-continuous rounded jaw knuckle arc + C1-tangent throat guide wall (all pocketed tables!)
-    const lcx = c.sx * (hx - cornerCut);
-    const lcz = c.sz * (hz + rCorner);
+    // C1 Two-Radius Compound Jaw on Long Rail:
+    // Stage 1 (`ease_corner_*_long`): gradual rail feathering [0 -> thetaCornerEase] with radius `rCornerEase`
+    // Stage 2 (`arc_corner_*_long`): C1-tangent knuckle nose [thetaCornerEase -> alphaCorner] with radius `rCorner`
+    const lEaseCx = c.sx * (hx - cornerCut);
+    const lEaseCz = c.sz * (hz + rCornerEase);
     const lBaseAngle = Math.atan2(-c.sz, 0);
+    const lMidAngle = Math.atan2(
+      -c.sz * Math.cos(thetaCornerEase),
+      c.sx * Math.sin(thetaCornerEase)
+    );
     const lEndAngle = Math.atan2(
       -c.sz * Math.cos(alphaCorner),
       c.sx * Math.sin(alphaCorner)
     );
+    if (thetaCornerEase > 1e-4) {
+      arcs.push({
+        id: `ease_corner_${c.id}_long`,
+        cushionBankIndex: c.longBank,
+        cx: lEaseCx,
+        cz: lEaseCz,
+        radius: rCornerEase,
+        startAngle: lBaseAngle,
+        endAngle: lMidAngle,
+        isJawKnuckle: false,
+      });
+    }
+    const lcx = lEaseCx + dCornerR * Math.cos(lMidAngle);
+    const lcz = lEaseCz + dCornerR * Math.sin(lMidAngle);
     arcs.push({
       id: `arc_corner_${c.id}_long`,
       cushionBankIndex: c.longBank,
       cx: lcx,
       cz: lcz,
       radius: rCorner,
-      startAngle: lBaseAngle,
+      startAngle: lMidAngle,
       endAngle: lEndAngle,
       isJawKnuckle: true,
     });
@@ -404,20 +470,39 @@ export function buildTableBlueprint(
       )
     );
 
-    const scx = c.sx * (hx + rCorner);
-    const scz = c.sz * (hz - cornerCut);
+    // C1 Two-Radius Compound Jaw on Short Rail:
+    const sEaseCx = c.sx * (hx + rCornerEase);
+    const sEaseCz = c.sz * (hz - cornerCut);
     const sBaseAngle = Math.atan2(0, -c.sx);
+    const sMidAngle = Math.atan2(
+      c.sz * Math.sin(thetaCornerEase),
+      -c.sx * Math.cos(thetaCornerEase)
+    );
     const sEndAngle = Math.atan2(
       c.sz * Math.sin(alphaCorner),
       -c.sx * Math.cos(alphaCorner)
     );
+    if (thetaCornerEase > 1e-4) {
+      arcs.push({
+        id: `ease_corner_${c.id}_short`,
+        cushionBankIndex: c.shortBank,
+        cx: sEaseCx,
+        cz: sEaseCz,
+        radius: rCornerEase,
+        startAngle: sBaseAngle,
+        endAngle: sMidAngle,
+        isJawKnuckle: false,
+      });
+    }
+    const scx = sEaseCx + dCornerR * Math.cos(sMidAngle);
+    const scz = sEaseCz + dCornerR * Math.sin(sMidAngle);
     arcs.push({
       id: `arc_corner_${c.id}_short`,
       cushionBankIndex: c.shortBank,
       cx: scx,
       cz: scz,
       radius: rCorner,
-      startAngle: sBaseAngle,
+      startAngle: sMidAngle,
       endAngle: sEndAngle,
       isJawKnuckle: true,
     });
@@ -455,8 +540,13 @@ export function buildTableBlueprint(
     const fallRadius = isTightPyramidMid
       ? Math.max(middleMouth * 0.61, raw.ballDiameter * 0.96)
       : Math.max(middleMouth * 0.64, raw.ballDiameter * 1.02);
+    const midKnuckleOutwardShift = dMidR * (1 - Math.cos(thetaMidEase));
     const fallCenterZ =
-      midZ + m.sz * (raw.middleShelfDepth * (isTightPyramidMid ? 0.55 : 0.25) + fallRadius);
+      midZ +
+      m.sz *
+        (midKnuckleOutwardShift +
+          raw.middleShelfDepth * (isTightPyramidMid ? 0.55 : 0.28) +
+          fallRadius);
 
     pockets.push({
       id: `pocket_${m.id}`,
@@ -475,20 +565,38 @@ export function buildTableBlueprint(
 
     for (const side of [-1, 1] as const) {
       const bank = side < 0 ? m.leftBank : m.rightBank;
-      const cx = side * middleCut;
-      const cz = m.sz * (hz + rMid);
+      const easeCx = side * middleCut;
+      const easeCz = m.sz * (hz + rMidEase);
       const startAngle = Math.atan2(-m.sz, 0);
+      const midAngle = Math.atan2(
+        -m.sz * Math.cos(thetaMidEase),
+        -side * Math.sin(thetaMidEase)
+      );
       const endAngle = Math.atan2(
         -m.sz * Math.cos(alphaMid),
         -side * Math.sin(alphaMid)
       );
+      if (thetaMidEase > 1e-4) {
+        arcs.push({
+          id: `ease_mid_${m.id}_${side < 0 ? 'L' : 'R'}`,
+          cushionBankIndex: bank,
+          cx: easeCx,
+          cz: easeCz,
+          radius: rMidEase,
+          startAngle,
+          endAngle: midAngle,
+          isJawKnuckle: false,
+        });
+      }
+      const cx = easeCx + dMidR * Math.cos(midAngle);
+      const cz = easeCz + dMidR * Math.sin(midAngle);
       arcs.push({
         id: `arc_mid_${m.id}_${side < 0 ? 'L' : 'R'}`,
         cushionBankIndex: bank,
         cx,
         cz,
         radius: rMid,
-        startAngle,
+        startAngle: midAngle,
         endAngle,
         isJawKnuckle: true,
       });

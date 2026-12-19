@@ -318,6 +318,7 @@ export type PhysicsEventType =
   | 'ball_ball'
   | 'ball_cushion'
   | 'ball_jaw'
+  | 'pocket_hood_slam'
   | 'ball_slate_bounce'
   | 'ball_floor_bounce'
   | 'ball_wall_bounce'
@@ -382,4 +383,10 @@ export interface ShotRecord {
   initialSpinRpm: number;
   isMiscue: boolean;
   summaryText: string;
+  isFoul?: boolean;
+  foulReasonZh?: string | null;
+  foulTimeSec?: number | null;
+  foulPos?: Vec3 | null;
+  foulBallId?: number | null;
+  refereeAuditZh?: string;
 }

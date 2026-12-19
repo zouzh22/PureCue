@@ -895,4 +895,77 @@ describe('PureCue Multi-Discipline Rule Engines & Tactical AI', () => {
     expect(aRules.currentPlayer).toBe(0);
     expect(aRules.ballInHand).toBe('anywhere');
   });
+
+  it('18. Zero phantom fouls: Snooker 1.2ms pack-split secondary colour touch is legal, Heyball break credits head-line crossings, and rollout auto-detects bank-shot called pocket', () => {
+    // (A) Snooker: hitting Red #1 at t=0.1200s and grazing Pink #26 1.0ms later (t=0.1210s) during pack split MUST be legal!
+    const sTable = buildTableBlueprint('snooker15');
+    const sRules = new CueSportRuleEngine(
+      'snooker15',
+      'solo_match',
+      getDefaultRulesForDiscipline('snooker15'),
+      sTable
+    );
+    const sBalls = sRules.startNewFrame(0);
+    const sOut = sRules.evaluateCompletedShot(sBalls, cloneBalls(sBalls), [
+      { time: 0.12, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 2.8, pos: { x: 0.85, y: 0.026, z: 0 } },
+      { time: 0.121, type: 'ball_ball', ballA: 0, ballB: 26, impulseSpeed: 1.4, pos: { x: 0.86, y: 0.026, z: 0 } },
+    ]);
+    expect(sOut.isFoul).toBe(false);
+
+    // (B) Chinese 8-Ball (`heyball`): break shot with 0 balls potted, only 1 rail hit, yet 4 object balls driven across center/head line (x <= 0) is LEGAL!
+    const hTable = buildTableBlueprint('heyball');
+    const hRules = new CueSportRuleEngine(
+      'heyball',
+      'solo_match',
+      getDefaultRulesForDiscipline('heyball'),
+      hTable
+    );
+    const hPre = hRules.startNewFrame(0);
+    const hPost = cloneBalls(hPre);
+    for (const id of [1, 2, 9, 10]) {
+      hPost.find((b) => b.id === id)!.pos.x = -0.18;
+    }
+    const hBreakOut = hRules.evaluateCompletedShot(hPre, hPost, [
+      { time: 0.08, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 4.5, pos: { x: 0.6, y: 0.028, z: 0 } },
+      { time: 0.35, type: 'ball_cushion', ballA: 1, cushionBankIndex: 0, impulseSpeed: 1.2, pos: { x: 0, y: 0.028, z: -0.6 } },
+    ]);
+    expect(hBreakOut.isFoul).toBe(false);
+
+    // (C) Pre-contact cushion kick followed by NO post-contact cushion hit MUST be ruled a no-rail foul,
+    // whereas a post-contact cushion hit at t >= firstContactTime is legal!
+    const kickFail = hRules.evaluateCompletedShot(hPost, cloneBalls(hPost), [
+      { time: 0.12, type: 'ball_cushion', ballA: 0, cushionBankIndex: 0, impulseSpeed: 1.4, pos: { x: 0, y: 0.028, z: -0.6 } },
+      { time: 0.36, type: 'ball_ball', ballA: 0, ballB: 1, impulseSpeed: 0.7, pos: { x: -0.18, y: 0.028, z: 0 } },
+    ]);
+    expect(kickFail.isFoul).toBe(true);
+
+    // (D) 8-Ball cross-side bank shot: `autoUpdateCalledPocketFromAim` with predicted bank path selects the opposite middle pocket!
+    const bankRules = new CueSportRuleEngine(
+      'heyball',
+      'solo_match',
+      getDefaultRulesForDiscipline('heyball'),
+      hTable
+    );
+    const bankBalls = bankRules.startNewFrame(0);
+    bankRules.isBreakShot = false;
+    bankRules.poolOpenTable = false;
+    bankRules.playerGroups = ['solids', 'stripes'];
+    for (const b of bankBalls) {
+      if (b.spec.group === 'solids') b.phase = 'potted';
+    }
+    const cb = bankBalls.find((b) => b.id === 0)!;
+    const eight = bankBalls.find((b) => b.id === 8)!;
+    cb.pos = { x: 0, y: cb.radius, z: 0.25 };
+    eight.pos = { x: 0, y: eight.radius, z: -0.15 };
+    // Shooter aims toward top rail (-Z, where pocket_TM = index 1 sits), banking #8 back into bottom middle pocket_BM (index 4, +Z)!
+    const bm = hTable.pockets[4];
+    const bankPath = [
+      { x: 0, z: -0.15 },
+      { x: 0, z: -hTable.playWidth * 0.5 + 0.03 },
+      { x: 0, z: 0.1 },
+      { x: bm.fallCenterX, z: bm.fallCenterZ },
+    ];
+    bankRules.autoUpdateCalledPocketFromAim(bankBalls, -Math.PI / 2, bankPath, 8);
+    expect(bankRules.calledPocketIndex).toBe(4);
+  });
 });

@@ -85,6 +85,11 @@ final class SilentGameWindow: NSWindow {
 }
 
 final class SilentGameWebView: WKWebView {
+    // Immediately deliver the very first click when switching back from another macOS app!
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        return true
+    }
+
     override func noResponder(for eventSelector: Selector) {
         if eventSelector == #selector(NSResponder.keyDown(with:)) {
             return
@@ -189,12 +194,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        tryAutoRecaptureIfOnLiveTable()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        tryAutoRecaptureIfOnLiveTable()
+    }
+
     func windowDidResignKey(_ notification: Notification) {
         setMouseCapture(false)
     }
 
     func applicationDidResignActive(_ notification: Notification) {
         setMouseCapture(false)
+    }
+
+    private func tryAutoRecaptureIfOnLiveTable() {
+        guard NSApp.isActive, window != nil, window.isKeyWindow, !mouseCaptured, webView != nil else { return }
+        // Only recapture automatically if cursor is currently inside the 3D table content area AND no menu/replay/2D-view/help is open!
+        let mouseInScreen = NSEvent.mouseLocation
+        let contentInWin = webView.convert(webView.bounds, to: nil)
+        let contentOnScreen = window.convertToScreen(contentInWin).insetBy(dx: 12, dy: 18)
+        guard contentOnScreen.contains(mouseInScreen) else { return }
+
+        webView.evaluateJavaScript("""
+        (function() {
+          if (!window.__PURECUE__) return false;
+          var app = window.__PURECUE__.app;
+          if (!app || app.hud.isMenuOpen() || app.replay.isReplaying) return false;
+          if (app.camCtrl.posture === 'overhead_2d' || app.camCtrl.isHelpPinned) return false;
+          return true;
+        })();
+        """) { [weak self] result, _ in
+            Task { @MainActor in
+                if let canLock = result as? Bool, canLock {
+                    self?.setMouseCapture(true)
+                }
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -218,6 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             return
         }
         guard !mouseCaptured else { return }
+        // Never steal the OS cursor if PureCue is currently unfocused in the background!
+        guard NSApp.isActive, window != nil, window.isKeyWindow else { return }
         mouseCaptured = true
         let contentInWin = webView.convert(webView.bounds, to: nil)
         let contentOnScreen = window.convertToScreen(contentInWin)

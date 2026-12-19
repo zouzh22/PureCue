@@ -60,6 +60,8 @@ export function buildTableMeshGroup(
       'HardwoodRail',
       'Featherstrips',
       'PocketLiners',
+      'PocketLeathers',
+      'PocketIrons',
       'Sights',
     ]);
     const toRemove: THREE.Object3D[] = [];
@@ -260,12 +262,12 @@ function createChampionshipTableMaterials(
   });
 
   const pocketLeatherMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0x281912),
-    roughness: 0.52,
+    color: new THREE.Color(0x562b16),
+    roughness: 0.42,
     metalness: 0.04,
-    clearcoat: 0.2,
-    clearcoatRoughness: 0.42,
-    envMapIntensity: 0.9,
+    clearcoat: 0.32,
+    clearcoatRoughness: 0.34,
+    envMapIntensity: 1.25,
   });
 
   const cordStrandMat = new THREE.MeshStandardMaterial({
@@ -495,22 +497,61 @@ function buildParametricFallbackTableGroup(
   railMesh.receiveShadow = true;
   group.add(railMesh);
 
-  // 4. Flush Pocket Liners & Regulation Diamond/Dot Rail Sights
+  // 4. Raised 3D Moulded Saddle-Leather Back-Hoods ("袋口硬邦"), Flush Brass Pocket Plates ("铜口"), Deep Liners & Sights
   if (table.hasPockets) {
     for (const p of table.pockets) {
       const liner = new THREE.Mesh(
         new THREE.CylinderGeometry(
           p.fallRadius + 0.002,
-          p.fallRadius * 0.92,
-          0.09,
+          p.fallRadius * 0.9,
+          0.145,
           32,
           1,
           true
         ),
         mats.pocketInteriorMat
       );
-      liner.position.set(p.fallCenterX, -0.045, p.fallCenterZ);
+      liner.position.set(p.fallCenterX, -0.075, p.fallCenterZ);
       group.add(liner);
+
+      const outAng = p.isMiddle
+        ? Math.atan2(p.fallCenterZ >= 0 ? 1 : -1, 0)
+        : Math.atan2(p.fallCenterZ >= 0 ? 1 : -1, p.fallCenterX >= 0 ? 1 : -1);
+      const halfArc = p.isMiddle ? Math.PI * 0.54 : Math.PI * 0.65;
+
+      // Sculpted raised 3D cowhide leather pocket impact hood (+11.5mm above railTopY!)
+      const hoodGeom = buildRaisedPocketHoodGeometry(
+        p.fallCenterX,
+        p.fallCenterZ,
+        p.fallRadius + 0.0004,
+        p.fallRadius + 0.0138,
+        -0.068,
+        railTopY,
+        outAng - halfArc - 0.05,
+        outAng + halfArc + 0.05,
+        0.0093
+      );
+      const hoodMesh = new THREE.Mesh(hoodGeom, mats.pocketLeatherMat);
+      hoodMesh.castShadow = true;
+      hoodMesh.receiveShadow = true;
+      group.add(hoodMesh);
+
+      // Flush outer machined brass horseshoe pocket plate wrapping around the leather hood base
+      const ironGeom = buildRaisedPocketHoodGeometry(
+        p.fallCenterX,
+        p.fallCenterZ,
+        p.fallRadius + 0.0132,
+        p.fallRadius + 0.0315,
+        railTopY - 0.004,
+        railTopY,
+        outAng - halfArc,
+        outAng + halfArc,
+        0.0
+      );
+      const ironMesh = new THREE.Mesh(ironGeom, mats.metalCastingMat);
+      ironMesh.castShadow = true;
+      ironMesh.receiveShadow = true;
+      group.add(ironMesh);
     }
   }
 
@@ -574,16 +615,27 @@ function buildCoplanarCushionBankMesh(
   const jawSegs = table.segments.filter(
     (s) => s.cushionBankIndex === bankIdx && s.isJawFacing
   );
-  const startArc = bankArcs.find((a) => proj(a.cx, a.cz) < sLen * 0.35);
-  const endArc = bankArcs.find((a) => proj(a.cx, a.cz) > sLen * 0.65);
-  const startJaw = jawSegs.find((j) => proj(j.ax, j.az) < sLen * 0.35);
-  const endJaw = jawSegs.find((j) => proj(j.ax, j.az) > sLen * 0.65);
+  const arcMidProj = (a: CushionArc2D) => {
+    let sp = (a.endAngle - a.startAngle) % (Math.PI * 2);
+    if (sp > Math.PI) sp -= Math.PI * 2;
+    if (sp < -Math.PI) sp += Math.PI * 2;
+    const mid = a.startAngle + sp * 0.5;
+    return proj(a.cx + Math.cos(mid) * a.radius, a.cz + Math.sin(mid) * a.radius);
+  };
+  const startArcs = bankArcs
+    .filter((a) => arcMidProj(a) < sLen * 0.4)
+    .sort((a, b) => arcMidProj(a) - arcMidProj(b)); // from deep knuckle -> ease -> mainSeg.a
+  const endArcs = bankArcs
+    .filter((a) => arcMidProj(a) > sLen * 0.6)
+    .sort((a, b) => arcMidProj(a) - arcMidProj(b)); // from mainSeg.b -> ease -> deep knuckle
+  const startJaw = jawSegs.find((j) => proj(j.ax, j.az) < sLen * 0.4);
+  const endJaw = jawSegs.find((j) => proj(j.ax, j.az) > sLen * 0.6);
 
   const sampleArc = (arc: CushionArc2D, nearStart: boolean): SpinePt[] => {
     let span = (arc.endAngle - arc.startAngle) % (Math.PI * 2);
     if (span > Math.PI) span -= Math.PI * 2;
     if (span < -Math.PI) span += Math.PI * 2;
-    const steps = 24;
+    const steps = arc.isJawKnuckle ? 20 : 12;
     const out: SpinePt[] = [];
     for (let i = 0; i <= steps; i++) {
       const frac = nearStart ? 1 - i / steps : i / steps;
@@ -598,8 +650,11 @@ function buildCoplanarCushionBankMesh(
   const nodes: SpinePt[] = [];
   if (table.hasPockets) {
     if (startJaw) nodes.push({ x: startJaw.bx, z: startJaw.bz, nx: startJaw.nx, nz: startJaw.nz });
-    if (startArc) nodes.push(...sampleArc(startArc, true));
-    else nodes.push({ x: mainSeg.ax, z: mainSeg.az, nx: mainSeg.nx, nz: mainSeg.nz });
+    if (startArcs.length > 0) {
+      for (const sa of startArcs) nodes.push(...sampleArc(sa, true));
+    } else {
+      nodes.push({ x: mainSeg.ax, z: mainSeg.az, nx: mainSeg.nx, nz: mainSeg.nz });
+    }
     for (let k = 1; k < 8; k++) {
       const u = k / 8;
       nodes.push({
@@ -609,8 +664,11 @@ function buildCoplanarCushionBankMesh(
         nz: mainSeg.nz,
       });
     }
-    if (endArc) nodes.push(...sampleArc(endArc, false));
-    else nodes.push({ x: mainSeg.bx, z: mainSeg.bz, nx: mainSeg.nx, nz: mainSeg.nz });
+    if (endArcs.length > 0) {
+      for (const ea of endArcs) nodes.push(...sampleArc(ea, false));
+    } else {
+      nodes.push({ x: mainSeg.bx, z: mainSeg.bz, nx: mainSeg.nx, nz: mainSeg.nz });
+    }
     if (endJaw) nodes.push({ x: endJaw.bx, z: endJaw.bz, nx: endJaw.nx, nz: endJaw.nz });
   } else {
     const s2 = Math.SQRT2;
@@ -722,6 +780,58 @@ function buildCoplanarCushionBankMesh(
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+function buildRaisedPocketHoodGeometry(
+  cx: number,
+  cz: number,
+  rIn: number,
+  rOut: number,
+  yBot: number,
+  railTopY: number,
+  startAng: number,
+  endAng: number,
+  archRiseM: number
+): THREE.BufferGeometry {
+  const steps = 32;
+  const m = 6;
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const rMid = (rIn + rOut) * 0.5;
+  const b = Math.min(0.0028, (rOut - rIn) * 0.35);
+
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const ang = startAng + (endAng - startAng) * u;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const arch = archRiseM > 0 ? Math.pow(Math.max(0, Math.sin(Math.PI * u)), 0.75) : 0;
+    const yTop = railTopY + (archRiseM > 0 ? 0.0022 + archRiseM * arch : 0.0018);
+    const ring: Array<[number, number]> = [
+      [rIn, yBot],
+      [rIn, yTop - b],
+      [rMid, yTop],
+      [rOut, yTop - b],
+      [rOut, Math.max(yBot, railTopY)],
+      [rOut, yBot],
+    ];
+    for (const [pr, py] of ring) {
+      positions.push(cx + ca * pr, py, cz + sa * pr);
+    }
+  }
+  for (let i = 0; i < steps; i++) {
+    const a = i * m;
+    const bRow = (i + 1) * m;
+    for (let k = 0; k < m; k++) {
+      const kn = (k + 1) % m;
+      indices.push(a + k, bRow + k, a + kn, a + kn, bRow + k, bRow + kn);
+    }
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return geom;
 }
 
 function addRoundedRectToShape(

@@ -53,8 +53,8 @@ export function applyCueStrike(
     uy /= uMag;
   }
 
-  // Physical offset in meters (up to 0.80 * R)
-  const maxPhysicalRatio = 0.8;
+  // Physical offset in meters (up to 0.70 * R across the [-1, 1] spin reticle so 100%-chalked leather playing tips never miscue!)
+  const maxPhysicalRatio = 0.7;
   const a = ux * maxPhysicalRatio * R; // lateral offset (+right, -left)
   const b = uy * maxPhysicalRatio * R; // cue-up offset (+top/follow, -bottom/draw)
   const offsetRatio = Math.hypot(a, b) / R;

@@ -110,7 +110,7 @@ function findCushionContacts(
       nx,
       nz,
       bankIndex: arc.cushionBankIndex,
-      isJaw: arc.isJawKnuckle,
+      isJaw: arc.isJawKnuckle || arc.id.startsWith('ease_'),
     });
   }
 
@@ -302,7 +302,8 @@ export function resolveCushionCollisions(
 
   const eventKey = ball.id * 100 + (c.isJaw ? 50 + c.bankIndex : c.bankIndex);
   const prevT = lastCushionEventTime.get(eventKey) ?? -1;
-  if (simTime - prevT > 0.0035 && approachSpeed > 0.02) {
+  // Record even gentle post-contact cushion kisses (> 0.1 mm/s) so soft safety shots never trigger phantom no-rail fouls!
+  if (simTime - prevT > 0.0035 && approachSpeed > 0.0001) {
     lastCushionEventTime.set(eventKey, simTime);
     events.push({
       time: simTime,

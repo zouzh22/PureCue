@@ -102,7 +102,9 @@ function applyPairImpulse(
 
   const pairKey = a.id < b.id ? a.id * 1000 + b.id : b.id * 1000 + a.id;
   const prevT = lastPairEventTime.get(pairKey) ?? -1;
-  if (simTime - prevT > 0.006 && -vn > 0.015) {
+  // Record even feather-thin physical contacts (-vn > 0.1 mm/s) for exact referee foul/first-hit ruling
+  // (acousticSynth filters audible clicks separately at >= 18 mm/s!)
+  if (simTime - prevT > 0.006 && -vn > 0.0001) {
     lastPairEventTime.set(pairKey, simTime);
     events.push({
       time: simTime,
@@ -146,10 +148,22 @@ export function resolveBallCollisions(
 
     for (let i = 0; i < n; i++) {
       const a = balls[i];
-      if (a.phase === 'potted' || a.phase === 'off_table') continue;
+      if (
+        a.phase === 'potted' ||
+        a.phase === 'off_table' ||
+        (a.phase === 'falling_pocket' && a.pos.y < -a.radius * 0.45)
+      ) {
+        continue;
+      }
       for (let j = i + 1; j < n; j++) {
         const b = balls[j];
-        if (b.phase === 'potted' || b.phase === 'off_table') continue;
+        if (
+          b.phase === 'potted' ||
+          b.phase === 'off_table' ||
+          (b.phase === 'falling_pocket' && b.pos.y < -b.radius * 0.45)
+        ) {
+          continue;
+        }
 
         const minDist = a.radius + b.radius;
         const thresh = minDist + CONTACT_SLOP;
@@ -188,6 +202,11 @@ export function resolveBallCollisions(
     }
 
     if (active.length === 0) break;
+    // Order simultaneous contacts in the same 0.5ms substep by deepest geometric penetration (earliest TOI)
+    // so first-hit referee checks never suffer from ball-ID ordering bias!
+    if (active.length > 1) {
+      active.sort((c1, c2) => c2.overlap - c1.overlap);
+    }
 
     let anyImpulse = false;
     for (let k = 0; k < active.length; k++) {
@@ -240,12 +259,24 @@ export function resolveBallCollisions(
     for (let stepI = 0; stepI < n; stepI++) {
       const i = rev ? n - 1 - stepI : stepI;
       const a = balls[i];
-      if (a.phase === 'potted' || a.phase === 'off_table') continue;
+      if (
+        a.phase === 'potted' ||
+        a.phase === 'off_table' ||
+        (a.phase === 'falling_pocket' && a.pos.y < -a.radius * 0.45)
+      ) {
+        continue;
+      }
 
       for (let stepJ = stepI + 1; stepJ < n; stepJ++) {
         const j = rev ? n - 1 - stepJ : stepJ;
         const b = balls[j];
-        if (b.phase === 'potted' || b.phase === 'off_table') continue;
+        if (
+          b.phase === 'potted' ||
+          b.phase === 'off_table' ||
+          (b.phase === 'falling_pocket' && b.pos.y < -b.radius * 0.45)
+        ) {
+          continue;
+        }
 
         const minDist = a.radius + b.radius;
         const dx = b.pos.x - a.pos.x;

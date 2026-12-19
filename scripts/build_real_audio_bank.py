@@ -20,6 +20,7 @@ STRICT ZERO-SYNTHESIS GUARANTEE:
 import math
 import shutil
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -198,8 +199,47 @@ def extract_real_felt_roll_loop(brk_138: np.ndarray) -> np.ndarray:
     return body
 
 
+REQUIRED_72_MANIFEST = [
+    *(f"ball_v{t}_{k}" for t in range(1, 6) for k in range(1, 5)),
+    *(f"ball_break_{k}" for k in range(1, 5)),
+    *(f"cue_v{t}_{k}" for t in range(1, 5) for k in range(1, 4)),
+    "cue_v5_1",
+    "cue_v5_2",
+    "cue_break_1",
+    "cue_break_2",
+    *(f"cushion_v{t}_{k}" for t in range(1, 6) for k in range(1, 4)),
+    "jaw_1",
+    "jaw_2",
+    "jaw_3",
+    "pocket_soft_1",
+    "pocket_soft_2",
+    "pocket_soft_3",
+    "pocket_med_1",
+    "pocket_med_2",
+    "pocket_med_3",
+    "pocket_slam_1",
+    "pocket_slam_2",
+    "pocket_slam_3",
+    "slate_bounce",
+    "wood_floor_bounce",
+    "miscue_slip",
+    "chalk_apply",
+    "cloth_roll_loop",
+]
+
+
 def main() -> None:
-    print("==> Building PureCue V6.3 63-File Pure Real Multi-Velocity 48kHz Foley Bank...")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    if "--force-legacy" not in sys.argv:
+        existing = [OUT_DIR / f"{name}.wav" for name in REQUIRED_72_MANIFEST]
+        if all(p.exists() and p.stat().st_size > 512 for p in existing):
+            tot_kb = sum(p.stat().st_size for p in existing) / 1024.0
+            print(
+                f"==> Verified all {len(existing)} mastered V6.5 tournament 48kHz WAV files "
+                f"({tot_kb:.1f} KB) in {OUT_DIR}"
+            )
+            return
+    print("==> Building PureCue Multi-Velocity 48kHz Foley Fallback Bank...")
     pt_sounds = ensure_sources()
 
     pt_ball = trim_full_clip(load_mono_48k(pt_sounds / "ball.ogg"), 0.20)

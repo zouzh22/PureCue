@@ -174,15 +174,15 @@ async function main() {
         undoBlockedInRuledMatch,
       };
     });
-    console.log('[ASSERT V6.3 MATTE CLOTH, 11.0cm EYE, 63 WAVS & UX]', JSON.stringify(heyballAudit));
+    console.log('[ASSERT V6.5 MATTE CLOTH, 7.8cm EYE, 72 WAVS & UX]', JSON.stringify(heyballAudit));
     if (
-      heyballAudit.manifestLen !== 63 ||
-      heyballAudit.validWavs !== 63 ||
+      heyballAudit.manifestLen !== 72 ||
+      heyballAudit.validWavs !== 72 ||
       heyballAudit.clothRGB[0] > 85 ||
       heyballAudit.clothRGB[1] < heyballAudit.clothRGB[0] * 1.9 ||
-      heyballAudit.midTableEyeCm < 10.7 ||
-      heyballAudit.midTableEyeCm > 11.4 ||
-      heyballAudit.breakEyeAboveCueBallCm > 16.0 ||
+      heyballAudit.midTableEyeCm < 7.4 ||
+      heyballAudit.midTableEyeCm > 8.2 ||
+      heyballAudit.breakEyeAboveCueBallCm > 14.5 ||
       heyballAudit.playerNames[0] !== 'Alice' ||
       heyballAudit.playerNames[1] !== 'Bob' ||
       heyballAudit.hasOldRealName ||
@@ -190,7 +190,7 @@ async function main() {
       !heyballAudit.panMovedOnS ||
       !heyballAudit.undoBlockedInRuledMatch
     ) {
-      throw new Error(`V6.3 Heyball / Cloth / Audio / UX audit failed: ${JSON.stringify(heyballAudit)}`);
+      throw new Error(`V6.5 Heyball / Cloth / Audio / UX audit failed: ${JSON.stringify(heyballAudit)}`);
     }
     await snap(page, cdp, 'v6_3_matte_cloth_12_6cm_alice_bob.png');
 
@@ -965,6 +965,189 @@ async function main() {
       app.hud['closeModal']();
       app.restartCurrentFrameFresh();
     });
+
+    // =========================================================================
+    // 11B. V6.5 BINARY `G` TOGGLE, IN-RANGE `S` PITCH + MICRO-LOOK RETENTION, & REPLAY FOUL ANNOTATION
+    // =========================================================================
+    const v65UxAndFoulReplay = await page.evaluate(async () => {
+      const app = window.__PURECUE__.app;
+      const hey = app.rooms.find((r) => r.roomId === 'room_heyball_club');
+      hey.rules.shotClockSeconds = 0;
+      app.enterRoom(hey);
+
+      // 1) Customize aimPreset to 'corridor_drill', press G -> 'off', press G again -> MUST restore 'corridor_drill'!
+      app.hud['actions'].onUpdateTrainingAids({
+        ...app.trainingAids,
+        aimPreset: 'corridor_drill',
+        aimLineLengthM: 2.35,
+      });
+      app.camCtrl['callbacks'].onCycleAimAidPreset();
+      const presetAfterFirstG = app.trainingAids.aimPreset;
+      app.camCtrl['callbacks'].onCycleAimAidPreset();
+      const presetAfterSecondG = app.trainingAids.aimPreset;
+      const lengthRestoredAfterG = app.trainingAids.aimLineLengthM;
+
+      // 2) S-stance in-range pitch preservation (`aimPitchDeltaDeg <= 13.5` kept, `> 13.5` pulled to 0)
+      //    + intra-shot micro-look preserved after mouse release, reset back to 0 on next turn!
+      app.camCtrl.aimPitchDeltaDeg = 6.2;
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS' }));
+      for (let k = 0; k < 10; k++) {
+        app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      }
+      const inRangePitchPreservedOnS = Math.abs(app.camCtrl.aimPitchDeltaDeg - 6.2) < 0.05;
+      app.camCtrl.isLmbHeld = true;
+      app.camCtrl.handleMouseDelta(120, -90);
+      const microYawDuringHold = app.camCtrl.headMicroYawRad;
+      const microPitchDuringHold = app.camCtrl.headMicroPitchDeg;
+      app.camCtrl.isLmbHeld = false;
+      for (let k = 0; k < 25; k++) {
+        app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      }
+      const microPreservedOnMouseUp =
+        Math.abs(app.camCtrl.headMicroYawRad - microYawDuringHold) < 1e-6 &&
+        Math.abs(app.camCtrl.headMicroPitchDeg - microPitchDuringHold) < 1e-6 &&
+        Math.abs(microYawDuringHold) > 0.01;
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyS' }));
+      app.camCtrl.resetSpinAndElevation();
+      const microClearedNextTurn =
+        app.camCtrl.headMicroYawRad === 0 && app.camCtrl.headMicroPitchDeg === 0;
+
+      // Standing high up (`aimPitchDeltaDeg = 22° > 13.5°`): pressing S smoothly pulls down into standard range!
+      app.camCtrl.aimPitchDeltaDeg = 22.0;
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS' }));
+      for (let k = 0; k < 35; k++) {
+        app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      }
+      const highPitchPulledToZeroOnS = app.camCtrl.aimPitchDeltaDeg < 1.0;
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyS' }));
+
+      // 3) Deliberately shoot an empty-table miss foul (aim away toward top-left baulk cushion) and open Replay (P)
+      app.rules.isBreakShot = false;
+      app.rules.ballInHand = false;
+      app.camCtrl.aimAzimuthRad = Math.PI * 0.85;
+      app['fireLiveShot'](1.55, 0);
+      for (let i = 0; i < 600 && app.physics.isRunning(); i++) {
+        app.physics.stepRealtime(0.02);
+      }
+      app['handleShotSettled']();
+
+      app.hud['actions'].onOpenReplay();
+      app.replay.setCameraMode('broadcast', app.table);
+      const jumpBtnBefore = document.querySelector('#rp-jump-foul');
+      app['updateLiveHudFrame'](performance.now(), 0);
+      const jumpBtn = document.querySelector('#rp-jump-foul');
+      jumpBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const frameBalls = app.replay.update(0.016, app.sceneMgr.camera, app.table);
+      if (frameBalls) {
+        app.sceneMgr.ballRenderer.syncFromReplayFrame(frameBalls, app.table);
+      }
+      const activeRec = app.replay.activeRecord;
+      app.sceneMgr.ballRenderer.updateReplayFoulMarker(
+        Boolean(activeRec?.isFoul && activeRec?.foulPos),
+        activeRec?.foulPos ?? null,
+        true,
+        performance.now() * 0.001
+      );
+      app['updateLiveHudFrame'](performance.now(), 0);
+      app.sceneMgr.render();
+
+      const foulBanner = document.querySelector('#rp-foul-banner');
+      const foulPin = document.querySelector('.replay-foul-pin');
+      void jumpBtnBefore;
+      return {
+        presetAfterFirstG,
+        presetAfterSecondG,
+        lengthRestoredAfterG,
+        inRangePitchPreservedOnS,
+        microPreservedOnMouseUp,
+        microClearedNextTurn,
+        highPitchPulledToZeroOnS,
+        recIsFoul: Boolean(activeRec?.isFoul),
+        foulReasonZh: activeRec?.foulReasonZh ?? null,
+        refereeAuditZh: activeRec?.refereeAuditZh ?? null,
+        hasFoulBanner: foulBanner !== null,
+        hasJumpBtn: jumpBtn !== null,
+        hasFoulPin: foulPin !== null,
+        foulMarkerVisible3D: app.sceneMgr.ballRenderer['foulMarkerGroup'].visible,
+      };
+    });
+    console.log('[ASSERT V6.5 G-TOGGLE, S-MICRO-LOOK & REPLAY FOUL ANNOTATION]', JSON.stringify(v65UxAndFoulReplay));
+    if (
+      v65UxAndFoulReplay.presetAfterFirstG !== 'off' ||
+      v65UxAndFoulReplay.presetAfterSecondG !== 'corridor_drill' ||
+      Math.abs(v65UxAndFoulReplay.lengthRestoredAfterG - 2.35) > 0.01 ||
+      !v65UxAndFoulReplay.inRangePitchPreservedOnS ||
+      !v65UxAndFoulReplay.microPreservedOnMouseUp ||
+      !v65UxAndFoulReplay.microClearedNextTurn ||
+      !v65UxAndFoulReplay.highPitchPulledToZeroOnS ||
+      !v65UxAndFoulReplay.recIsFoul ||
+      !v65UxAndFoulReplay.hasFoulBanner ||
+      !v65UxAndFoulReplay.hasJumpBtn ||
+      !v65UxAndFoulReplay.hasFoulPin ||
+      !v65UxAndFoulReplay.foulMarkerVisible3D
+    ) {
+      throw new Error(`V6.5 UX & Foul Replay audit failed: ${JSON.stringify(v65UxAndFoulReplay)}`);
+    }
+    await snap(page, cdp, 'v6_5_replay_foul_annotation.png');
+    await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      app['closeReplayCleanly']();
+      app.restartCurrentFrameFresh();
+    });
+
+    // =========================================================================
+    // 11C. V6.5 MACRO CLOSE-UP OF COMPOUND POCKET JAW & RAISED 3D LEATHER BACK-HOOD ("袋口硬邦")
+    // =========================================================================
+    const pocketHoodAudit = await page.evaluate(async () => {
+      const app = window.__PURECUE__.app;
+      const hey = app.rooms.find((r) => r.roomId === 'room_heyball_club');
+      app.enterRoom(hey);
+      await window.__PURECUE__.whenAssetsIdle();
+
+      const tr = app.table.pockets.find((p) => p.id === 'pocket_TR');
+      const noseY = app.table.cushionNoseHeightRatio * app.table.ballDiameter;
+      const railTopY = noseY + 0.0115;
+
+      let leatherMaxY = -1;
+      let ironMaxY = -1;
+      app.sceneMgr.tableGroup.traverse((o) => {
+        if (o.name === 'PocketLeathers' && o.geometry) {
+          o.geometry.computeBoundingBox();
+          leatherMaxY = Math.max(leatherMaxY, o.geometry.boundingBox.max.y);
+        }
+        if (o.name === 'PocketIrons' && o.geometry) {
+          o.geometry.computeBoundingBox();
+          ironMaxY = Math.max(ironMaxY, o.geometry.boundingBox.max.y);
+        }
+      });
+
+      // Aim camera directly at top-right corner pocket (`pocket_TR`) from ~34cm away at grazing 22° angle
+      // so compound jaw curves, flush brass plate, raised cowhide leather back-hood ("硬邦"), and deep liner are crystal clear!
+      app.sceneMgr.cueRenderer.root.visible = false;
+      app.sceneMgr.ballRenderer.setGuidesVisible(false);
+      app.sceneMgr.camera.fov = 38;
+      app.sceneMgr.camera.updateProjectionMatrix();
+      app.sceneMgr.camera.position.set(tr.fallCenterX - 0.25, railTopY + 0.125, tr.fallCenterZ + 0.24);
+      app.sceneMgr.camera.lookAt(tr.fallCenterX - 0.01, railTopY - 0.008, tr.fallCenterZ + 0.01);
+      app.sceneMgr.render();
+
+      return {
+        railTopY: Number(railTopY.toFixed(4)),
+        leatherMaxY: Number(leatherMaxY.toFixed(4)),
+        leatherRiseAboveRailMm: Number(((leatherMaxY - railTopY) * 1000).toFixed(2)),
+        ironMaxY: Number(ironMaxY.toFixed(4)),
+        compoundArcCount: app.table.arcs.length,
+      };
+    });
+    console.log('[ASSERT V6.5 POCKET COMPOUND JAW & RAISED 3D LEATHER HOOD]', JSON.stringify(pocketHoodAudit));
+    if (
+      pocketHoodAudit.leatherRiseAboveRailMm < 8.5 ||
+      pocketHoodAudit.leatherRiseAboveRailMm > 15.0 ||
+      pocketHoodAudit.compoundArcCount !== 24
+    ) {
+      throw new Error(`Pocket leather back-hood CAD audit failed: ${JSON.stringify(pocketHoodAudit)}`);
+    }
+    await snap(page, cdp, 'v6_5_pocket_compound_jaw_and_leather_hood.png');
 
     // =========================================================================
     // 12. V6.4 ZERO-LEAK GPU/WEBGL STRESS TEST (20x CUE ARMORY + 10x ROOM/CLOTH REBUILD)

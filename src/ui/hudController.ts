@@ -463,7 +463,7 @@ const UNIFIED_KEYBIND_GROUPS: Array<{
     items: [
       ['按住 E + 鼠标', '高低左右打点 (双击归零)'],
       ['按住 B + 鼠标', '抬杆跳球/扎杆 (双击归零)'],
-      ['G / X', '切换辅助线 / 擦巧克'],
+      ['G / X', '开关辅助线 / 擦巧克'],
       ['K / 1-4', '打开球杆库 / 快速切杆'],
     ],
   },
@@ -1383,11 +1383,35 @@ export class StudioHUDController {
     ];
     const speeds = [0.15, 0.25, 0.5, 1.0, 2.0];
     // Only rebuild DOM when switching to a different shot record; update pause, speed & camera active states in-place so `#rp-scrub` is NEVER destroyed!
-    const sig = `${rec.shotNumber}_${rec.duration.toFixed(3)}`;
+    const sig = `${rec.shotNumber}_${rec.duration.toFixed(3)}_${rec.isFoul ? 'F' : 'L'}`;
 
     if (this.replayBarEl.dataset.sig !== sig) {
       this.replayBarEl.dataset.sig = sig;
+      const durSafe = Math.max(0.1, rec.duration);
+      const foulT =
+        rec.isFoul && rec.foulTimeSec !== null && rec.foulTimeSec !== undefined
+          ? Math.max(0, Math.min(durSafe, rec.foulTimeSec))
+          : null;
+      const foulPct = foulT !== null ? ((foulT / durSafe) * 100).toFixed(2) : null;
+      const foulBannerHTML = rec.isFoul
+        ? `<div class="replay-foul-banner" id="rp-foul-banner">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+              <span class="replay-foul-badge">犯规标注</span>
+              <span class="replay-foul-reason">${escapeHtml(rec.foulReasonZh || rec.summaryText || '犯规')}</span>
+              ${rec.refereeAuditZh ? `<span class="replay-foul-audit">${escapeHtml(rec.refereeAuditZh)}</span>` : ''}
+            </div>
+            ${
+              foulT !== null
+                ? `<button class="replay-foul-jump-btn" id="rp-jump-foul" title="定位到犯规发生时刻">跳至犯规点 (${foulT.toFixed(2)}s)</button>`
+                : ''
+            }
+          </div>`
+        : rec.refereeAuditZh
+          ? `<div class="replay-legal-audit" id="rp-legal-audit">${escapeHtml(rec.refereeAuditZh)}</div>`
+          : '';
+
       this.replayBarEl.innerHTML = `
+        ${foulBannerHTML}
         <div class="replay-row">
           <div style="display:flex;gap:5px;align-items:center;">
             <button class="hud-btn primary" id="rp-play" title="播放 / 暂停 (Space)" style="display:inline-flex;align-items:center;justify-content:center;min-width:34px;">${replay.isPaused ? SVG_ICON_PLAY : SVG_ICON_PAUSE}</button>
@@ -1413,10 +1437,19 @@ export class StudioHUDController {
         </div>
         <div class="replay-row">
           <span id="rp-clock" style="font-size:11px;color:#94a3b8;min-width:85px;"></span>
-          <input type="range" id="rp-scrub" min="0" max="${Math.max(0.1, rec.duration).toFixed(3)}" step="0.005" value="${replay.currentTime.toFixed(3)}" style="flex:1;accent-color:#38bdf8;cursor:pointer;" />
+          <div class="replay-scrub-wrap">
+            <input type="range" id="rp-scrub" min="0" max="${durSafe.toFixed(3)}" step="0.005" value="${replay.currentTime.toFixed(3)}" style="accent-color:${rec.isFoul ? '#fb7185' : '#38bdf8'};cursor:pointer;" />
+            ${foulPct !== null ? `<span class="replay-foul-pin" style="left:${foulPct}%;" title="犯规发生时刻 ${foulT!.toFixed(2)}s"></span>` : ''}
+          </div>
           <span class="replay-cam-tip">左键拖拽旋转 · 右键/WASD平移 · 滚轮缩放</span>
         </div>
       `;
+
+      this.replayBarEl.querySelector('#rp-jump-foul')?.addEventListener('click', () => {
+        if (foulT !== null) {
+          this.actions.onReplaySeek(Math.max(0, foulT - 0.04));
+        }
+      });
 
       this.replayBarEl.querySelector('#rp-play')!.addEventListener('click', () =>
         this.actions.onReplayTogglePause()

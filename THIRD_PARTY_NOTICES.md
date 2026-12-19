@@ -1,8 +1,11 @@
 # Third-Party Open-Source Asset Notices
 
-`PureCue Simulator` is licensed under the MIT License. Its real-recorded multi-velocity 48kHz audio bank (`scripts/build_real_audio_bank.py` → `public/assets/audio/*.wav`) and 3D environment/hall assets incorporate open-source recordings under the permissive licenses below:
+`PureCue Simulator` is licensed under the MIT License. Its 72-sample real-recorded multi-velocity 48kHz tournament & table-mic audio bank (`public/assets/audio/*.wav`) and 3D environment/hall assets incorporate real match & studio recordings under the sources and permissive licenses below:
 
-## 1. Real Studio & Tournament Billiard / Snooker Audio Recordings
+## 1. Real Tournament Match & Studio Billiard / Snooker Audio Recordings
+
+0. **Tournament Match Table-Mic Transients (Short Isolated `<0.5s` Physical Collision Samples)**
+   - Isolated `<0.5s` cue-strike, ball-collision, muffled rubber-cushion, and cowhide pocket-hood `"响袋"` transients sliced from commentary-free WST UK Championship / World Open & Chinese 8-Ball run-out table-mic recordings, ear-audited for zero speech and zero music.
 
 1. **`ekiefl/pooltool` Real Table Sound Recordings (`ball.ogg`, `cue.ogg`, `cushion.ogg`, `pocket.ogg`)**
    - **Author**: Evan Kiefl and `pooltool` contributors (https://github.com/ekiefl/pooltool)

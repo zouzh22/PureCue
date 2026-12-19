@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { CUE_PRESETS, getDefaultCueForDiscipline, getDefaultTableConditions } from '../../core/equipment';
+import {
+  CLOTH_PHYSICS,
+  CUE_PRESETS,
+  getDefaultCueForDiscipline,
+  getDefaultTableConditions,
+} from '../../core/equipment';
 import { buildTableBlueprint, createBallSpecsForDiscipline } from '../../core/tables';
 import { BallState } from '../../core/types';
 import { BilliardPhysicsEngine } from '../engine';
@@ -36,21 +41,25 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
         elevationDeg: 0,
         tipOffsetX: 0,
         tipOffsetY: 0,
-        cueSpeedMs: 0.72,
+        cueSpeedMs: 0.56,
       },
       cue,
       true
     );
 
-    // Exact closed-form theoretical stopping distance: d = v0^2 * (12/(49*mu_s*g) + 25/(98*mu_r*g))
+    // Theoretical stopping distance: d = v0^2 * (12/(49*mu_s*g) + 25/(98*mu_r*g)), slightly shortened (~1.5%)
+    // by C^1 low-speed viscoelastic wool dwell creep (< 0.10 m/s) and Reynolds aerodynamic drag (k_air * v^2)
     const v0 = res.strikeResult.initialSpeedMs;
-    const expectedDist =
-      v0 * v0 * (12 / (49 * 0.185 * 9.81) + 25 / (98 * 0.016 * 9.81));
+    const cloth = CLOTH_PHYSICS[cond.clothSpeed];
+    const idealLinearDist =
+      v0 * v0 * (12 / (49 * cloth.slidingFriction * 9.81) + 25 / (98 * cloth.rollingFriction * 9.81));
+    const actualDist = res.postBalls[0].pos.x - -0.9;
 
     expect(res.strikeResult.isMiscue).toBe(false);
     expect(res.strikeResult.squirtAngleRad).toBeCloseTo(0, 6);
     expect(res.events.some((e) => e.type === 'ball_cushion')).toBe(false);
-    expect(res.postBalls[0].pos.x - -0.9).toBeCloseTo(expectedDist, 2);
+    expect(actualDist).toBeGreaterThan(idealLinearDist * 0.96);
+    expect(actualDist).toBeLessThan(idealLinearDist * 1.005);
     expect(Math.abs(res.postBalls[0].pos.z)).toBeLessThan(1e-5);
     expect(res.postBalls[0].phase).toBe('stationary');
   });
@@ -785,5 +794,135 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     );
     expect(Math.abs(distAtImpact - table.ballDiameter)).toBeLessThan(0.00005);
     expect(pred.targetBallPath.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('23. Experimental rolling tribology regimes (aerodynamic v^2, constant hysteretic p=0, viscoelastic dwell creep, directional nap), zero phantom miscue at full reticle spin, feather-contact events & pocket hood slam', () => {
+    // (A) Measure rolling deceleration -dv/dt across high, mid, and ultra-low speed regimes on tournament worsted cloth
+    const table = buildTableBlueprint('heyball');
+    const cond = getDefaultTableConditions('heyball');
+    const cloth = CLOTH_PHYSICS[cond.clothSpeed];
+    const R = table.ballDiameter * 0.5;
+    const measureDecelAtSpeed = (speed: number) => {
+      const eng = new BilliardPhysicsEngine(table, cond);
+      const b = makeBall(0, -0.5, 0, table.ballDiameter, table.ballMass);
+      b.phase = 'rolling';
+      b.vel = { x: speed, y: 0, z: 0 };
+      b.angVel = { x: 0, y: 0, z: -speed / R };
+      eng.setBalls([b]);
+      eng.stepRealtime(0.0005);
+      return (speed - eng.balls[0].vel.x) / 0.0005;
+    };
+
+    const decelMid = measureDecelAtSpeed(1.0); // Pure p = 0 regime (+ ~0.0028 m/s^2 air drag)
+    const decelHigh = measureDecelAtSpeed(4.0); // High-speed Reynolds quadratic air drag adds ~0.045 m/s^2
+    const decelCreep = measureDecelAtSpeed(0.03); // Low-speed viscoelastic wool dwell creep (< 0.10 m/s)
+
+    expect(decelMid).toBeCloseTo(cloth.rollingFriction * 9.81 + 0.0028, 2);
+    expect(decelHigh).toBeGreaterThan(decelMid + 0.03);
+    expect(decelCreep).toBeGreaterThan(cloth.rollingFriction * 9.81 * 1.08);
+
+    // Snooker Strachan 6811 directional nap: rolling down-nap (+X toward black) rolls farther than against-nap (-X toward baulk)
+    const snkTable = buildTableBlueprint('snooker15');
+    const snkCond = getDefaultTableConditions('snooker15');
+    const snkCue = getDefaultCueForDiscipline('snooker15');
+    const engDown = new BilliardPhysicsEngine(snkTable, snkCond);
+    engDown.setBalls([makeBall(0, 0, 0, snkTable.ballDiameter, snkTable.ballMass)]);
+    const downRes = engDown.simulateFullShotSync(
+      { cueBallId: 0, aimAzimuthRad: 0, elevationDeg: 0, tipOffsetX: 0, tipOffsetY: 0, cueSpeedMs: 0.42 },
+      snkCue
+    );
+    const engAgainst = new BilliardPhysicsEngine(snkTable, snkCond);
+    engAgainst.setBalls([makeBall(0, 0, 0, snkTable.ballDiameter, snkTable.ballMass)]);
+    const againstRes = engAgainst.simulateFullShotSync(
+      { cueBallId: 0, aimAzimuthRad: Math.PI, elevationDeg: 0, tipOffsetX: 0, tipOffsetY: 0, cueSpeedMs: 0.42 },
+      snkCue
+    );
+    expect(downRes.postBalls[0].pos.x).toBeGreaterThan(Math.abs(againstRes.postBalls[0].pos.x) * 1.08);
+
+    // (B) 100%-chalked medium playing cue never triggers phantom miscue at full [-1, 1] spin reticle boundary
+    const cue = getDefaultCueForDiscipline('heyball');
+    cue.chalkLevel = 1.0;
+    const engSpin = new BilliardPhysicsEngine(table, cond);
+    engSpin.setBalls([makeBall(0, -0.4, 0, table.ballDiameter, table.ballMass)]);
+    const fullDraw = engSpin.executeStrike(
+      { cueBallId: 0, aimAzimuthRad: 0, elevationDeg: 0, tipOffsetX: 0, tipOffsetY: -0.99, cueSpeedMs: 3.2 },
+      cue
+    );
+    expect(fullDraw.isMiscue).toBe(false);
+
+    // (C) Sub-cm/s feather ball touch & gentle cushion touch ALWAYS emit referee events; fast pot emits pocket_hood_slam
+    const engFeather = new BilliardPhysicsEngine(table, cond);
+    const fb0 = makeBall(0, -table.playLength * 0.5 + R + 0.0002, 0, table.ballDiameter, table.ballMass);
+    fb0.phase = 'rolling';
+    fb0.vel = { x: -0.012, y: 0, z: 0 };
+    fb0.angVel = { x: 0, y: 0, z: 0.012 / R };
+    const fb1 = makeBall(1, 0, 0, table.ballDiameter, table.ballMass);
+    const fb2 = makeBall(2, table.ballDiameter + 0.0002, 0, table.ballDiameter, table.ballMass);
+    fb1.phase = 'rolling';
+    fb1.vel = { x: 0.012, y: 0, z: 0 };
+    fb1.angVel = { x: 0, y: 0, z: -0.012 / R };
+    engFeather.setBalls([fb0, fb1, fb2]);
+    for (let i = 0; i < 40; i++) engFeather.stepRealtime(0.001);
+    expect(engFeather.currentShotEvents.some((e) => e.type === 'ball_cushion')).toBe(true);
+    expect(engFeather.currentShotEvents.some((e) => e.type === 'ball_ball')).toBe(true);
+
+    const tr = table.pockets.find((p) => p.id === 'pocket_TR')!;
+    const engSlam = new BilliardPhysicsEngine(table, cond);
+    const sx = tr.aimTargetX - 0.35;
+    const sz = tr.aimTargetZ + 0.35;
+    engSlam.setBalls([makeBall(1, sx, sz, table.ballDiameter, table.ballMass)]);
+    const slamRes = engSlam.simulateFullShotSync(
+      {
+        cueBallId: 1,
+        aimAzimuthRad: Math.atan2(tr.aimTargetZ - sz, tr.aimTargetX - sx),
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 3.1,
+      },
+      cue
+    );
+    expect(slamRes.events.some((e) => e.type === 'pocket_hood_slam')).toBe(true);
+    expect(slamRes.events.some((e) => e.type === 'ball_potted')).toBe(true);
+
+    // (D) Compound non-circular pocket templates + deep visible slow roll-over-lip drop (ZERO premature vanish at -1.35*R!):
+    const easeArcs = snkTable.arcs.filter((a) => !a.isJawKnuckle);
+    const knuckleArcs = snkTable.arcs.filter((a) => a.isJawKnuckle);
+    expect(easeArcs.length).toBe(12);
+    expect(knuckleArcs.length).toBe(12);
+    expect(easeArcs[0].radius).toBeGreaterThan(knuckleArcs[0].radius * 2.4);
+
+    // WPA American 9ft corner throat facing is cut at official 142° (38° from rail -> |nx| = sin(38°) ≈ 0.6157)
+    const wpaTable = buildTableBlueprint('american9');
+    const wpaCornerFacing = wpaTable.segments.find((s) => s.id === 'throat_corner_TR_long')!;
+    const cutAngleDeg = 180 - (Math.asin(Math.abs(wpaCornerFacing.nx)) * 180) / Math.PI;
+    expect(cutAngleDeg).toBeCloseTo(142, 1);
+
+    // Slow roll-in pot visibly descends deep into pocket well (< -0.10m) in recorded replayFrames with ZERO hood slam!
+    const engSlowPot = new BilliardPhysicsEngine(table, cond);
+    const slowX = tr.fallCenterX - 0.14;
+    const slowZ = tr.fallCenterZ + 0.14;
+    engSlowPot.setBalls([makeBall(1, slowX, slowZ, table.ballDiameter, table.ballMass)]);
+    const slowPotRes = engSlowPot.simulateFullShotSync(
+      {
+        cueBallId: 1,
+        aimAzimuthRad: Math.atan2(tr.fallCenterZ - slowZ, tr.fallCenterX - slowX),
+        elevationDeg: 0,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+        cueSpeedMs: 0.68,
+      },
+      cue,
+      true
+    );
+    expect(slowPotRes.postBalls[0].phase).toBe('potted');
+    expect(slowPotRes.events.some((e) => e.type === 'pocket_hood_slam')).toBe(false);
+    const minVisibleReplayY = Math.min(
+      ...engSlowPot.currentReplayFrames
+        .map((f) => f.balls.find((b) => b.id === 1)!)
+        .filter((b) => b.phase !== 'potted')
+        .map((b) => b.y)
+    );
+    expect(minVisibleReplayY).toBeLessThan(-0.10);
   });
 });
