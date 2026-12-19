@@ -196,14 +196,16 @@ export function stepCushionViscoelasticContact(
 
   const R = ball.radius;
   const noseHeight = table.cushionNoseHeightRatio * (2 * R);
-  // Allow clean jump shots clearing above the cushion nose or already out onto the wooden rail deck
-  if (ball.pos.y - R > noseHeight + 0.006) {
+  // Allow clean jump shots clearing above the cushion nose (or higher leather pocket hood on jaws)
+  const effectiveWallTop = noseHeight + 0.006;
+  if (ball.pos.y - R > effectiveWallTop) {
     episodeMap.delete(ball.id);
     return;
   }
+  // Keep pocket throat facings active across the entire pocket depth (up to 165 mm past hx/hz)
   if (
-    Math.abs(ball.pos.x) > table.playLength * 0.5 + R * 0.65 ||
-    Math.abs(ball.pos.z) > table.playWidth * 0.5 + R * 0.65
+    Math.abs(ball.pos.x) > table.playLength * 0.5 + 0.165 ||
+    Math.abs(ball.pos.z) > table.playWidth * 0.5 + 0.165
   ) {
     episodeMap.delete(ball.id);
     return;
@@ -231,8 +233,9 @@ export function stepCushionViscoelasticContact(
   const I = 0.4 * M * R * R;
   const dyAboveNose = Math.max(0, ball.pos.y - noseHeight);
 
-  // Special case: airborne ball clipping the top rounded crest of the cushion nose (`dyAboveNose > 2 mm`)
-  if (dyAboveNose > 0.002) {
+  // Special case: genuinely airborne jump ball clipping the top crest of a straight cushion rail (`dyAboveNose > 0.30 * R`).
+  // Never ramp-launch upward off pocket jaws (`!activeContacts[0].isJaw`), which are backed by the 52mm contoured leather pocket hood!
+  if (!activeContacts[0].isJaw && dyAboveNose > 0.30 * R) {
     const c = activeContacts[0];
     const radialDist3D = Math.hypot(Math.max(0, c.dist), dyAboveNose);
     if (c.dist >= 0 && radialDist3D >= R) {
@@ -415,9 +418,9 @@ export function stepCushionViscoelasticContact(
     ball.vel.x += (c.nx * dJn + tx * (dJtH + dJplow)) / M;
     ball.vel.z += (c.nz * dJn + tz * (dJtH + dJplow)) / M;
 
-    // Slight realistic rail hop ONLY on violent straight-rail slams (> 6.8 m/s normal speed)
-    if (vn0 > 6.8 && vn > 0 && ball.pos.y <= R + 0.0012 && ball.vel.y <= 0.01) {
-      ball.vel.y = Math.min(0.32, (vn0 - 6.8) * 0.075);
+    // Slight realistic rail hop ONLY on violent straight-rail slams (> 6.8 m/s normal speed, never inside pocket jaws!)
+    if (!c.isJaw && vn0 > 6.8 && vn > 0 && ball.pos.y <= R + 0.0012 && ball.vel.y <= 0.01) {
+      ball.vel.y = Math.min(0.24, (vn0 - 6.8) * 0.06);
     }
 
     // Apply exact 3D torque about sphere center: `rC x F_cushion`

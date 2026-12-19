@@ -1,23 +1,19 @@
 import { BallState, HallThemeId, PhysicsEvent, ReplayFrameBall, TipHardness, Vec3 } from '../core/types';
 
 /**
- * PureCue V6.8 Overhead-Table-Mic 48kHz Acoustic Engine:
- * - 72 ear-audited tournament & studio recordings across 6 ball-impact velocity tiers (24 takes),
+ * PureCue V6.9 Overhead-Table-Mic & Dry-Crisp Phenolic 48kHz Acoustic Engine:
+ * - 72 ear-audited tournament & 96kHz studio recordings across 6 ball-impact velocity tiers (24 needle-crisp phenolic takes, E90 = 0.8-5.5ms),
  *   5 unified overhead-condenser cue-strike tiers + dedicated phenolic break cracks (16 takes, 195-210ms natural room pickup),
- *   5 viscoelastic rubber-cushion velocity tiers + pocket-jaw rattles (18 takes), and 3-tier leather back-hood slams & pocket drops (9 takes) + 5 foley takes.
- * - Strict separation between 1-on-1 hard ball collisions (`ball_v5`) and >=3-ball rack-break scatter (`ball_break`).
- * - Zero-noise discrete specular early-reflection hall bus (`ConvolverNode`) modeling slate, light-canopy, floor, and wall reflections per venue.
+ *   5 viscoelastic rubber-cushion velocity tiers + pocket-jaw rattles (18 takes), and 3-tier dead-dry 96kHz studio leather slams & net drops (9 takes) + 5 foley takes.
+ * - Pure direct signal path (zero multi-tap delay-line smearing) so ball-ball clicks and leather pocket slams remain razor-clear with zero slapback echo.
+ * - High-power leather hood slam ("响袋") calibrated strictly to >= 2.45 m/s with zero double-trigger overlap on subsequent net settle.
  */
 export class BilliardAcousticSynth {
-  private static readonly AUDIO_ASSET_REV = 'v68';
+  private static readonly AUDIO_ASSET_REV = 'v69';
 
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private dryBus: GainNode | null = null;
-  private earlyReflConvolver: ConvolverNode | null = null;
-  private earlyReflFilter: BiquadFilterNode | null = null;
-  private earlyReflGain: GainNode | null = null;
-  private hallIrCache = new Map<HallThemeId, AudioBuffer>();
 
   private rollSource: AudioBufferSourceNode | null = null;
   private rollFilter: BiquadFilterNode | null = null;
@@ -120,17 +116,6 @@ export class BilliardAcousticSynth {
       this.dryBus = this.ctx.createGain();
       this.dryBus.gain.value = 1.0;
       this.dryBus.connect(this.masterGain);
-
-      this.earlyReflConvolver = this.ctx.createConvolver();
-      this.earlyReflConvolver.normalize = false;
-      this.earlyReflFilter = this.ctx.createBiquadFilter();
-      this.earlyReflFilter.type = 'lowpass';
-      this.earlyReflGain = this.ctx.createGain();
-
-      this.earlyReflConvolver.connect(this.earlyReflFilter);
-      this.earlyReflFilter.connect(this.earlyReflGain);
-      this.earlyReflGain.connect(this.masterGain);
-      this.applyHallEarlyReflections(this.currentHall);
 
       void this.preloadAllSamples();
     }
@@ -287,72 +272,13 @@ export class BilliardAcousticSynth {
 
   public setHallAcoustics(theme: HallThemeId): void {
     this.currentHall = theme;
-    this.applyHallEarlyReflections(theme);
+    void this.currentHall;
   }
 
-  /**
-   * Builds a strictly sparse, zero-noise discrete specular early-reflection impulse response
-   * representing 1st- and 2nd-order reflections off the overhead luminaire canopy, hardwood floor,
-   * wainscoting, and room walls. Contains ZERO random white noise so it never adds hiss/"嗖".
-   */
-  private applyHallEarlyReflections(theme: HallThemeId): void {
-    if (!this.ctx || !this.earlyReflConvolver || !this.earlyReflFilter || !this.earlyReflGain) {
-      return;
-    }
-
-    const preset =
-      theme === 'crucible_arena'
-        ? { timeScale: 1.18, sendGain: 0.105, dampingHz: 3450 }
-        : theme === 'classic_club'
-          ? { timeScale: 0.96, sendGain: 0.088, dampingHz: 3100 }
-          : { timeScale: 0.78, sendGain: 0.068, dampingHz: 3800 };
-
-    let ir = this.hallIrCache.get(theme);
-    if (!ir) {
-      const sr = this.ctx.sampleRate;
-      const durSec = 0.185;
-      const len = Math.ceil(sr * durSec);
-      ir = this.ctx.createBuffer(2, len, sr);
-      const chL = ir.getChannelData(0);
-      const chR = ir.getChannelData(1);
-
-      // Prime-spaced physical specular reflection taps (ms, amp, stereo balance, polarity)
-      const taps: ReadonlyArray<readonly [number, number, number, number]> = [
-        [6.7, 0.34, -0.18, 1],   // Overhead light canopy specular bounce (~1.15m)
-        [10.9, 0.27, 0.24, 1],   // Under-table floor rim diffraction (~1.85m)
-        [16.3, 0.23, -0.42, -1], // Near side wall / scoreboard panel
-        [21.1, 0.20, 0.46, 1],   // Opposite side wall
-        [27.7, 0.17, -0.31, 1],  // Baulk end wall
-        [33.1, 0.15, 0.35, -1],  // Top end wall
-        [40.9, 0.13, -0.52, 1],  // Canopy -> floor 2nd order
-        [48.7, 0.11, 0.48, -1],  // Corner dihedral L/R
-        [57.1, 0.095, -0.38, 1],
-        [66.1, 0.082, 0.41, 1],
-        [76.9, 0.068, -0.45, -1],
-        [88.3, 0.056, 0.36, 1],
-        [101.3, 0.044, -0.29, -1],
-        [115.1, 0.034, 0.32, 1],
-        [130.7, 0.024, -0.25, 1],
-        [147.1, 0.016, 0.22, -1],
-      ];
-
-      for (const [baseMs, amp, panBias, sign] of taps) {
-        const idxL = Math.min(len - 2, Math.max(1, Math.round(((baseMs * preset.timeScale) / 1000) * sr)));
-        const idxR = Math.min(
-          len - 2,
-          Math.max(1, Math.round((((baseMs + panBias * 0.85) * preset.timeScale) / 1000) * sr))
-        );
-        const wL = Math.sqrt(0.5 * (1 - panBias * 0.55));
-        const wR = Math.sqrt(0.5 * (1 + panBias * 0.55));
-        chL[idxL] += sign * amp * wL;
-        chR[idxR] += sign * amp * wR;
-      }
-      this.hallIrCache.set(theme, ir);
-    }
-
-    this.earlyReflConvolver.buffer = ir;
-    this.earlyReflFilter.frequency.setValueAtTime(preset.dampingHz, this.ctx.currentTime);
-    this.earlyReflGain.gain.setValueAtTime(preset.sendGain, this.ctx.currentTime);
+  public static selectPocketPotTier(speedMs: number): 'soft' | 'med' | 'slam' {
+    if (speedMs >= 2.85) return 'slam';
+    if (speedMs >= 0.95) return 'med';
+    return 'soft';
   }
 
   public static selectBallImpactTier(
@@ -466,15 +392,17 @@ export class BilliardAcousticSynth {
           );
           break;
         case 'pocket_hood_slam': {
+          // Strictly reserve loud leather back-hood slam ("响袋") for genuine high-power pots (>= 2.45 m/s)
+          if (ev.impulseSpeed < 2.45) break;
           const slamKey = this.nextFromPool('pocket_slam', BilliardAcousticSynth.POCKET_POOLS.slam);
           const slamGain =
-            Math.min(1.0, 0.52 + Math.min(0.48, Math.max(0, ev.impulseSpeed - 0.9) * 0.18)) *
+            Math.min(0.96, 0.58 + Math.min(0.38, Math.max(0, ev.impulseSpeed - 2.45) * 0.14)) *
             distAtten;
           this.recentHoodSlamTimeByBall.set(ev.ballA, this.ctx.currentTime + exactDelaySec);
           this.triggerBuffer(
             slamKey,
             slamGain,
-            0.992 + Math.random() * 0.016,
+            0.994 + Math.random() * 0.012,
             pan,
             exactDelaySec
           );
@@ -482,52 +410,41 @@ export class BilliardAcousticSynth {
         }
         case 'ball_potted': {
           const lastSlamT = this.recentHoodSlamTimeByBall.get(ev.ballA) ?? -99;
-          const hadRecentHoodSlam = this.ctx.currentTime + exactDelaySec - lastSlamT < 0.55;
+          const hadRecentHoodSlam = this.ctx.currentTime + exactDelaySec - lastSlamT < 0.75;
           if (hadRecentHoodSlam) {
-            // Back-hood leather slap ("响袋硬邦") already fired on top-hood impact;
-            // play only the quiet bottom pocket-bag settle as the ball lands in the net!
-            const settleKey = this.nextFromPool(
-              'pocket_soft',
-              BilliardAcousticSynth.POCKET_POOLS.soft
-            );
-            this.triggerBuffer(
-              settleKey,
-              Math.min(0.32, 0.14 + ev.impulseSpeed * 0.045) * distAtten,
-              0.985 + Math.random() * 0.02,
-              pan,
-              exactDelaySec
-            );
-          } else if (ev.impulseSpeed < 0.78) {
-            // Gentle slow roll-in ("轻推慢滚进袋"): ZERO top-lip slap, ONLY a whisper-quiet
-            // ball-in-pocket leather/net bag rustle & gentle wobble at the bottom of the pocket!
+            // Single clean studio leather-hood slam ("响袋") already covered impact + net catch;
+            // do NOT layer a second delayed sample 40ms later (prevents double-hit slapback echo!).
+            break;
+          }
+          const tier = BilliardAcousticSynth.selectPocketPotTier(ev.impulseSpeed);
+          if (tier === 'soft') {
             const softKey = this.nextFromPool(
               'pocket_soft',
               BilliardAcousticSynth.POCKET_POOLS.soft
             );
-            const slowNorm = Math.max(0, Math.min(1, ev.impulseSpeed / 0.78));
-            const softGain = (0.045 + 0.18 * Math.pow(slowNorm, 1.15)) * distAtten;
+            const slowNorm = Math.max(0, Math.min(1, ev.impulseSpeed / 0.95));
+            const softGain = (0.05 + 0.19 * Math.pow(slowNorm, 1.15)) * distAtten;
             this.triggerBuffer(
               softKey,
               softGain,
-              0.98 + Math.random() * 0.03,
+              0.988 + Math.random() * 0.024,
               pan,
               exactDelaySec,
-              1850
+              2100
             );
           } else {
-            const tier = ev.impulseSpeed >= 2.25 ? 'slam' : 'med';
             const potKey = this.nextFromPool(
               `pocket_${tier}`,
               BilliardAcousticSynth.POCKET_POOLS[tier]
             );
             const potGain =
               tier === 'slam'
-                ? Math.min(0.95, 0.7 + (ev.impulseSpeed - 2.25) * 0.08)
-                : Math.min(0.62, 0.22 + (ev.impulseSpeed - 0.78) * 0.24);
+                ? Math.min(0.94, 0.66 + (ev.impulseSpeed - 2.85) * 0.09)
+                : Math.min(0.58, 0.24 + ((ev.impulseSpeed - 0.95) / 1.9) * 0.34);
             this.triggerBuffer(
               potKey,
               potGain * distAtten,
-              0.99 + Math.random() * 0.02,
+              0.992 + Math.random() * 0.016,
               pan,
               exactDelaySec
             );
@@ -785,9 +702,6 @@ export class BilliardAcousticSynth {
     }
     g.connect(panner);
     panner.connect(this.dryBus);
-    if (this.earlyReflConvolver) {
-      panner.connect(this.earlyReflConvolver);
-    }
 
     src.onended = () => {
       try {

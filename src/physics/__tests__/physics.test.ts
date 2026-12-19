@@ -1451,4 +1451,119 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     rollDiffRms = Math.sqrt(rollDiffRms / Math.max(1, roll.samples.length - 1));
     expect(rollDiffRms).toBeLessThan(0.0012);
   });
+
+  it('29. Snooker pink-spot & straight high-power middle-pocket shots never fly off-table, pocket slam threshold requires >=2.45 m/s, and ball/pocket WAVs have dry zero-echo decay', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { BilliardAcousticSynth } = await import('../../audio/acousticSynth');
+
+    const table = buildTableBlueprint('snooker15');
+    const cond = getDefaultTableConditions('snooker15');
+    const cue = getDefaultCueForDiscipline('snooker15');
+    const R = table.ballDiameter * 0.5;
+    const hx = table.playLength * 0.5;
+    const hz = table.playWidth * 0.5;
+
+    // (A) Exact Snooker Pink-Spot -> Middle-Pocket high-power cuts & straight-in power shots: 0 off-table flyouts!
+    for (const pinkPos of [
+      { x: hx * 0.5, z: 0 },
+      { x: 0, z: 0.42 },
+    ]) {
+      for (const aimBiasX of [-0.032, -0.018, 0, 0.018, 0.032]) {
+        for (const cueSpd of [5.5, 8.5]) {
+          const eng = new BilliardPhysicsEngine(table, cond);
+          const tx = aimBiasX - pinkPos.x;
+          const tz = hz - pinkPos.z;
+          const L = Math.hypot(tx, tz);
+          const ux = tx / L;
+          const uz = tz / L;
+          const ghostX = pinkPos.x - ux * 2 * R;
+          const ghostZ = pinkPos.z - uz * 2 * R;
+          const cbX = ghostX - ux * 0.32;
+          const cbZ = ghostZ - uz * 0.32;
+          const az = Math.atan2(ghostZ - cbZ, ghostX - cbX);
+
+          eng.setBalls([
+            makeBall(0, cbX, cbZ, table.ballDiameter, table.ballMass),
+            makeBall(6, pinkPos.x, pinkPos.z, table.ballDiameter, table.ballMass),
+          ]);
+          const res = eng.simulateFullShotSync(
+            {
+              cueBallId: 0,
+              aimAzimuthRad: az,
+              elevationDeg: 1.8,
+              tipOffsetX: 0,
+              tipOffsetY: 0,
+              cueSpeedMs: cueSpd,
+            },
+            cue,
+            false,
+            4.0
+          );
+          const pink = res.postBalls[1];
+          expect(pink.phase).not.toBe('off_table');
+          expect(res.events.some((e) => e.ballA === 6 && e.type === 'ball_off_table')).toBe(false);
+          if (pinkPos.x === 0 && aimBiasX === 0) {
+            expect(pink.phase).toBe('potted');
+            expect(res.events.some((e) => e.ballA === 6 && e.type === 'pocket_hood_slam')).toBe(true);
+          }
+        }
+      }
+    }
+
+    // Gentle/medium 1.25 m/s straight middle-pocket pot must NOT emit loud `pocket_hood_slam`!
+    const softEng = new BilliardPhysicsEngine(table, cond);
+    const softPink = makeBall(6, 0, hz - 0.14, table.ballDiameter, table.ballMass);
+    softPink.phase = 'rolling';
+    softPink.vel = { x: 0, y: 0, z: 1.25 };
+    softEng.setBalls([softPink]);
+    (softEng as unknown as { isSimulatingShot: boolean }).isSimulatingShot = true;
+    for (let i = 0; i < 600 && softEng.isRunning(); i++) {
+      softEng.stepRealtime(0.004);
+    }
+    expect(softEng.balls[0].phase).toBe('potted');
+    expect(softEng.currentShotEvents.some((e) => e.type === 'pocket_hood_slam')).toBe(false);
+
+    // (B) Acoustic pocket-pot tier calibration & dry E98 tightness check on ball_v1..v5 + pocket_slam_1..3
+    expect(BilliardAcousticSynth.selectPocketPotTier(0.65)).toBe('soft');
+    expect(BilliardAcousticSynth.selectPocketPotTier(1.45)).toBe('med');
+    expect(BilliardAcousticSynth.selectPocketPotTier(2.40)).toBe('med');
+    expect(BilliardAcousticSynth.selectPocketPotTier(3.15)).toBe('slam');
+
+    const audioDir = path.resolve(process.cwd(), 'public/assets/audio');
+    const measureE98Ms = (wavName: string): number => {
+      const buf = fs.readFileSync(path.join(audioDir, `${wavName}.wav`));
+      const sr = buf.readUInt32LE(24);
+      let offset = 12;
+      while (offset + 8 <= buf.length) {
+        const id = buf.toString('ascii', offset, offset + 4);
+        const sz = buf.readUInt32LE(offset + 4);
+        if (id === 'data') {
+          const n = Math.floor(sz / 2);
+          const cum = new Float64Array(n);
+          let sum = 0;
+          for (let i = 0; i < n; i++) {
+            const v = buf.readInt16LE(offset + 8 + i * 2) / 32768.0;
+            sum += v * v;
+            cum[i] = sum;
+          }
+          const target = sum * 0.98;
+          let idx = 0;
+          while (idx < n && cum[idx] < target) idx++;
+          return (idx / sr) * 1000;
+        }
+        offset += 8 + sz + (sz % 2);
+      }
+      return 999;
+    };
+
+    for (let t = 1; t <= 5; t++) {
+      for (let k = 1; k <= 4; k++) {
+        expect(measureE98Ms(`ball_v${t}_${k}`)).toBeLessThan(26.0);
+      }
+    }
+    for (let k = 1; k <= 3; k++) {
+      expect(measureE98Ms(`pocket_slam_${k}`)).toBeLessThan(22.0);
+    }
+  });
 });

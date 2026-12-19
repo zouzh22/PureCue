@@ -305,8 +305,10 @@ async function main() {
     if (
       settingsSidebarCheck.navTabs.includes('球房大厅') ||
       settingsSidebarCheck.navTabs.includes('返回主菜单') ||
+      settingsSidebarCheck.navTabs.includes('退出球房') ||
       settingsSidebarCheck.navTabs.length !== 4 ||
-      !settingsSidebarCheck.footerBtns.includes('返回主菜单')
+      (!settingsSidebarCheck.footerBtns.includes('退出球房') &&
+        !settingsSidebarCheck.footerBtns.includes('返回主菜单'))
     ) {
       throw new Error(`Settings sidebar separation failed: ${JSON.stringify(settingsSidebarCheck)}`);
     }
@@ -947,24 +949,25 @@ async function main() {
     }
     await snap(page, cdp, 'v6_4_replay_2x_svg_controls.png');
 
-    // Simulate frame-over state before exiting Replay -> exiting Replay MUST restore `frame_over` modal!
-    const frameOverRestoreModal = await page.evaluate(() => {
+    // Simulate frame-over state before exiting Replay -> Continuous ShootersPool room auto-deals next frame with ZERO blocking modal!
+    const continuousAutoRerack = await page.evaluate(() => {
       const app = window.__PURECUE__.app;
       app.rules.frameOver = true;
-      app.hud.showFrameOverModal('Alice 清台获胜！', '比分 1 : 0');
-      app.hud['closeModal']();
       app['closeReplayCleanly']();
-      return app.hud.activeModal;
+      return {
+        activeModal: app.hud.activeModal,
+        frameOverAfterExit: app.rules.frameOver,
+        activeBalls: app.physics.balls.filter((b) => b.phase !== 'potted').length,
+      };
     });
-    console.log('[ASSERT V6.4 REPLAY EXIT RESTORES FRAME_OVER MODAL]', frameOverRestoreModal);
-    if (frameOverRestoreModal !== 'frame_over') {
-      throw new Error(`Expected frame_over modal on replay exit, got ${frameOverRestoreModal}`);
+    console.log('[ASSERT V6.9 CONTINUOUS ROOM AUTO-RERACK ZERO MODAL]', JSON.stringify(continuousAutoRerack));
+    if (
+      continuousAutoRerack.activeModal !== null ||
+      continuousAutoRerack.frameOverAfterExit !== false ||
+      continuousAutoRerack.activeBalls < 2
+    ) {
+      throw new Error(`Expected zero modal & auto-rerack on replay exit, got ${JSON.stringify(continuousAutoRerack)}`);
     }
-    await page.evaluate(() => {
-      const app = window.__PURECUE__.app;
-      app.hud['closeModal']();
-      app.restartCurrentFrameFresh();
-    });
 
     // =========================================================================
     // 11B. V6.5 BINARY `G` TOGGLE, IN-RANGE `S` PITCH + MICRO-LOOK RETENTION, & REPLAY FOUL ANNOTATION

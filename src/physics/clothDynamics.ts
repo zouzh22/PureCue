@@ -65,9 +65,10 @@ export function stepBallClothDynamics(
   }
 
   const inPocketCutout = isInsidePocketCutout(ball.pos.x, ball.pos.z, table);
-  // Once center of mass crosses inside circular pocket cutout near/below slate level,
-  // rim tipping & gravity are governed directly by `stepPocketGravityAndCapture` (no flat-slate arrest!).
-  if (inPocketCutout && ball.offTableSince === undefined && ball.pos.y <= R * 1.35) {
+  const hoodTopBallCenterY = noseHeight + 0.0185 + R * 0.45;
+  // Once center of mass crosses inside circular pocket cutout below the 52mm leather pocket hood crest,
+  // rim tipping, back-hood impact & gravity are governed directly by `stepPocketGravityAndCapture`!
+  if (inPocketCutout && ball.offTableSince === undefined && ball.pos.y <= hoodTopBallCenterY) {
     ball.pos.x += ball.vel.x * dt;
     ball.pos.y += ball.vel.y * dt;
     ball.pos.z += ball.vel.z * dt;
@@ -76,9 +77,14 @@ export function stepBallClothDynamics(
   }
   const overSlate =
     Math.abs(ball.pos.x) <= hx + R * 0.72 && Math.abs(ball.pos.z) <= hz + R * 0.72;
+  // A ball can ONLY land on top of the elevated wooden rail deck (`railTopY`) if it is genuinely airborne
+  // high enough to have cleared over the cushion nose (`ball.pos.y >= railTopY + R * 0.45`),
+  // NEVER teleporting a slate-level (`y ≈ R`) ball inside a pocket throat +45mm upward onto the wooden rail!
+  const aboveRailElevation = ball.pos.y >= railTopY + R * 0.45;
   const overRailDeck =
     !overSlate &&
     !inPocketCutout &&
+    aboveRailElevation &&
     Math.abs(ball.pos.x) <= railOuterX &&
     Math.abs(ball.pos.z) <= railOuterZ;
   const crossedOutsideCabinet =

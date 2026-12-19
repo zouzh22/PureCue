@@ -28,6 +28,8 @@ export function stepPocketGravityAndCapture(
   }
 
   const R = ball.radius;
+  const noseHeight = table.cushionNoseHeightRatio * (2 * R);
+  const hoodTopBallCenterY = noseHeight + 0.0185 + R * 0.45; // Contoured leather pocket back-hood crest (~52mm above slate)
   const minActiveBevelT = (clothRollingFriction * 1.18) / 0.115;
 
   for (let i = 0; i < table.pockets.length; i++) {
@@ -36,8 +38,8 @@ export function stepPocketGravityAndCapture(
     const dz = ball.pos.z - p.fallCenterZ;
     const dist = Math.hypot(dx, dz);
 
-    // If flying high in the air above the pocket mouth (e.g. jump shot clearing rail/pocket), do not trap in pocket!
-    if (ball.phase !== 'falling_pocket' && ball.pos.y > R * 1.45) {
+    // Only an intentional high jump shot clearing completely above the 52mm leather pocket back-hood bypasses the pocket
+    if (ball.phase !== 'falling_pocket' && ball.pos.y > hoodTopBallCenterY) {
       continue;
     }
 
@@ -105,13 +107,16 @@ export function stepPocketGravityAndCapture(
         : p.fallCenterZ >= 0
           ? Math.SQRT1_2
           : -Math.SQRT1_2;
-      const inBackHoodHalfSpace = dx * outX + dz * outZ > 0;
+      // 235° wrap-around contoured leather pocket hood arc: overlaps the inner back endpoints of both throat facings
+      // seamlessly (0.000 mm escape gap) while leaving the front table-facing mouth & jaw tips 100% open for jaw rattles!
+      const outwardProj = dx * outX + dz * outZ;
+      const inBackHoodHalfSpace = outwardProj > -0.45 * p.fallRadius;
 
       if (ball.phase !== 'falling_pocket') {
         if (ball.phase === 'stationary' || ball.phase === 'spinning') {
           ball.phase = 'sliding';
         }
-        // True 1G vertical gravity over the pocket opening (fast rattling balls fly across chords
+        // True 1G vertical gravity over the pocket opening (fast rattling balls fly across front chords
         // with < 0.1mm drop and collide with the opposite jaw to rattle/spit out realistically!)
         ball.vel.y -= GRAVITY * dt;
 
@@ -138,16 +143,19 @@ export function stepPocketGravityAndCapture(
           }
         }
 
-        // Outer leather/brass pocket back-hood containment (ONLY on the outer back half-space of the pocket,
-        // NEVER snapping balls across the front table-facing slate lip or blocking jaw-rattle spit-outs!)
+        // Contoured undercut leather pocket back-hood impact:
+        // Heavy shock-absorbing leather damping (`e ≈ 0.15`) + inward-downward undercut deflection into the net!
         const maxCenterDist = Math.max(0.004, p.basketRadius - R);
         if (inBackHoodHalfSpace && dist > maxCenterDist && dist > 1e-6) {
           ball.pos.x = p.fallCenterX + ux * maxCenterDist;
           ball.pos.z = p.fallCenterZ + uz * maxCenterDist;
           const vRad = ball.vel.x * ux + ball.vel.z * uz;
           if (vRad > 0) {
+            const slamSpeed = Math.max(vRad, ball.pocketEntrySpeed ?? vRad);
+            // Only genuine high-power pocket impacts (>= 2.45 m/s) trigger audible leather back-hood slam ("响袋")!
             if (
-              vRad >= 0.72 &&
+              slamSpeed >= 2.45 &&
+              vRad >= 1.35 &&
               !events.some(
                 (e) => e.type === 'pocket_hood_slam' && e.ballA === ball.id && simTime - e.time < 0.25
               )
@@ -157,39 +165,44 @@ export function stepPocketGravityAndCapture(
                 type: 'pocket_hood_slam',
                 ballA: ball.id,
                 pocketIndex: p.index,
-                impulseSpeed: Math.max(vRad, ball.pocketEntrySpeed ?? vRad),
+                impulseSpeed: slamSpeed,
                 pos: v3Clone(ball.pos),
               });
             }
-            ball.vel.x -= 1.32 * vRad * ux;
-            ball.vel.z -= 1.32 * vRad * uz;
-            ball.vel.x *= 0.65;
-            ball.vel.z *= 0.65;
+            ball.vel.x -= 1.16 * vRad * ux;
+            ball.vel.z -= 1.16 * vRad * uz;
+            ball.vel.x *= 0.42;
+            ball.vel.z *= 0.42;
+            // Undercut leather hood deflects fast impacts downward into the pocket basket (never back up over the lip!)
+            ball.vel.y = Math.min(ball.vel.y, -Math.min(3.4, 0.48 * vRad + 0.22));
+            if (outwardProj > 0 || vRad >= 0.95) {
+              ball.phase = 'falling_pocket';
+            }
           }
         }
 
-        // Commit irreversibly to `falling_pocket` ONLY once the ball has physically dropped
+        // Commit irreversibly to `falling_pocket` once the ball has physically dropped
         // below the slate rim (`y < 0.72 * R`) OR cleared deep past the rim (`inwardOverhang > 1.08 * R`)!
         if (ball.pos.y < R * 0.72 || inwardOverhang > R * 1.08) {
           ball.phase = 'falling_pocket';
         }
       } else {
-        // Phase 2: Free-fall inside pocket cup basket
+        // Phase 2: Free-fall inside pocket cup basket (full 360° chute containment so ball never exits through front slate!)
         ball.phase = 'falling_pocket';
         ball.vel.y -= GRAVITY * dt;
 
-        // Outer leather/brass pocket sleeve wall containment (back hood above slate, full cylinder once deep below slate)
         const maxCenterDist = Math.max(0.004, p.basketRadius - R);
-        if ((inBackHoodHalfSpace || ball.pos.y <= -0.15 * R) && dist > maxCenterDist && dist > 1e-6) {
+        if ((inBackHoodHalfSpace || ball.pos.y <= R * 0.85) && dist > maxCenterDist && dist > 1e-6) {
           ball.pos.x = p.fallCenterX + ux * maxCenterDist;
           ball.pos.z = p.fallCenterZ + uz * maxCenterDist;
-          // Bounce inward off leather pocket back hood with heavy damping
           const vRad = ball.vel.x * ux + ball.vel.z * uz;
           if (vRad > 0) {
+            const slamSpeed = Math.max(vRad, ball.pocketEntrySpeed ?? vRad);
             if (
               inBackHoodHalfSpace &&
               ball.pos.y > -0.65 * R &&
-              vRad >= 0.72 &&
+              slamSpeed >= 2.45 &&
+              vRad >= 1.35 &&
               !events.some(
                 (e) => e.type === 'pocket_hood_slam' && e.ballA === ball.id && simTime - e.time < 0.25
               )
@@ -199,14 +212,17 @@ export function stepPocketGravityAndCapture(
                 type: 'pocket_hood_slam',
                 ballA: ball.id,
                 pocketIndex: p.index,
-                impulseSpeed: Math.max(vRad, ball.pocketEntrySpeed ?? vRad),
+                impulseSpeed: slamSpeed,
                 pos: v3Clone(ball.pos),
               });
             }
-            ball.vel.x -= 1.32 * vRad * ux;
-            ball.vel.z -= 1.32 * vRad * uz;
-            ball.vel.x *= 0.65;
-            ball.vel.z *= 0.65;
+            ball.vel.x -= 1.16 * vRad * ux;
+            ball.vel.z -= 1.16 * vRad * uz;
+            ball.vel.x *= 0.42;
+            ball.vel.z *= 0.42;
+            if (inBackHoodHalfSpace) {
+              ball.vel.y = Math.min(ball.vel.y, -Math.min(3.4, 0.45 * vRad + 0.18));
+            }
           }
         }
       }

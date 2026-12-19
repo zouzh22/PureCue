@@ -96,6 +96,7 @@ export class PureCueApplication {
   private lastStrokeTelemetry: StrokeTelemetry | null = null;
 
   private aiTurnTimer: number | null = null;
+  private nextFrameAutoTimer: number | null = null;
   private aiTurnToken = 0;
   private isAiThinkingOrAnimating = false;
   private inAiSpectatorCam = false;
@@ -525,8 +526,48 @@ export class PureCueApplication {
       this.rules.ballInHand ? this.rules.activeCueBallId : false
     );
     if (this.rules.frameOver) {
-      this.hud.reopenLastFrameOverModal();
+      // Exiting replay of a frame-ending shot immediately deals the next continuous room frame (zero popup modal!)
+      this.advanceToNextFrameOrFreshMatch(true);
     }
+  }
+
+  private clearNextFrameAutoTimer(): void {
+    if (this.nextFrameAutoTimer !== null) {
+      window.clearTimeout(this.nextFrameAutoTimer);
+      this.nextFrameAutoTimer = null;
+    }
+  }
+
+  /**
+   * ShootersPool-style persistent room loop: never pops a blocking end-of-frame dialog.
+   * Displays a non-blocking HUD toast with the updated room score and automatically racks the next frame
+   * (deferring while Replay `P` or Pause `Esc` is open). Players exit at any time via `Esc -> 退出球房`.
+   */
+  private scheduleContinuousRoomNextFrame(
+    titleZh: string,
+    detailZh: string,
+    isFoul = false
+  ): void {
+    this.clearNextFrameAutoTimer();
+    this.shotClockRemaining = null;
+    this.activeFoulDecisions = [];
+    this.hud.clearNonBlockingFoulChoices();
+    this.syncHudSnapshot();
+
+    const setCompleteNote = this.rules.matchOver ? ' · 新一轮自动开局' : ' · 即将自动开下一盘';
+    this.hud.showBanner(
+      titleZh || '本盘结束',
+      `${detailZh || ''}${setCompleteNote}`,
+      2100,
+      isFoul
+    );
+
+    this.nextFrameAutoTimer = window.setTimeout(() => {
+      this.nextFrameAutoTimer = null;
+      if (!this.rules.frameOver) return;
+      if (this.replay.isReplaying || this.hud.isMenuOpen()) return;
+      this.advanceToNextFrameOrFreshMatch(true);
+    }, 1150);
   }
 
   private resetShotClock(): void {
@@ -538,13 +579,20 @@ export class PureCueApplication {
     }
   }
 
-  public advanceToNextFrameOrFreshMatch(): void {
+  public advanceToNextFrameOrFreshMatch(smoothGlide = false): void {
+    this.clearNextFrameAutoTimer();
     if (this.mode === 'drill' && this.activeDrill) {
       this.startTrainingDrill(this.activeDrill);
       return;
     }
-    if (this.rules.matchOver || this.rules.isRulelessMode()) {
-      this.enterRoom(this.activeRoom);
+    // Keep the persistent 3D room alive continuously without rebuilding the Three.js hall/table!
+    if (this.rules.matchOver) {
+      this.rules.framesWon = [0, 0];
+      this.rules.matchOver = false;
+      this.rules.winnerIndex = null;
+    }
+    if (this.rules.isRulelessMode()) {
+      this.setupFreshFrameWithBreaker(this.activeRoom.firstBreaker, smoothGlide);
       return;
     }
     const nextBreaker = resolveNextFrameBreaker(
@@ -552,10 +600,11 @@ export class PureCueApplication {
       this.rules.framesWon,
       this.lastFrameWinnerIdx
     );
-    this.setupFreshFrameWithBreaker(nextBreaker);
+    this.setupFreshFrameWithBreaker(nextBreaker, smoothGlide);
   }
 
   public restartCurrentFrameFresh(): void {
+    this.clearNextFrameAutoTimer();
     if (this.aiTurnTimer !== null) {
       window.clearTimeout(this.aiTurnTimer);
       this.aiTurnTimer = null;
@@ -572,10 +621,11 @@ export class PureCueApplication {
       this.rules.framesWon,
       this.lastFrameWinnerIdx
     );
-    this.setupFreshFrameWithBreaker(curBreaker);
+    this.setupFreshFrameWithBreaker(curBreaker, false);
   }
 
-  private setupFreshFrameWithBreaker(breaker: 0 | 1): void {
+  private setupFreshFrameWithBreaker(breaker: 0 | 1, smoothGlide = false): void {
+    this.clearNextFrameAutoTimer();
     this.activeFoulDecisions = [];
     this.userDesignatedBallId = null;
     this.overheadHoverTarget = null;
@@ -596,6 +646,20 @@ export class PureCueApplication {
       this.camCtrl.enterSpectatorFreeView(this.table);
       this.inAiSpectatorCam = true;
       this.maybeScheduleAITurn();
+    } else if (smoothGlide) {
+      this.camCtrl.capturePreTransitionCamera();
+      this.inAiSpectatorCam = false;
+      this.camCtrl.setPosture('stance', false);
+      const suggestedAz = this.computeSuggestedNextAimAzimuth();
+      this.camCtrl.beginPostShotCameraGlide(
+        this.physics.balls,
+        this.rules.activeCueBallId,
+        suggestedAz,
+        true
+      );
+      this.rules.autoDetectSnookerNomination(this.physics.balls, suggestedAz);
+      this.rules.autoUpdateCalledPocketFromAim(this.physics.balls, suggestedAz);
+      this.preShotAimAzimuthBackup = suggestedAz;
     } else {
       this.inAiSpectatorCam = false;
       this.camCtrl.setPosture('stance');
@@ -609,6 +673,7 @@ export class PureCueApplication {
         this.rules.ballInHand
       );
       this.camCtrl.snapOrbitNow();
+      this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
     }
     this.syncHudSnapshot();
   }
@@ -681,6 +746,7 @@ export class PureCueApplication {
   }
 
   public enterRoom(roomCfg: BilliardRoomConfig): void {
+    this.clearNextFrameAutoTimer();
     if (this.aiTurnTimer !== null) {
       window.clearTimeout(this.aiTurnTimer);
       this.aiTurnTimer = null;
@@ -889,6 +955,7 @@ export class PureCueApplication {
       return;
     }
     this.replay.stopReplay();
+    this.clearNextFrameAutoTimer();
     if (this.hud.activeModal === 'frame_over' || this.hud.activeModal === 'foul_decision') {
       this.hud.closeModal();
     }
@@ -1305,8 +1372,11 @@ export class PureCueApplication {
     this.aimPredictionDirty = true;
 
     if (outcome.frameOver) {
-      this.camCtrl.releasePointerLock();
-      this.hud.showFrameOverModal(outcome.bannerTitleZh, outcome.bannerDetailZh);
+      this.scheduleContinuousRoomNextFrame(
+        outcome.bannerTitleZh,
+        outcome.bannerDetailZh,
+        outcome.isFoul
+      );
       return;
     }
 
@@ -1380,9 +1450,11 @@ export class PureCueApplication {
     this.aimPredictionDirty = true;
 
     if (outcome.frameOver) {
-      this.shotClockRemaining = null;
-      this.camCtrl.releasePointerLock();
-      this.hud.showFrameOverModal(outcome.bannerTitleZh, outcome.bannerDetailZh);
+      this.scheduleContinuousRoomNextFrame(
+        outcome.bannerTitleZh,
+        outcome.bannerDetailZh,
+        true
+      );
       return;
     }
 

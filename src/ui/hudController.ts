@@ -1630,7 +1630,7 @@ export class StudioHUDController {
               ${
                 this.settingsOpenedFromMainMenu
                   ? `<button class="sim-resume-btn" id="btn-goto-mainmenu">返回主菜单</button>`
-                  : `<button class="sim-exit-main-btn" id="btn-goto-mainmenu">返回主菜单</button>
+                  : `<button class="sim-exit-main-btn" id="btn-goto-mainmenu">退出球房</button>
                      <button class="sim-resume-btn" id="btn-sim-resume">继续游戏</button>`
               }
             </div>
@@ -1863,7 +1863,7 @@ export class StudioHUDController {
             ${hasReplay ? `<button class="pause-hub-btn" id="ph-replay">上一杆回放 (P)</button>` : ''}
             <button class="pause-hub-btn" id="ph-keyguide">键位指南 (H)</button>
             <button class="pause-hub-btn" id="ph-settings">游戏设置</button>
-            <button class="pause-hub-btn exit" id="ph-mainmenu">返回主菜单</button>
+            <button class="pause-hub-btn exit" id="ph-mainmenu">退出球房</button>
           </div>
         </div>
       </div>
