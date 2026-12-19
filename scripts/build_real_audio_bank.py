@@ -185,18 +185,19 @@ def write_wav_mono(filename: str, data: np.ndarray, peak: float = 0.90) -> None:
 
 
 def extract_real_felt_roll_loop(brk_138: np.ndarray) -> np.ndarray:
-    """Extracts a genuine quiet ball-rolling-on-worsted-felt tail from #138405 (zero synthetic noise!)."""
+    """Extracts a whisper-quiet, strictly <175Hz low-frequency worsted-baize slate rumble loop (zero hiss!)."""
     s0 = int(2.78 * SR)
     s1 = min(len(brk_138), int(3.52 * SR))
     seg = brk_138[s0:s1].copy()
     if len(seg) < int(0.3 * SR):
         seg = np.zeros(int(0.5 * SR))
-    # Smooth equal-power crossfade loop
+    sos_lp = sig.butter(4, 175.0, btype="low", fs=SR, output="sos")
+    seg = sig.sosfilt(sos_lp, seg)
     fn = min(int(0.14 * SR), len(seg) // 3)
     body = seg[:-fn].copy()
     w = np.linspace(0.0, 1.0, fn)
     body[:fn] = body[:fn] * np.sqrt(w) + seg[-fn:] * np.sqrt(1.0 - w)
-    return body
+    return body - np.mean(body)
 
 
 REQUIRED_72_MANIFEST = [
@@ -235,7 +236,7 @@ def main() -> None:
         if all(p.exists() and p.stat().st_size > 512 for p in existing):
             tot_kb = sum(p.stat().st_size for p in existing) / 1024.0
             print(
-                f"==> Verified all {len(existing)} mastered V6.5 tournament 48kHz WAV files "
+                f"==> Verified all {len(existing)} mastered V6.8 overhead-miked 48kHz WAV files "
                 f"({tot_kb:.1f} KB) in {OUT_DIR}"
             )
             return

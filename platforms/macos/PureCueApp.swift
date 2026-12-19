@@ -34,7 +34,7 @@ final class LocalAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             "Content-Type": mime,
             "Content-Length": "\(data.count)",
             "Access-Control-Allow-Origin": "*",
-            "Cache-Control": "public, max-age=3600"
+            "Cache-Control": "no-store, no-cache, must-revalidate"
         ]
 
         if let response = HTTPURLResponse(
@@ -183,8 +183,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         installRawMouseMonitor()
         startCoalescedMouseFlushTimer()
 
-        if let entryURL = URL(string: "purecue://app/index.html") {
-            webView.load(URLRequest(url: entryURL))
+        let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+        WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
+            Task { @MainActor in
+                if let entryURL = URL(string: "purecue://app/index.html") {
+                    self?.webView.load(URLRequest(url: entryURL, cachePolicy: .reloadIgnoringLocalCacheData))
+                }
+            }
         }
     }
 

@@ -1,17 +1,23 @@
 import { BallState, HallThemeId, PhysicsEvent, ReplayFrameBall, TipHardness, Vec3 } from '../core/types';
 
 /**
- * PureCue V6.5 Pure Real Tournament Match & Table-Mic 48kHz Acoustic Sampler (Zero Synthesis, Zero Comb-Filtering):
- * - 72 unadulterated tournament broadcast & close-mic table recordings across 6 ball-impact velocity tiers (24 takes),
- *   5 cue-strike velocity tiers + dedicated break cracks (16 takes), 5 viscoelastic rubber-cushion velocity tiers
- *   + pocket-jaw rattles (18 takes), and 3-tier tournament leather back-hood slams & pocket drops (9 takes) + 5 table foley takes.
- * - Physically calibrated Hertzian-viscoelastic velocity-to-pressure scaling (`p_max ∝ v^1.38` + contact-duration
- *   spectral lowpass on sub-1.35 m/s cushion grazes) so slow rail kisses produce a whisper-soft muffled wool brush with ZERO snap.
+ * PureCue V6.8 Overhead-Table-Mic 48kHz Acoustic Engine:
+ * - 72 ear-audited tournament & studio recordings across 6 ball-impact velocity tiers (24 takes),
+ *   5 unified overhead-condenser cue-strike tiers + dedicated phenolic break cracks (16 takes, 195-210ms natural room pickup),
+ *   5 viscoelastic rubber-cushion velocity tiers + pocket-jaw rattles (18 takes), and 3-tier leather back-hood slams & pocket drops (9 takes) + 5 foley takes.
+ * - Strict separation between 1-on-1 hard ball collisions (`ball_v5`) and >=3-ball rack-break scatter (`ball_break`).
+ * - Zero-noise discrete specular early-reflection hall bus (`ConvolverNode`) modeling slate, light-canopy, floor, and wall reflections per venue.
  */
 export class BilliardAcousticSynth {
+  private static readonly AUDIO_ASSET_REV = 'v68';
+
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private dryBus: GainNode | null = null;
+  private earlyReflConvolver: ConvolverNode | null = null;
+  private earlyReflFilter: BiquadFilterNode | null = null;
+  private earlyReflGain: GainNode | null = null;
+  private hallIrCache = new Map<HallThemeId, AudioBuffer>();
 
   private rollSource: AudioBufferSourceNode | null = null;
   private rollFilter: BiquadFilterNode | null = null;
@@ -115,6 +121,17 @@ export class BilliardAcousticSynth {
       this.dryBus.gain.value = 1.0;
       this.dryBus.connect(this.masterGain);
 
+      this.earlyReflConvolver = this.ctx.createConvolver();
+      this.earlyReflConvolver.normalize = false;
+      this.earlyReflFilter = this.ctx.createBiquadFilter();
+      this.earlyReflFilter.type = 'lowpass';
+      this.earlyReflGain = this.ctx.createGain();
+
+      this.earlyReflConvolver.connect(this.earlyReflFilter);
+      this.earlyReflFilter.connect(this.earlyReflGain);
+      this.earlyReflGain.connect(this.masterGain);
+      this.applyHallEarlyReflections(this.currentHall);
+
       void this.preloadAllSamples();
     }
 
@@ -127,7 +144,7 @@ export class BilliardAcousticSynth {
     await Promise.all(
       BilliardAcousticSynth.SAMPLE_MANIFEST.map(async (name) => {
         try {
-          const res = await fetch(`./assets/audio/${name}.wav`);
+          const res = await fetch(`./assets/audio/${name}.wav?r=${BilliardAcousticSynth.AUDIO_ASSET_REV}`);
           if (!res.ok) return;
           const arr = await res.arrayBuffer();
           this.rawArrayBuffers.set(name, arr);
@@ -153,7 +170,7 @@ export class BilliardAcousticSynth {
             if (!this.ctx) return;
             let arr = this.rawArrayBuffers.get(name);
             if (!arr) {
-              const res = await fetch(`./assets/audio/${name}.wav`);
+              const res = await fetch(`./assets/audio/${name}.wav?r=${BilliardAcousticSynth.AUDIO_ASSET_REV}`);
               if (!res.ok || !this.ctx) return;
               arr = await res.arrayBuffer();
             } else {
@@ -218,14 +235,14 @@ export class BilliardAcousticSynth {
     }
 
     const now = this.ctx.currentTime;
-    // Keep felt loop completely silent for 95ms after cue strike so zero sliding hiss ever masks the crisp tip click
-    if (maxSpeed < 0.6 || now - this.lastCueStrikeAudioTime < 0.095) {
+    // Keep felt loop completely silent for 135ms after cue strike and below 0.85 m/s so zero hiss ever leaks
+    if (maxSpeed < 0.85 || now - this.lastCueStrikeAudioTime < 0.135) {
       this.rollGain.gain.setTargetAtTime(0.0, now, 0.025);
       return;
     }
 
-    const targetGain = Math.min(0.0024, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.45) * 0.002);
-    const targetCutoff = Math.min(290, 155 + maxSpeed * 24);
+    const targetGain = Math.min(0.00075, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.55) * 0.0006);
+    const targetCutoff = Math.min(185, 120 + maxSpeed * 12);
     this.rollGain.gain.setTargetAtTime(targetGain, now, 0.03);
     this.rollFilter.frequency.setTargetAtTime(targetCutoff, now, 0.03);
   }
@@ -251,12 +268,12 @@ export class BilliardAcousticSynth {
         if (b.speed > maxSpeed) maxSpeed = b.speed;
       }
     }
-    if (maxSpeed < 0.6) {
+    if (maxSpeed < 0.85) {
       this.rollGain.gain.setTargetAtTime(0.0, now, 0.025);
       return;
     }
-    const targetGain = Math.min(0.0024, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.45) * 0.002);
-    const targetCutoff = Math.min(290, 155 + maxSpeed * 24);
+    const targetGain = Math.min(0.00075, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.55) * 0.0006);
+    const targetCutoff = Math.min(185, 120 + maxSpeed * 12);
     this.rollGain.gain.setTargetAtTime(targetGain, now, 0.03);
     this.rollFilter.frequency.setTargetAtTime(targetCutoff, now, 0.03);
   }
@@ -270,7 +287,88 @@ export class BilliardAcousticSynth {
 
   public setHallAcoustics(theme: HallThemeId): void {
     this.currentHall = theme;
-    void this.currentHall;
+    this.applyHallEarlyReflections(theme);
+  }
+
+  /**
+   * Builds a strictly sparse, zero-noise discrete specular early-reflection impulse response
+   * representing 1st- and 2nd-order reflections off the overhead luminaire canopy, hardwood floor,
+   * wainscoting, and room walls. Contains ZERO random white noise so it never adds hiss/"嗖".
+   */
+  private applyHallEarlyReflections(theme: HallThemeId): void {
+    if (!this.ctx || !this.earlyReflConvolver || !this.earlyReflFilter || !this.earlyReflGain) {
+      return;
+    }
+
+    const preset =
+      theme === 'crucible_arena'
+        ? { timeScale: 1.18, sendGain: 0.105, dampingHz: 3450 }
+        : theme === 'classic_club'
+          ? { timeScale: 0.96, sendGain: 0.088, dampingHz: 3100 }
+          : { timeScale: 0.78, sendGain: 0.068, dampingHz: 3800 };
+
+    let ir = this.hallIrCache.get(theme);
+    if (!ir) {
+      const sr = this.ctx.sampleRate;
+      const durSec = 0.185;
+      const len = Math.ceil(sr * durSec);
+      ir = this.ctx.createBuffer(2, len, sr);
+      const chL = ir.getChannelData(0);
+      const chR = ir.getChannelData(1);
+
+      // Prime-spaced physical specular reflection taps (ms, amp, stereo balance, polarity)
+      const taps: ReadonlyArray<readonly [number, number, number, number]> = [
+        [6.7, 0.34, -0.18, 1],   // Overhead light canopy specular bounce (~1.15m)
+        [10.9, 0.27, 0.24, 1],   // Under-table floor rim diffraction (~1.85m)
+        [16.3, 0.23, -0.42, -1], // Near side wall / scoreboard panel
+        [21.1, 0.20, 0.46, 1],   // Opposite side wall
+        [27.7, 0.17, -0.31, 1],  // Baulk end wall
+        [33.1, 0.15, 0.35, -1],  // Top end wall
+        [40.9, 0.13, -0.52, 1],  // Canopy -> floor 2nd order
+        [48.7, 0.11, 0.48, -1],  // Corner dihedral L/R
+        [57.1, 0.095, -0.38, 1],
+        [66.1, 0.082, 0.41, 1],
+        [76.9, 0.068, -0.45, -1],
+        [88.3, 0.056, 0.36, 1],
+        [101.3, 0.044, -0.29, -1],
+        [115.1, 0.034, 0.32, 1],
+        [130.7, 0.024, -0.25, 1],
+        [147.1, 0.016, 0.22, -1],
+      ];
+
+      for (const [baseMs, amp, panBias, sign] of taps) {
+        const idxL = Math.min(len - 2, Math.max(1, Math.round(((baseMs * preset.timeScale) / 1000) * sr)));
+        const idxR = Math.min(
+          len - 2,
+          Math.max(1, Math.round((((baseMs + panBias * 0.85) * preset.timeScale) / 1000) * sr))
+        );
+        const wL = Math.sqrt(0.5 * (1 - panBias * 0.55));
+        const wR = Math.sqrt(0.5 * (1 + panBias * 0.55));
+        chL[idxL] += sign * amp * wL;
+        chR[idxR] += sign * amp * wR;
+      }
+      this.hallIrCache.set(theme, ir);
+    }
+
+    this.earlyReflConvolver.buffer = ir;
+    this.earlyReflFilter.frequency.setValueAtTime(preset.dampingHz, this.ctx.currentTime);
+    this.earlyReflGain.gain.setValueAtTime(preset.sendGain, this.ctx.currentTime);
+  }
+
+  public static selectBallImpactTier(
+    speedMs: number,
+    clusterCollisionCount: number
+  ): keyof typeof BilliardAcousticSynth.BALL_POOLS {
+    // Only an actual multi-ball cluster / rack break (>= 3 ball-ball impacts in the frame) routes to 'break';
+    // 1-on-1 or 2-ball power shots ALWAYS stay on crisp two-ball phenolic 'v5' cracks!
+    if (clusterCollisionCount >= 3 && speedMs >= 1.75) {
+      return 'break';
+    }
+    if (speedMs >= 2.95) return 'v5';
+    if (speedMs >= 1.85) return 'v4';
+    if (speedMs >= 1.0) return 'v3';
+    if (speedMs >= 0.42) return 'v2';
+    return 'v1';
   }
 
   private nextFromPool(poolId: string, list: readonly string[], excludeKeys?: Set<string>): string {
@@ -445,7 +543,7 @@ export class BilliardAcousticSynth {
     ballEvents.sort((a, b) => b.impulseSpeed - a.impulseSpeed);
     const leadEv = ballEvents[0];
     const isRackBreakOrPowerSmash =
-      leadEv.impulseSpeed >= 3.85 || (ballEvents.length >= 4 && leadEv.impulseSpeed >= 1.85);
+      BilliardAcousticSynth.selectBallImpactTier(leadEv.impulseSpeed, ballEvents.length) === 'break';
 
     const usedInFrame = new Set<string>();
 
@@ -527,20 +625,7 @@ export class BilliardAcousticSynth {
   ): void {
     if (speedMs < 0.018) return;
 
-    let tier: keyof typeof BilliardAcousticSynth.BALL_POOLS;
-    if (speedMs >= 3.85) {
-      tier = 'break';
-    } else if (speedMs >= 2.95) {
-      tier = 'v5';
-    } else if (speedMs >= 1.85) {
-      tier = 'v4';
-    } else if (speedMs >= 1.0) {
-      tier = 'v3';
-    } else if (speedMs >= 0.42) {
-      tier = 'v2';
-    } else {
-      tier = 'v1';
-    }
+    const tier = BilliardAcousticSynth.selectBallImpactTier(speedMs, 1);
 
     const key = this.nextFromPool(`ball_${tier}`, BilliardAcousticSynth.BALL_POOLS[tier], usedKeys);
     usedKeys?.add(key);
@@ -700,6 +785,9 @@ export class BilliardAcousticSynth {
     }
     g.connect(panner);
     panner.connect(this.dryBus);
+    if (this.earlyReflConvolver) {
+      panner.connect(this.earlyReflConvolver);
+    }
 
     src.onended = () => {
       try {

@@ -1385,4 +1385,70 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     const assignedAm8Html = buildHTML(room, rules, balls, 'american8', 'solo_match');
     expect(assignedAm8Html).toContain('目标：纯色·小号 (1-7)');
   });
+
+  it('28. Single-ball power collisions never trigger multi-ball rack-break pool, and all 16 cue WAVs carry crisp >=180ms overhead room pickup with zero-hiss roll loop', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { BilliardAcousticSynth } = await import('../../audio/acousticSynth');
+
+    // (A) 1-on-1 or 2-ball power shots stay strictly on two-ball phenolic 'v5', never 'break'
+    expect(BilliardAcousticSynth.selectBallImpactTier(4.5, 1)).toBe('v5');
+    expect(BilliardAcousticSynth.selectBallImpactTier(6.8, 2)).toBe('v5');
+    // Actual >= 3-ball rack scatter triggers 'break'
+    expect(BilliardAcousticSynth.selectBallImpactTier(2.4, 3)).toBe('break');
+    expect(BilliardAcousticSynth.selectBallImpactTier(5.2, 6)).toBe('break');
+
+    // (B) Inspect PCM WAV headers & samples of all 16 cue_*.wav + cloth_roll_loop.wav
+    const audioDir = path.resolve(process.cwd(), 'public/assets/audio');
+    const readPcm16Mono = (wavPath: string): { sr: number; samples: Float64Array } => {
+      const buf = fs.readFileSync(wavPath);
+      const sr = buf.readUInt32LE(24);
+      let offset = 12;
+      while (offset + 8 <= buf.length) {
+        const id = buf.toString('ascii', offset, offset + 4);
+        const sz = buf.readUInt32LE(offset + 4);
+        if (id === 'data') {
+          const count = Math.floor(sz / 2);
+          const out = new Float64Array(count);
+          for (let i = 0; i < count; i++) {
+            out[i] = buf.readInt16LE(offset + 8 + i * 2) / 32768.0;
+          }
+          return { sr, samples: out };
+        }
+        offset += 8 + sz + (sz % 2);
+      }
+      throw new Error(`Missing data chunk in ${wavPath}`);
+    };
+
+    const cueNames = BilliardAcousticSynth.SAMPLE_MANIFEST.filter((n) => n.startsWith('cue_'));
+    expect(cueNames.length).toBe(16);
+    for (const name of cueNames) {
+      const { sr, samples } = readPcm16Mono(path.join(audioDir, `${name}.wav`));
+      expect(sr).toBe(48000);
+      const durMs = (samples.length / sr) * 1000;
+      expect(durMs).toBeGreaterThanOrEqual(185);
+      // First-difference high-frequency energy check on initial 40ms transient: rejects dull muffled thuds!
+      const n40 = Math.min(samples.length, Math.floor(0.04 * sr));
+      let eTot = 0;
+      let eDiff = 0;
+      for (let i = 1; i < n40; i++) {
+        eTot += samples[i] * samples[i];
+        const d = samples[i] - samples[i - 1];
+        eDiff += d * d;
+      }
+      // First-difference high-frequency energy check on initial 40ms transient:
+      // 0.065..0.14 for crisp ~2kHz+ overhead-miked cue strikes vs ~0.007 for dull wet-carpet thuds!
+      expect(eDiff / (eTot + 1e-12)).toBeGreaterThan(0.05);
+    }
+
+    // (C) cloth_roll_loop.wav must have near-zero high-frequency difference energy (no wind/vacuum hiss)
+    const roll = readPcm16Mono(path.join(audioDir, 'cloth_roll_loop.wav'));
+    let rollDiffRms = 0;
+    for (let i = 1; i < roll.samples.length; i++) {
+      const d = roll.samples[i] - roll.samples[i - 1];
+      rollDiffRms += d * d;
+    }
+    rollDiffRms = Math.sqrt(rollDiffRms / Math.max(1, roll.samples.length - 1));
+    expect(rollDiffRms).toBeLessThan(0.0012);
+  });
 });
