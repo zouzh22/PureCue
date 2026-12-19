@@ -1141,8 +1141,8 @@ async function main() {
     });
     console.log('[ASSERT V6.5 POCKET COMPOUND JAW & RAISED 3D LEATHER HOOD]', JSON.stringify(pocketHoodAudit));
     if (
-      pocketHoodAudit.leatherRiseAboveRailMm < 8.5 ||
-      pocketHoodAudit.leatherRiseAboveRailMm > 15.0 ||
+      pocketHoodAudit.leatherRiseAboveRailMm < 5.2 ||
+      pocketHoodAudit.leatherRiseAboveRailMm > 9.5 ||
       pocketHoodAudit.compoundArcCount !== 24
     ) {
       throw new Error(`Pocket leather back-hood CAD audit failed: ${JSON.stringify(pocketHoodAudit)}`);
@@ -1239,6 +1239,69 @@ async function main() {
       throw new Error(`V6.6 elevated cue camera alignment/floor failed: ${JSON.stringify(elevCameraAudit)}`);
     }
     await snap(page, cdp, 'v6_6_elevated_cue_centered_and_min_pitch.png');
+
+    // =========================================================================
+    // 11c. V6.7 SLIM PEBBLE-GRAIN LEATHER POCKET RIM + OPEN-TABLE NEUTRAL 8-BALL HUD & ASSIGNED TARGET BAR
+    // =========================================================================
+    await page.evaluate(async () => {
+      const app = window.__PURECUE__.app;
+      app.startNewMatch('heyball', 'solo_match', 'semipro');
+      await window.__PURECUE__.whenAssetsIdle();
+      const tr = app.table.pockets.find((p) => p.id === 'pocket_TR');
+      const railTopY = app.table.cushionNoseHeightRatio * app.table.ballDiameter + 0.0115;
+      // Macro close-up inspection of slim 7.2mm pebble-grain cowhide rim & 9.2mm flush brass bezel!
+      app.sceneMgr.cueRenderer.root.visible = false;
+      app.sceneMgr.ballRenderer.setGuidesVisible(false);
+      app.sceneMgr.camera.fov = 26;
+      app.sceneMgr.camera.updateProjectionMatrix();
+      app.sceneMgr.camera.position.set(tr.fallCenterX - 0.145, railTopY + 0.105, tr.fallCenterZ + 0.145);
+      app.sceneMgr.camera.lookAt(tr.fallCenterX + 0.005, railTopY - 0.018, tr.fallCenterZ - 0.005);
+      app['syncHudSnapshot']();
+      app['updateLiveHudFrame'](performance.now(), 0);
+      app.sceneMgr.render();
+    });
+    await snap(page, cdp, 'v6_7_slim_pebble_leather_pocket_and_open_hud.png');
+
+    const v67HudAudit = await page.evaluate(() => {
+      const app = window.__PURECUE__.app;
+      const openHasNeutral = Boolean(document.querySelector('#hud-ticker .sp-neutral-rack'));
+      const openTargetText = document.querySelector('#hud-ticker .sp-target-bar')?.textContent?.trim() ?? '';
+
+      // Simulate legal group claim (Alice claims Stripes 9-15, Bob gets Solids 1-7)
+      app.rules.isBreakShot = false;
+      app.rules.poolOpenTable = false;
+      app.rules.playerGroups = ['stripes', 'solids'];
+      app.rules.currentPlayer = 0;
+      app.camCtrl.resetCameraToStandardStance();
+      app.camCtrl.snapOrbitNow();
+      app.camCtrl.update(0.016, app.physics.balls, 0, app.table, true, false);
+      app['syncHudSnapshot']();
+      app['updateLiveHudFrame'](performance.now(), 0);
+      app.sceneMgr.render();
+
+      const assignedHasNeutral = Boolean(document.querySelector('#hud-ticker .sp-neutral-rack'));
+      const assignedLeftFirstSlot =
+        document.querySelector('#hud-ticker .sp-ball-group.left [data-ball-slot]')?.getAttribute('data-ball-slot') ?? '';
+      const assignedTargetText = document.querySelector('#hud-ticker .sp-target-bar')?.textContent?.trim() ?? '';
+      return {
+        openHasNeutral,
+        openTargetText,
+        assignedHasNeutral,
+        assignedLeftFirstSlot,
+        assignedTargetText,
+      };
+    });
+    console.log('[ASSERT V6.7 OPEN-TABLE NEUTRAL RACK & TARGET CALLOUT]', JSON.stringify(v67HudAudit));
+    if (
+      !v67HudAudit.openHasNeutral ||
+      !v67HudAudit.openTargetText.includes('未分球') ||
+      v67HudAudit.assignedHasNeutral ||
+      v67HudAudit.assignedLeftFirstSlot !== '9' ||
+      !v67HudAudit.assignedTargetText.includes('花色·大号')
+    ) {
+      throw new Error(`V6.7 Open-Table / Assigned Target HUD audit failed: ${JSON.stringify(v67HudAudit)}`);
+    }
+    await snap(page, cdp, 'v6_7_assigned_stripes_target_hud.png');
 
     // =========================================================================
     // 12. V6.4 ZERO-LEAK GPU/WEBGL STRESS TEST (20x CUE ARMORY + 10x ROOM/CLOTH REBUILD)

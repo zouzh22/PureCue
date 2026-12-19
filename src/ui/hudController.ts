@@ -961,6 +961,7 @@ export class StudioHUDController {
       clockWholeSec,
       discipline,
       mode,
+      rules.isBreakShot ? 'B' : 'P',
       rules.poolOpenTable ? '1' : '0',
       rules.playerGroups[0] ?? 'n',
       rules.playerGroups[1] ?? 'n',
@@ -1215,23 +1216,77 @@ export class StudioHUDController {
           </div>
         </div>`;
 
+    let targetStripHTML = '';
     let ballsHTML = '';
     if (discipline === 'heyball' || discipline === 'american8') {
-      // ShootersPool 15-Ball Layout: 7 Left | 8 Center | 7 Right (swaps cleanly if Player 1 claims Stripes!)
-      const p0Stripes = rules.playerGroups[0] === 'stripes';
-      const leftIds = p0Stripes ? [9, 10, 11, 12, 13, 14, 15] : [1, 2, 3, 4, 5, 6, 7];
-      const rightIds = p0Stripes ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
-      const activeIds = rules.currentPlayer === 0 ? leftIds : rightIds;
-      const activeGroupCleared =
-        !rules.poolOpenTable &&
-        rules.playerGroups[rules.currentPlayer] !== null &&
-        activeIds.every((id) => byId.get(id)?.phase === 'potted');
+      const isHeyball = discipline === 'heyball';
+      const solidTerm = isHeyball ? '全色·小号' : '纯色·小号';
+      const stripeTerm = '花色·大号';
+      const isUnassigned =
+        !isFreeOrDrill && (rules.poolOpenTable || rules.playerGroups[0] === null);
 
-      ballsHTML = `<div class="sp-balls-bar">
-        <div class="sp-ball-group left">${leftIds.map((id) => renderSlot(id)).join('')}</div>
-        <div class="sp-ball-group center">${renderSlot(8, activeGroupCleared)}</div>
-        <div class="sp-ball-group right">${rightIds.map((id) => renderSlot(id)).join('')}</div>
-      </div>`;
+      if (isFreeOrDrill) {
+        // Free practice / drill: neutral centered 15-ball rack without attributing groups to seats
+        const solids = [1, 2, 3, 4, 5, 6, 7];
+        const stripes = [9, 10, 11, 12, 13, 14, 15];
+        ballsHTML = `<div class="sp-balls-bar unassigned">
+          <div class="sp-neutral-rack">
+            ${solids.map((id) => renderSlot(id)).join('')}
+            <span class="sp-tray-sep"></span>
+            ${renderSlot(8)}
+            <span class="sp-tray-sep"></span>
+            ${stripes.map((id) => renderSlot(id)).join('')}
+          </div>
+        </div>`;
+      } else if (isUnassigned) {
+        // Before groups are legally claimed ("未分球"): NEVER dock Solids under Alice or Stripes under Bob!
+        const calloutText = rules.isBreakShot
+          ? '开球 · 未分球'
+          : isHeyball
+            ? '未分球 · 可打全色小号 (1-7) 或 花色大号 (9-15)'
+            : '开放球台 · 可选纯色小号 (1-7) 或 花色大号 (9-15)';
+        targetStripHTML = `<div class="sp-target-bar open-table"><span class="sp-target-dot open"></span><span>${calloutText}</span></div>`;
+
+        const solids = [1, 2, 3, 4, 5, 6, 7];
+        const stripes = [9, 10, 11, 12, 13, 14, 15];
+        ballsHTML = `<div class="sp-balls-bar unassigned" title="当前尚未分球，台面花色未绑定至选手">
+          <span class="sp-unassigned-wing">待分球</span>
+          <div class="sp-neutral-rack">
+            ${solids.map((id) => renderSlot(id)).join('')}
+            <span class="sp-tray-sep"></span>
+            ${renderSlot(8)}
+            <span class="sp-tray-sep"></span>
+            ${stripes.map((id) => renderSlot(id)).join('')}
+          </div>
+          <span class="sp-unassigned-wing right">待分球</span>
+        </div>`;
+      } else {
+        // Groups legally assigned: dock each player's claimed group directly beneath their name!
+        const p0Stripes = rules.playerGroups[0] === 'stripes';
+        const leftIds = p0Stripes ? [9, 10, 11, 12, 13, 14, 15] : [1, 2, 3, 4, 5, 6, 7];
+        const rightIds = p0Stripes ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
+        const activeIds = rules.currentPlayer === 0 ? leftIds : rightIds;
+        const activeGroup = rules.playerGroups[rules.currentPlayer];
+        const activeGroupCleared = activeIds.every((id) => byId.get(id)?.phase === 'potted');
+
+        const targetDesc = activeGroupCleared
+          ? '目标：黑 8 决胜球'
+          : activeGroup === 'solids'
+            ? `目标：${solidTerm} (1-7)`
+            : `目标：${stripeTerm} (9-15)`;
+        const dotKind = activeGroupCleared
+          ? 'eight'
+          : activeGroup === 'solids'
+            ? 'solids'
+            : 'stripes';
+        targetStripHTML = `<div class="sp-target-bar assigned"><span class="sp-target-dot ${dotKind}"></span><span>${targetDesc}</span></div>`;
+
+        ballsHTML = `<div class="sp-balls-bar">
+          <div class="sp-ball-group left ${rules.currentPlayer === 0 ? 'shooter-group' : 'inactive-group'}">${leftIds.map((id) => renderSlot(id)).join('')}</div>
+          <div class="sp-ball-group center">${renderSlot(8, activeGroupCleared)}</div>
+          <div class="sp-ball-group right ${rules.currentPlayer === 1 ? 'shooter-group' : 'inactive-group'}">${rightIds.map((id) => renderSlot(id)).join('')}</div>
+        </div>`;
+      }
     } else if (discipline === 'american9') {
       let lowestId = -1;
       for (let id = 1; id <= 9; id++) {
@@ -1241,11 +1296,25 @@ export class StudioHUDController {
           break;
         }
       }
+      if (!isFreeOrDrill && lowestId > 0) {
+        const nineText = rules.isBreakShot
+          ? '开球 · 首碰 1 号球'
+          : lowestId === 9
+            ? '目标：9 号决胜球'
+            : `目标：最小号 ${lowestId} 号球`;
+        targetStripHTML = `<div class="sp-target-bar assigned"><span class="sp-target-dot nine"></span><span>${nineText}</span></div>`;
+      }
       const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9];
       ballsHTML = `<div class="sp-balls-bar single-row">
         ${ids.map((id) => renderSlot(id, !isFreeOrDrill && id === lowestId)).join('')}
       </div>`;
     } else if (discipline === 'pyramid') {
+      if (!isFreeOrDrill) {
+        const pyrText = rules.isBreakShot
+          ? '开球 · 红母球撞击球堆'
+          : '目标：任选台面球作母球互击入袋';
+        targetStripHTML = `<div class="sp-target-bar open-table"><span class="sp-target-dot open"></span><span>${pyrText}</span></div>`;
+      }
       // Show all 16 Russian Pyramid balls (#0 burgundy striker + #1..#15 ivory) and highlight active striker!
       const ids = Array.from({ length: 16 }, (_, i) => i);
       ballsHTML = `<div class="sp-balls-bar single-row">
@@ -1361,6 +1430,10 @@ export class StudioHUDController {
         </div>
       `;
     } else {
+      if (!isFreeOrDrill) {
+        const reqCush = rules.config.caromRequiredCushions ?? (discipline === 'carom3' ? 3 : 1);
+        targetStripHTML = `<div class="sp-target-bar assigned"><span class="sp-target-dot open"></span><span>目标：吃满 ${reqCush} 库并双碰其余两球</span></div>`;
+      }
       // Carom 3-ball tray (0 = White P1, 2 = Red Center, 1 = Yellow P2)
       ballsHTML = `<div class="sp-balls-bar">
         <div class="sp-ball-group left">${renderSlot(0, rules.activeCueBallId === 0)}</div>
@@ -1369,7 +1442,7 @@ export class StudioHUDController {
       </div>`;
     }
 
-    return `<div class="sp-score-capsule">${upperHTML}${ballsHTML}</div>`;
+    return `<div class="sp-score-capsule">${upperHTML}${targetStripHTML}${ballsHTML}</div>`;
   }
 
   private syncReplayBarDOM(replay: ShotReplaySystem): void {

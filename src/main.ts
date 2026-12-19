@@ -110,6 +110,8 @@ export class PureCueApplication {
   };
   private aimPredictionDirty = true;
   private lastPreviewStrokeMeters = 0;
+  private lastPreviewElevDeg = 0;
+  private lastAutoGlidePredictMs = -999;
   private activeDrill: TrainingDrill | null = null;
   private shotClockRemaining: number | null = null;
   private activeFoulDecisions: FoulDecisionOption[] = [];
@@ -598,6 +600,14 @@ export class PureCueApplication {
       this.inAiSpectatorCam = false;
       this.camCtrl.setPosture('stance');
       this.autoAimAtNearestLegalTarget();
+      this.camCtrl.update(
+        0,
+        this.physics.balls,
+        this.rules.activeCueBallId,
+        this.table,
+        this.canHumanShootNow(),
+        this.rules.ballInHand
+      );
       this.camCtrl.snapOrbitNow();
     }
     this.syncHudSnapshot();
@@ -750,6 +760,14 @@ export class PureCueApplication {
       this.camCtrl.setPosture('stance');
       this.camCtrl.resetSpinAndElevation();
       this.autoAimAtNearestLegalTarget();
+      this.camCtrl.update(
+        0,
+        this.physics.balls,
+        this.rules.activeCueBallId,
+        this.table,
+        this.canHumanShootNow(),
+        this.rules.ballInHand
+      );
       this.camCtrl.snapOrbitNow();
       this.preShotAimAzimuthBackup = this.camCtrl.aimAzimuthRad;
     }
@@ -1742,11 +1760,23 @@ export class PureCueApplication {
             this.lastPreviewStrokeMeters = livePull;
             this.aimPredictionDirty = true;
           }
+          if (Math.abs(this.camCtrl.effectiveElevationDeg - this.lastPreviewElevDeg) > 0.04) {
+            this.lastPreviewElevDeg = this.camCtrl.effectiveElevationDeg;
+            this.aimPredictionDirty = true;
+          }
 
           const needCallPocketRollout = this.rules.isCallPocketRequiredNow(this.physics.balls);
+          const throttleAutoGlide =
+            hideDuringWalk ||
+            (this.camCtrl.isAutoGlidingAzimuth() && now - this.lastAutoGlidePredictMs < 45);
 
-          if ((anyAidActive || needSnookerTargetRollout || needCallPocketRollout) && this.aimPredictionDirty) {
+          if (
+            (anyAidActive || needSnookerTargetRollout || needCallPocketRollout) &&
+            this.aimPredictionDirty &&
+            !throttleAutoGlide
+          ) {
             this.aimPredictionDirty = false;
+            this.lastAutoGlidePredictMs = now;
             const previewSpeedMs =
               this.camCtrl.lockedSpeedCapMs > 0
                 ? this.camCtrl.lockedSpeedCapMs
@@ -1789,7 +1819,7 @@ export class PureCueApplication {
               this.sceneMgr.ballRenderer.updateTrainingGuides(null, 0, null, this.trainingAids);
             }
           } else {
-            if (this.aimPredictionDirty) {
+            if (this.aimPredictionDirty && !throttleAutoGlide) {
               this.aimPredictionDirty = false;
               this.rules.autoUpdateCalledPocketFromAim(
                 this.physics.balls,

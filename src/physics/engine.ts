@@ -12,12 +12,32 @@ import {
 import { stepBallClothDynamics } from './clothDynamics';
 import { resolveBallCollisions } from './collisions';
 import { applyCueStrike, StrikeResult } from './cueStrike';
-import { resolveCushionCollisions } from './cushions';
+import {
+  CushionEpisodeState,
+  stepCushionViscoelasticContact,
+} from './cushions';
 import { stepPocketGravityAndCapture } from './pockets';
 import { quatClone, v3Clone, v3Len } from './vec3';
 
 export const PHYSICS_HZ = 2000;
 export const FIXED_DT = 1 / PHYSICS_HZ; // 0.0005 s
+export const CUSHION_MICRO_SUBSTEPS = 8; // 16000 Hz (0.0625 ms) continuous viscoelastic rail/jaw ODE
+
+function isInCushionPocketBand(
+  b: BallState,
+  table: TableBlueprint,
+  episodes: Map<number, CushionEpisodeState>
+): boolean {
+  if (b.phase === 'stationary' || b.phase === 'potted' || b.phase === 'off_table') {
+    return false;
+  }
+  if (episodes.has(b.id) || b.phase === 'falling_pocket') return true;
+  const bandMargin = b.radius * 2.25;
+  return (
+    Math.abs(b.pos.x) >= table.playLength * 0.5 - bandMargin ||
+    Math.abs(b.pos.z) >= table.playWidth * 0.5 - bandMargin
+  );
+}
 
 export function cloneBallState(b: BallState): BallState {
   return {
@@ -76,6 +96,7 @@ export class BilliardPhysicsEngine {
   private lastRibbonSampleTime = -1;
   private lastPairEventTime = new Map<number, number>();
   private lastCushionEventTime = new Map<number, number>();
+  private cushionEpisodes = new Map<number, CushionEpisodeState>();
 
   constructor(table: TableBlueprint, conditions: TableConditionSpec) {
     this.table = table;
@@ -89,6 +110,7 @@ export class BilliardPhysicsEngine {
 
   public setBalls(balls: BallState[]): void {
     this.balls = cloneBalls(balls);
+    this.cushionEpisodes.clear();
     this.isSimulatingShot = !areAllBallsSettled(this.balls);
   }
 
@@ -115,6 +137,7 @@ export class BilliardPhysicsEngine {
     this.lastRibbonSampleTime = -1;
     this.lastPairEventTime.clear();
     this.lastCushionEventTime.clear();
+    this.cushionEpisodes.clear();
 
     const res = applyCueStrike(cueBall, strike, cue, this.conditions.clothSpeed);
     this.lastStrikeResult = res;
@@ -239,8 +262,9 @@ export class BilliardPhysicsEngine {
     const events: PhysicsEvent[] = [];
     const pairMap = new Map<number, number>();
     const cushionMap = new Map<number, number>();
+    const previewEpisodes = new Map<number, CushionEpisodeState>();
 
-    // Use exact 2000Hz FIXED_DT (0.0005 s) so preview trajectory & CIT/SIT throw match live shots to 0.000°!
+    // Use exact 2000Hz FIXED_DT (0.0005 s) + 8000Hz rail/jaw micro-substeps so preview matches live shots 1:1!
     const previewDt = FIXED_DT;
     const maxPreviewSteps = 4400; // 2.2 seconds ahead at 2000 Hz
     const rollFriction = CLOTH_PHYSICS[this.conditions.clothSpeed].rollingFriction;
@@ -255,16 +279,52 @@ export class BilliardPhysicsEngine {
       const prevCbY = cueBall.pos.y;
       const prevCbZ = cueBall.pos.z;
 
+      const baseT = (step - 1) * previewDt;
+      const microDt = previewDt / CUSHION_MICRO_SUBSTEPS;
       for (let i = 0; i < simBalls.length; i++) {
-        stepBallClothDynamics(
-          simBalls[i],
-          previewDt,
-          this.table,
-          this.conditions.clothSpeed,
-          t,
-          events,
-          this.conditions.hallTheme
-        );
+        const b = simBalls[i];
+        if (isInCushionPocketBand(b, this.table, previewEpisodes)) {
+          for (let m = 1; m <= CUSHION_MICRO_SUBSTEPS; m++) {
+            const tm = baseT + m * microDt;
+            stepBallClothDynamics(
+              b,
+              microDt,
+              this.table,
+              this.conditions.clothSpeed,
+              tm,
+              events,
+              this.conditions.hallTheme
+            );
+            stepCushionViscoelasticContact(
+              b,
+              microDt,
+              this.table,
+              this.conditions.cushionRestitutionScale,
+              tm,
+              events,
+              cushionMap,
+              previewEpisodes
+            );
+            stepPocketGravityAndCapture(
+              b,
+              microDt,
+              this.table,
+              tm,
+              events,
+              rollFriction
+            );
+          }
+        } else {
+          stepBallClothDynamics(
+            b,
+            previewDt,
+            this.table,
+            this.conditions.clothSpeed,
+            t,
+            events,
+            this.conditions.hallTheme
+          );
+        }
       }
 
       // Compute exact sub-step sphere-sphere tangency TOI tau in [0, 1] BEFORE discrete collision separation!
@@ -317,24 +377,6 @@ export class BilliardPhysicsEngine {
         events,
         pairMap
       );
-      for (let i = 0; i < simBalls.length; i++) {
-        resolveCushionCollisions(
-          simBalls[i],
-          this.table,
-          this.conditions.cushionRestitutionScale,
-          t,
-          events,
-          cushionMap
-        );
-        stepPocketGravityAndCapture(
-          simBalls[i],
-          previewDt,
-          this.table,
-          t,
-          events,
-          rollFriction
-        );
-      }
 
       let recordCbNow = false;
       let recordTbNow = false;
@@ -447,19 +489,55 @@ export class BilliardPhysicsEngine {
   }
 
   private stepSingleSubstep(dt: number, recordFrames: boolean): void {
+    const baseTime = this.simTime;
     this.simTime += dt;
     const rollFriction = CLOTH_PHYSICS[this.conditions.clothSpeed].rollingFriction;
+    const microDt = dt / CUSHION_MICRO_SUBSTEPS;
 
     for (let i = 0; i < this.balls.length; i++) {
-      stepBallClothDynamics(
-        this.balls[i],
-        dt,
-        this.table,
-        this.conditions.clothSpeed,
-        this.simTime,
-        this.currentShotEvents,
-        this.conditions.hallTheme
-      );
+      const b = this.balls[i];
+      if (isInCushionPocketBand(b, this.table, this.cushionEpisodes)) {
+        for (let m = 1; m <= CUSHION_MICRO_SUBSTEPS; m++) {
+          const tm = baseTime + m * microDt;
+          stepBallClothDynamics(
+            b,
+            microDt,
+            this.table,
+            this.conditions.clothSpeed,
+            tm,
+            this.currentShotEvents,
+            this.conditions.hallTheme
+          );
+          stepCushionViscoelasticContact(
+            b,
+            microDt,
+            this.table,
+            this.conditions.cushionRestitutionScale,
+            tm,
+            this.currentShotEvents,
+            this.lastCushionEventTime,
+            this.cushionEpisodes
+          );
+          stepPocketGravityAndCapture(
+            b,
+            microDt,
+            this.table,
+            tm,
+            this.currentShotEvents,
+            rollFriction
+          );
+        }
+      } else {
+        stepBallClothDynamics(
+          b,
+          dt,
+          this.table,
+          this.conditions.clothSpeed,
+          this.simTime,
+          this.currentShotEvents,
+          this.conditions.hallTheme
+        );
+      }
     }
 
     resolveBallCollisions(
@@ -469,25 +547,6 @@ export class BilliardPhysicsEngine {
       this.currentShotEvents,
       this.lastPairEventTime
     );
-
-    for (let i = 0; i < this.balls.length; i++) {
-      resolveCushionCollisions(
-        this.balls[i],
-        this.table,
-        this.conditions.cushionRestitutionScale,
-        this.simTime,
-        this.currentShotEvents,
-        this.lastCushionEventTime
-      );
-      stepPocketGravityAndCapture(
-        this.balls[i],
-        dt,
-        this.table,
-        this.simTime,
-        this.currentShotEvents,
-        rollFriction
-      );
-    }
 
     if (recordFrames) {
       // 120 Hz replay capture

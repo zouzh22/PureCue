@@ -27,6 +27,9 @@ export class ProceduralTextureFactory {
   private static baizeNormalCache: THREE.CanvasTexture | null = null;
   private static baizeRoughCache: THREE.CanvasTexture | null = null;
   private static woodPoreNormalCache: THREE.CanvasTexture | null = null;
+  private static leatherAlbedoCache: THREE.CanvasTexture | null = null;
+  private static leatherNormalCache: THREE.CanvasTexture | null = null;
+  private static leatherRoughCache: THREE.CanvasTexture | null = null;
   private static contactShadowTex: THREE.CanvasTexture | null = null;
 
   public static getBallTexture(spec: BallVisualSpec, discipline: DisciplineId): THREE.CanvasTexture {
@@ -416,6 +419,151 @@ export class ProceduralTextureFactory {
     tex.needsUpdate = true;
     this.woodPoreNormalCache = tex;
     return tex;
+  }
+
+  /**
+   * Top-Grain Pebble Cowhide Saddle-Leather Maps (`albedo`, `normalMap`, `roughnessMap` on `UV1` / `channel = 1`).
+   * Uses a seamless cellular Voronoi pebble heightfield + fine hide pores so pocket leather rims
+   * have genuine matte waxed cowhide grain instead of smooth glossy plastic.
+   */
+  public static getSaddleLeatherTextures(): {
+    map: THREE.CanvasTexture;
+    normalMap: THREE.CanvasTexture;
+    roughnessMap: THREE.CanvasTexture;
+  } {
+    if (this.leatherAlbedoCache && this.leatherNormalCache && this.leatherRoughCache) {
+      return {
+        map: this.leatherAlbedoCache,
+        normalMap: this.leatherNormalCache,
+        roughnessMap: this.leatherRoughCache,
+      };
+    }
+
+    const S = 256;
+    const cells = 24; // 24x24 toroidal Voronoi cells per tile -> crisp natural ~1.1mm pebble grain
+    const jitterX = new Float32Array(cells * cells);
+    const jitterY = new Float32Array(cells * cells);
+    let rng = 615243;
+    for (let i = 0; i < cells * cells; i++) {
+      rng = (rng * 1664525 + 1013904223) >>> 0;
+      jitterX[i] = 0.14 + ((rng & 1023) / 1023) * 0.72;
+      rng = (rng * 1664525 + 1013904223) >>> 0;
+      jitterY[i] = 0.14 + ((rng & 1023) / 1023) * 0.72;
+    }
+
+    const h = new Float32Array(S * S);
+    const cellScale = cells / S;
+    for (let y = 0; y < S; y++) {
+      const gy = y * cellScale;
+      const cy0 = Math.floor(gy);
+      for (let x = 0; x < S; x++) {
+        const gx = x * cellScale;
+        const cx0 = Math.floor(gx);
+        let d1 = 99.0;
+        let d2 = 99.0;
+        for (let oy = -1; oy <= 1; oy++) {
+          const nyCell = (cy0 + oy + cells) % cells;
+          for (let ox = -1; ox <= 1; ox++) {
+            const nxCell = (cx0 + ox + cells) % cells;
+            const cIdx = nyCell * cells + nxCell;
+            const px = cx0 + ox + jitterX[cIdx];
+            const py = cy0 + oy + jitterY[cIdx];
+            const dx = px - gx;
+            const dy = py - gy;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist < d1) {
+              d2 = d1;
+              d1 = dist;
+            } else if (dist < d2) {
+              d2 = dist;
+            }
+          }
+        }
+        // Rounded leather pebble dome with crisp crease valley (d2 - d1 -> 0 at pebble boundary)
+        const edgeGap = Math.min(1.0, (d2 - d1) * 2.35);
+        const dome = Math.pow(edgeGap, 0.52) * (1.0 - 0.18 * d1 * d1);
+        const poreHash = (((x * 73856093) ^ (y * 19349663)) & 1023) / 1023;
+        const porePit = poreHash < 0.09 ? -0.22 * (1 - poreHash / 0.09) : (poreHash - 0.5) * 0.06;
+        const macroCrease =
+          Math.sin(((x * 2 + y) * Math.PI * 2) / S) *
+          Math.cos(((x - y * 2) * Math.PI * 2) / S) *
+          0.1;
+        h[y * S + x] = Math.max(0, Math.min(1, dome * 0.85 + 0.12 + porePit + macroCrease));
+      }
+    }
+
+    const cAlb = document.createElement('canvas');
+    const cNrm = document.createElement('canvas');
+    const cRgh = document.createElement('canvas');
+    cAlb.width = cNrm.width = cRgh.width = S;
+    cAlb.height = cNrm.height = cRgh.height = S;
+
+    const ctxAlb = cAlb.getContext('2d')!;
+    const ctxNrm = cNrm.getContext('2d')!;
+    const ctxRgh = cRgh.getContext('2d')!;
+    const imgAlb = ctxAlb.createImageData(S, S);
+    const imgNrm = ctxNrm.createImageData(S, S);
+    const imgRgh = ctxRgh.createImageData(S, S);
+    const dAlb = imgAlb.data;
+    const dNrm = imgNrm.data;
+    const dRgh = imgRgh.data;
+
+    const strength = 95.0;
+    for (let y = 0; y < S; y++) {
+      const ym = ((y - 1 + S) % S) * S;
+      const yp = ((y + 1) % S) * S;
+      const y0 = y * S;
+      for (let x = 0; x < S; x++) {
+        const xm = (x - 1 + S) % S;
+        const xp = (x + 1) % S;
+        const hv = h[y0 + x];
+        const dhdx = (h[y0 + xp] - h[y0 + xm]) * 0.5;
+        const dhdy = (h[yp + x] - h[ym + x]) * 0.5;
+        const idx = (y0 + x) * 4;
+
+        // Warm chestnut saddle-tan cowhide: darker oil-tanned creases, rich warm pebble crowns
+        const shade = 0.68 + 0.36 * hv;
+        dAlb[idx] = Math.min(255, Math.round(146 * shade));
+        dAlb[idx + 1] = Math.min(255, Math.round(80 * shade));
+        dAlb[idx + 2] = Math.min(255, Math.round(42 * shade));
+        dAlb[idx + 3] = 255;
+
+        dNrm[idx] = Math.max(0, Math.min(255, Math.round(128 - dhdx * strength)));
+        dNrm[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dhdy * strength)));
+        dNrm[idx + 2] = 242;
+        dNrm[idx + 3] = 255;
+
+        // Roughness: pebble crowns ~0.58 waxed satin, crease valleys ~0.88 matte
+        const rVal = Math.max(138, Math.min(236, Math.round(226 - hv * 76)));
+        dRgh[idx] = rVal;
+        dRgh[idx + 1] = rVal;
+        dRgh[idx + 2] = rVal;
+        dRgh[idx + 3] = 255;
+      }
+    }
+    ctxAlb.putImageData(imgAlb, 0, 0);
+    ctxNrm.putImageData(imgNrm, 0, 0);
+    ctxRgh.putImageData(imgRgh, 0, 0);
+
+    const makeTex = (cv: HTMLCanvasElement, isColor: boolean) => {
+      const t = new THREE.CanvasTexture(cv);
+      if (isColor) t.colorSpace = THREE.SRGBColorSpace;
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.channel = 0;
+      t.anisotropy = 16;
+      t.needsUpdate = true;
+      return t;
+    };
+
+    this.leatherAlbedoCache = makeTex(cAlb, true);
+    this.leatherNormalCache = makeTex(cNrm, false);
+    this.leatherRoughCache = makeTex(cRgh, false);
+    return {
+      map: this.leatherAlbedoCache,
+      normalMap: this.leatherNormalCache,
+      roughnessMap: this.leatherRoughCache,
+    };
   }
 
   public static createTableClothTexture(

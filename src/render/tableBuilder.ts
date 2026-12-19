@@ -266,17 +266,23 @@ function createChampionshipTableMaterials(
     envMapIntensity: 2.6,
   });
 
-  // Warm, clearly visible tournament saddle-tan / chestnut cowhide leather pocket hood ("袋口皮邦内壁"):
-  // Indirect warm fill (`emissive`) + `receiveShadow: false` prevents narrow-well shadow maps from turning pockets into black holes!
+  // Authentic matte waxed top-grain pebble cowhide leather pocket rim ("纤薄荔枝纹牛皮袋邦"):
+  // Pebble Voronoi normal/roughness maps + low clearcoat (0.05) eliminate smooth plastic glare,
+  // while warm indirect fill (`emissive`) keeps hollow swish-in pots clearly visible!
+  const saddleLeather = ProceduralTextureFactory.getSaddleLeatherTextures();
   const pocketLeatherMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0x945027),
+    color: new THREE.Color(0xffffff),
+    map: saddleLeather.map,
+    normalMap: saddleLeather.normalMap,
+    normalScale: new THREE.Vector2(0.72, 0.72),
+    roughnessMap: saddleLeather.roughnessMap,
+    roughness: 0.74,
+    metalness: 0.01,
+    clearcoat: 0.05,
+    clearcoatRoughness: 0.58,
     emissive: new THREE.Color(0x281307),
-    emissiveIntensity: 0.36,
-    roughness: 0.38,
-    metalness: 0.04,
-    clearcoat: 0.36,
-    clearcoatRoughness: 0.3,
-    envMapIntensity: 1.65,
+    emissiveIntensity: 0.32,
+    envMapIntensity: 0.65,
   });
 
   // Bright natural braided cotton-hemp pocket net cords ("棉线编织网兜")
@@ -586,30 +592,30 @@ function buildParametricFallbackTableGroup(
         : Math.atan2(p.fallCenterZ >= 0 ? 1 : -1, p.fallCenterX >= 0 ? 1 : -1);
       const halfArc = p.isMiddle ? Math.PI * 0.54 : Math.PI * 0.65;
 
-      // Sculpted raised 3D cowhide leather pocket impact hood (+11.5mm above railTopY down to -46mm!)
+      // Slim sculpted 7.2mm top-grain cowhide pocket leather rim (+6.8mm back arch tapering to +1.4mm at horns)
       const hoodGeom = buildRaisedPocketHoodGeometry(
         p.fallCenterX,
         p.fallCenterZ,
-        p.fallRadius + 0.0004,
-        p.fallRadius + 0.0138,
+        p.fallRadius + 0.0003,
+        p.fallRadius + 0.0075,
         -0.046,
         railTopY,
-        outAng - halfArc - 0.05,
-        outAng + halfArc + 0.05,
-        0.0093
+        outAng - halfArc - 0.04,
+        outAng + halfArc + 0.04,
+        0.0054
       );
       const hoodMesh = new THREE.Mesh(hoodGeom, mats.pocketLeatherMat);
       hoodMesh.castShadow = true;
       hoodMesh.receiveShadow = false;
       group.add(hoodMesh);
 
-      // Flush outer machined brass horseshoe pocket plate wrapping around the leather hood base
+      // Slim 9.2mm flush-inlaid machined brass horseshoe pocket bezel (+0.7mm flush with wood rail deck)
       const ironGeom = buildRaisedPocketHoodGeometry(
         p.fallCenterX,
         p.fallCenterZ,
-        p.fallRadius + 0.0132,
-        p.fallRadius + 0.0315,
-        railTopY - 0.004,
+        p.fallRadius + 0.0072,
+        p.fallRadius + 0.0164,
+        railTopY - 0.0035,
         railTopY,
         outAng - halfArc,
         outAng + halfArc,
@@ -860,30 +866,63 @@ function buildRaisedPocketHoodGeometry(
   endAng: number,
   archRiseM: number
 ): THREE.BufferGeometry {
-  const steps = 32;
-  const m = 6;
+  const steps = 48;
+  const w = rOut - rIn;
+  const isLeather = archRiseM > 0;
+  const m = isLeather ? 12 : 6;
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
-  const rMid = (rIn + rOut) * 0.5;
-  const b = Math.min(0.0028, (rOut - rIn) * 0.35);
+  const rMean = (rIn + rOut) * 0.5;
+  const uvTileScale = 22.0; // ~4.5cm per tile -> crisp sub-millimeter pebble cowhide grain!
 
   for (let i = 0; i <= steps; i++) {
     const u = i / steps;
     const ang = startAng + (endAng - startAng) * u;
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
-    const arch = archRiseM > 0 ? Math.pow(Math.max(0, Math.sin(Math.PI * u)), 0.75) : 0;
-    const yTop = railTopY + (archRiseM > 0 ? 0.0022 + archRiseM * arch : 0.0018);
-    const ring: Array<[number, number]> = [
-      [rIn, yBot],
-      [rIn, yTop - b],
-      [rMid, yTop],
-      [rOut, yTop - b],
-      [rOut, Math.max(yBot, railTopY)],
-      [rOut, yBot],
-    ];
-    for (const [pr, py] of ring) {
+    const arcU = (ang - startAng) * rMean * uvTileScale;
+    const arch = isLeather ? Math.pow(Math.max(0, Math.sin(Math.PI * u)), 0.82) : 0;
+    const yTop = railTopY + (isLeather ? 0.0014 + archRiseM * arch : 0.0007);
+
+    let ring: Array<[number, number]>;
+    if (isLeather) {
+      // Sculpted 12-point saddle-leather profile: smooth inward ball-guiding bevel, rounded crown,
+      // recessed top saddle-stitch welt groove, and flush outer seating shoulder
+      ring = [
+        [rIn, yBot],
+        [rIn, yBot + (yTop - yBot) * 0.52],
+        [rIn, yTop - w * 0.46],
+        [rIn + w * 0.14, yTop - w * 0.18],
+        [rIn + w * 0.34, yTop - w * 0.03],
+        [rIn + w * 0.50, yTop],
+        [rIn + w * 0.66, yTop - w * 0.04],
+        [rIn + w * 0.74, yTop - w * 0.12], // Recessed saddle-stitch welt groove
+        [rIn + w * 0.84, yTop - w * 0.07],
+        [rOut, yTop - w * 0.24],
+        [rOut, Math.max(yBot, railTopY + 0.0001)],
+        [rOut, yBot],
+      ];
+    } else {
+      const b = Math.min(0.0012, w * 0.25);
+      ring = [
+        [rIn, yBot],
+        [rIn, yTop - b],
+        [rIn + b, yTop],
+        [rOut - b, yTop],
+        [rOut, yTop - b],
+        [rOut, yBot],
+      ];
+    }
+
+    let profLen = 0;
+    for (let k = 0; k < ring.length; k++) {
+      const [pr, py] = ring[k];
+      if (k > 0) {
+        profLen += Math.hypot(pr - ring[k - 1][0], py - ring[k - 1][1]);
+      }
       positions.push(cx + ca * pr, py, cz + sa * pr);
+      uvs.push(arcU, profLen * uvTileScale);
     }
   }
   for (let i = 0; i < steps; i++) {
@@ -896,6 +935,8 @@ function buildRaisedPocketHoodGeometry(
   }
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setAttribute('uv1', new THREE.Float32BufferAttribute(uvs, 2));
   geom.setIndex(indices);
   geom.computeVertexNormals();
   return geom;

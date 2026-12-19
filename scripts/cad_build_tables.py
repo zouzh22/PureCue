@@ -1125,7 +1125,7 @@ def build_hardwood_rail_part(spec: RawTableSpec, bp: dict) -> Tuple[MeshPart, Me
     # so ZERO flat brown wood block ever peeks out inside the pocket mouth between the green cushion jaws!
     if spec.hasPockets:
         for p in pockets:
-            cut_r = p.fallRadius + 0.0135
+            cut_r = p.fallRadius + 0.0072
             well = m3d.Manifold.cylinder(0.26, cut_r, cut_r, 64).translate(
                 [p.fallCenterX, p.fallCenterZ, -0.10]
             )
@@ -1194,7 +1194,7 @@ def build_hardwood_rail_part(spec: RawTableSpec, bp: dict) -> Tuple[MeshPart, Me
             )
         fs_combined = m3d.Manifold.batch_boolean(fs_raw, m3d.OpType.Add)
         for p in pockets:
-            p_well = m3d.Manifold.cylinder(0.10, p.fallRadius + 0.0135, p.fallRadius + 0.0135, 48).translate(
+            p_well = m3d.Manifold.cylinder(0.10, p.fallRadius + 0.0072, p.fallRadius + 0.0072, 48).translate(
                 [p.fallCenterX, p.fallCenterZ, railTopY - 0.05]
             )
             mx = p.fallCenterX - math.cos(p.outwardAngle) * 0.038
@@ -1393,27 +1393,27 @@ def build_pocket_assemblies_and_armor(spec: RawTableSpec, bp: dict) -> List[Mesh
         a0 = p.outwardAngle - half_arc
         a1 = p.outwardAngle + half_arc
 
-        # Flush machined brass/chrome outer horseshoe pocket plate (`铜口压板`, `y = railTopY - 0.004 .. railTopY + 0.0018`)
-        # Wraps cleanly around the outer base of the raised moulded cowhide pocket back-hood (`r = [fallRadius + 0.0132 .. +0.032]`)!
+        # Slim 9.2mm flush-inlaid machined brass/chrome horseshoe pocket bezel (`铜口压圈`, `y = railTopY - 0.0035 .. railTopY + 0.0007`)
+        # Wraps tightly around the outer base of the slim 7.2mm contoured cowhide pocket rim (`r = [fallRadius + 0.0072 .. +0.0164]`)!
         iron_raw.append(
             build_arc_strip_solid(
                 p.fallCenterX,
                 p.fallCenterZ,
-                p.fallRadius + 0.0132,
-                p.fallRadius + 0.032,
-                railTopY - 0.004,
-                railTopY + 0.0018,
+                p.fallRadius + 0.0072,
+                p.fallRadius + 0.0164,
+                railTopY - 0.0035,
+                railTopY + 0.0007,
                 a0,
                 a1,
-                bevel_top=0.0014,
-                steps=36,
+                bevel_top=0.0009,
+                steps=44,
             )
         )
-        # Countersunk hex bolts flush on brass pocket plate ends
+        # Fine countersunk hex bolts flush on brass pocket bezel ends
         for b_ang in [a0 + 0.12, a1 - 0.12]:
-            bx = p.fallCenterX + math.cos(b_ang) * (p.fallRadius + 0.0225)
-            bz = p.fallCenterZ + math.sin(b_ang) * (p.fallRadius + 0.0225)
-            bolt = m3d.Manifold.cylinder(0.0013, 0.0038, 0.0035, 6).translate([bx, bz, railTopY + 0.0015])
+            bx = p.fallCenterX + math.cos(b_ang) * (p.fallRadius + 0.0118)
+            bz = p.fallCenterZ + math.sin(b_ang) * (p.fallRadius + 0.0118)
+            bolt = m3d.Manifold.cylinder(0.0009, 0.0024, 0.0022, 6).translate([bx, bz, railTopY + 0.0005])
             iron_raw.append(manifold_to_yup_verts_faces(bolt))
 
         # Curved brass ball-catch gully stirrup under basket
@@ -1432,37 +1432,39 @@ def build_pocket_assemblies_and_armor(spec: RawTableSpec, bp: dict) -> List[Mesh
             )
         )
 
-        # Raised Sculpted Saddle-Leather Pocket Back-Hood ("袋口硬邦 / 牛皮响袋皮口"):
-        # - Thick 13.5mm moulded cowhide impact shield (`r = fallRadius + 0.0003 .. fallRadius + 0.0138`)
-        # - Arches prominently `+11.5 mm` ABOVE `railTopY` at the back-hood apex (where fast balls slam to make "响袋"!)
-        #   and tapers smoothly down to `railTopY + 0.0022 m` at the side horns where it meets the cushion jaws!
-        hood_steps = 40
+        # Slim, Finely Sculpted 7.2mm Top-Grain Cowhide Pocket Leather Rim ("纤薄荔枝纹牛皮袋邦"):
+        # - Slim 7.2mm contoured cowhide shield (`r = fallRadius + 0.0003 .. fallRadius + 0.0075`)
+        # - Arches `+6.8 mm` above `railTopY` at the back apex and tapers smoothly to `+1.4 mm` at the horns,
+        #   with a 12-point cross-section featuring an inward ball-guiding bevel and top saddle-stitch welt groove!
+        hood_steps = 52
         hood_r_in = p.fallRadius + 0.0003
-        hood_r_out = p.fallRadius + 0.0138
+        hood_r_out = p.fallRadius + 0.0075
+        hood_w = hood_r_out - hood_r_in
         hood_y_bot = -0.046
-        hood_a0 = a0 - 0.05
-        hood_a1 = a1 + 0.05
+        hood_a0 = a0 - 0.04
+        hood_a1 = a1 + 0.04
         h_verts: List[Tuple[float, float, float]] = []
         h_faces: List[Tuple[int, int, int]] = []
-        h_m = 8
+        h_m = 12
         for i in range(hood_steps + 1):
             u = i / hood_steps
             ang = hood_a0 + (hood_a1 - hood_a0) * u
             ca = math.cos(ang)
             sa = math.sin(ang)
-            # Smooth raised cowhide arch crest (`sin(pi * u)^0.75`): +2.2mm at horns -> +11.5mm at back-hood center!
-            arch = math.pow(max(0.0, math.sin(math.pi * u)), 0.75)
-            y_top_cur = railTopY + 0.0022 + 0.0093 * arch
-            b_rad = 0.0038
-            rmid = 0.5 * (hood_r_in + hood_r_out)
+            arch = math.pow(max(0.0, math.sin(math.pi * u)), 0.82)
+            y_top_cur = railTopY + 0.0014 + 0.0054 * arch
             ring_prof = [
                 (hood_r_in, hood_y_bot),
-                (hood_r_in, y_top_cur - b_rad),
-                (hood_r_in + b_rad * 0.55, y_top_cur - b_rad * 0.25),
-                (rmid, y_top_cur),
-                (hood_r_out - b_rad * 0.55, y_top_cur - b_rad * 0.25),
-                (hood_r_out, y_top_cur - b_rad),
-                (hood_r_out, railTopY + 0.0002),
+                (hood_r_in, hood_y_bot + (y_top_cur - hood_y_bot) * 0.52),
+                (hood_r_in, y_top_cur - hood_w * 0.46),
+                (hood_r_in + hood_w * 0.14, y_top_cur - hood_w * 0.18),
+                (hood_r_in + hood_w * 0.34, y_top_cur - hood_w * 0.03),
+                (hood_r_in + hood_w * 0.50, y_top_cur),
+                (hood_r_in + hood_w * 0.66, y_top_cur - hood_w * 0.04),
+                (hood_r_in + hood_w * 0.74, y_top_cur - hood_w * 0.12),
+                (hood_r_in + hood_w * 0.84, y_top_cur - hood_w * 0.07),
+                (hood_r_out, y_top_cur - hood_w * 0.24),
+                (hood_r_out, railTopY + 0.0001),
                 (hood_r_out, hood_y_bot),
             ]
             for pr, py in ring_prof:
@@ -1550,13 +1552,24 @@ def build_pocket_assemblies_and_armor(spec: RawTableSpec, bp: dict) -> List[Mesh
 
     for part_name, raw_list, col, rough, metal, crease in [
         ("PocketIrons", iron_raw, (0.86, 0.70, 0.34, 1.0), 0.22, 0.92, 38.0),
-        ("PocketLeathers", leather_raw, (0.56, 0.30, 0.15, 1.0), 0.38, 0.04, 52.0),
+        ("PocketLeathers", leather_raw, (0.56, 0.30, 0.15, 1.0), 0.74, 0.01, 56.0),
         ("PocketLiners", liner_raw, (0.38, 0.20, 0.10, 1.0), 0.62, 0.0, 50.0),
         ("PocketNets", net_cord_raw, (0.90, 0.82, 0.66, 1.0), 0.72, 0.02, 55.0),
     ]:
         mv, mf = merge_raw_meshes(raw_list)
         mpos, mnorm, midx = expand_with_crease_normals(mv, mf, crease_deg=crease)
-        muv = np.stack([mpos[:, 0] * 4.0, mpos[:, 2] * 4.0], axis=1).astype(np.float32)
+        if part_name == "PocketLeathers":
+            # Isotropic 22-tiles/m 3D triplanar UVs so vertical inner cowhide walls NEVER smear vertically!
+            anx = np.abs(mnorm[:, 0])
+            any_ = np.abs(mnorm[:, 1])
+            anz = np.abs(mnorm[:, 2])
+            top_mask = (any_ >= anx) & (any_ >= anz)
+            x_mask = (~top_mask) & (anx >= anz)
+            u_coord = np.where(top_mask, mpos[:, 0], np.where(x_mask, mpos[:, 2], mpos[:, 0])) * 22.0
+            v_coord = np.where(top_mask, mpos[:, 2], mpos[:, 1]) * 22.0
+            muv = np.stack([u_coord, v_coord], axis=1).astype(np.float32)
+        else:
+            muv = np.stack([mpos[:, 0] * 4.0, mpos[:, 2] * 4.0], axis=1).astype(np.float32)
         out_parts.append(
             MeshPart(
                 name=part_name,

@@ -93,9 +93,9 @@ body.menu-open .micro-watermark {
   border-radius: 11px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   padding: 5px 12px 6px;
-  min-width: 470px;
+  min-width: 500px;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .sp-upper-bar {
@@ -245,6 +245,66 @@ body.menu-open .micro-watermark {
   color: #fecaca;
 }
 
+/* Tournament Target Callout Strip & Unassigned Neutral 15-Ball Rack */
+.sp-target-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 1.5px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  background: rgba(15, 23, 38, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  align-self: center;
+}
+
+.sp-target-bar.open-table {
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+.sp-target-bar.assigned {
+  color: #fef08a;
+  background: rgba(30, 41, 59, 0.72);
+  border-color: rgba(250, 204, 21, 0.28);
+}
+
+.sp-target-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sp-target-dot.open {
+  background: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.7);
+}
+
+.sp-target-dot.solids {
+  background: #eab308;
+  box-shadow: 0 0 6px rgba(234, 179, 8, 0.75);
+}
+
+.sp-target-dot.stripes {
+  background: linear-gradient(90deg, #f8fafc 24%, #dc2626 24%, #dc2626 76%, #f8fafc 76%);
+  border: 0.8px solid rgba(255, 255, 255, 0.45);
+}
+
+.sp-target-dot.eight {
+  background: #111827;
+  border: 1.2px solid #fde047;
+  box-shadow: 0 0 6px rgba(253, 224, 71, 0.65);
+}
+
+.sp-target-dot.nine {
+  background: linear-gradient(90deg, #f8fafc 22%, #facc15 22%, #facc15 78%, #f8fafc 78%);
+}
+
 /* Graphical 15-Ball Rack Row — Potted balls become hollow recessed slots! */
 .sp-balls-bar {
   display: grid;
@@ -253,6 +313,47 @@ body.menu-open .micro-watermark {
   gap: 10px;
   padding-top: 3px;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.sp-balls-bar.unassigned {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.sp-neutral-rack {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px dashed rgba(148, 163, 184, 0.22);
+}
+
+.sp-unassigned-wing {
+  font-size: 10px;
+  font-weight: 600;
+  color: #64748b;
+  letter-spacing: 0.3px;
+  padding: 0 4px;
+  user-select: none;
+}
+
+.sp-unassigned-wing.right {
+  text-align: right;
+}
+
+.sp-ball-group.inactive-group {
+  opacity: 0.52;
+  transition: opacity 0.2s ease;
+}
+
+.sp-ball-group.shooter-group {
+  opacity: 1;
+  transition: opacity 0.2s ease;
 }
 
 .sp-balls-bar.single-row {

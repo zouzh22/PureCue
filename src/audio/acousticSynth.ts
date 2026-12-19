@@ -24,6 +24,7 @@ export class BilliardAcousticSynth {
   private loadingStarted = false;
   private poolCursors = new Map<string, number>();
   private recentHoodSlamTimeByBall = new Map<number, number>();
+  private lastCueStrikeAudioTime = -99;
 
   public enabled = true;
   public masterVolume = 0.85;
@@ -217,14 +218,15 @@ export class BilliardAcousticSynth {
     }
 
     const now = this.ctx.currentTime;
-    if (maxSpeed < 0.45) {
-      this.rollGain.gain.setTargetAtTime(0.0, now, 0.03);
+    // Keep felt loop completely silent for 95ms after cue strike so zero sliding hiss ever masks the crisp tip click
+    if (maxSpeed < 0.6 || now - this.lastCueStrikeAudioTime < 0.095) {
+      this.rollGain.gain.setTargetAtTime(0.0, now, 0.025);
       return;
     }
 
-    const targetGain = Math.min(0.0055, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.4) * 0.0045);
-    const targetCutoff = Math.min(320, 160 + maxSpeed * 28);
-    this.rollGain.gain.setTargetAtTime(targetGain, now, 0.025);
+    const targetGain = Math.min(0.0024, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.45) * 0.002);
+    const targetCutoff = Math.min(290, 155 + maxSpeed * 24);
+    this.rollGain.gain.setTargetAtTime(targetGain, now, 0.03);
     this.rollFilter.frequency.setTargetAtTime(targetCutoff, now, 0.03);
   }
 
@@ -249,13 +251,13 @@ export class BilliardAcousticSynth {
         if (b.speed > maxSpeed) maxSpeed = b.speed;
       }
     }
-    if (maxSpeed < 0.45) {
-      this.rollGain.gain.setTargetAtTime(0.0, now, 0.03);
+    if (maxSpeed < 0.6) {
+      this.rollGain.gain.setTargetAtTime(0.0, now, 0.025);
       return;
     }
-    const targetGain = Math.min(0.0055, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.4) * 0.0045);
-    const targetCutoff = Math.min(320, 160 + maxSpeed * 28);
-    this.rollGain.gain.setTargetAtTime(targetGain, now, 0.025);
+    const targetGain = Math.min(0.0024, Math.pow(Math.min(8.0, sumSpeed) / 6.0, 1.45) * 0.002);
+    const targetCutoff = Math.min(290, 155 + maxSpeed * 24);
+    this.rollGain.gain.setTargetAtTime(targetGain, now, 0.03);
     this.rollFilter.frequency.setTargetAtTime(targetCutoff, now, 0.03);
   }
 
@@ -326,6 +328,7 @@ export class BilliardAcousticSynth {
 
       switch (ev.type) {
         case 'cue_strike':
+          this.lastCueStrikeAudioTime = this.ctx.currentTime + exactDelaySec;
           this.triggerCueTipSample(ev.impulseSpeed, tipHardness, pan, distAtten, exactDelaySec);
           break;
         case 'miscue':
@@ -556,25 +559,27 @@ export class BilliardAcousticSynth {
     delaySec: number
   ): void {
     let tier: keyof typeof BilliardAcousticSynth.CUE_POOLS;
-    if (hardness === 'phenolic' || speedMs >= 4.25) {
+    // Phenolic break/jump tip click fires ONLY when a phenolic break/jump cue is actually equipped;
+    // leather-tip playing cues keep 100% unified crisp single-cue timbre from feather touch up to full power!
+    if (hardness === 'phenolic') {
       tier = 'break';
     } else {
       const hardBias =
         hardness === 'hard'
-          ? 0.45
+          ? 0.35
           : hardness === 'soft'
-            ? -0.25
+            ? -0.2
             : hardness === 'supersoft'
-              ? -0.45
+              ? -0.35
               : 0.0;
       const effSpd = Math.max(0.1, speedMs + hardBias);
-      if (effSpd >= 3.35) {
+      if (effSpd >= 3.25) {
         tier = 'v5';
-      } else if (effSpd >= 2.25) {
+      } else if (effSpd >= 2.15) {
         tier = 'v4';
-      } else if (effSpd >= 1.35) {
+      } else if (effSpd >= 1.3) {
         tier = 'v3';
-      } else if (effSpd >= 0.72) {
+      } else if (effSpd >= 0.7) {
         tier = 'v2';
       } else {
         tier = 'v1';

@@ -1178,4 +1178,211 @@ describe('PureCue 2000Hz Rigid-Body Billiard Physics Engine', () => {
     expect(slowThrowDeg).toBeGreaterThan(fastThrowDeg + 1.2);
     expect(gearingThrowDeg).toBeLessThan(0.45);
   });
+
+  it('24. 16kHz two-layer viscoelastic cushion ODE attenuates shallow grazing angles (5°–12°) and keeps C0-continuous jaw compliance', async () => {
+    const { findCushionContacts } = await import('../cushions');
+    const caromTable = buildTableBlueprint('carom3');
+    const cond = getDefaultTableConditions('heyball');
+    const cue = getDefaultCueForDiscipline('heyball');
+
+    const measureGrazingOutDeg = (inDeg: number): number => {
+      const eng = new BilliardPhysicsEngine(caromTable, cond);
+      eng.setBalls([
+        makeBall(0, -0.75, -caromTable.playWidth * 0.5 + 0.14, caromTable.ballDiameter, caromTable.ballMass),
+      ]);
+      eng.executeStrike(
+        {
+          cueBallId: 0,
+          aimAzimuthRad: (-inDeg * Math.PI) / 180,
+          elevationDeg: 0,
+          tipOffsetX: 0,
+          tipOffsetY: 0,
+          cueSpeedMs: 1.85,
+        },
+        cue
+      );
+      let bounced = false;
+      let post = 0;
+      for (let i = 0; i < 800 && eng.isRunning(); i++) {
+        const evs = eng.stepRealtime(0.004);
+        if (evs.some((e) => e.type === 'ball_cushion')) bounced = true;
+        if (bounced) {
+          post += 0.004;
+          if (post >= 0.08 && eng.balls[0].vel.z > 0.01) {
+            return (Math.atan2(eng.balls[0].vel.z, eng.balls[0].vel.x) * 180) / Math.PI;
+          }
+        }
+      }
+      return inDeg;
+    };
+
+    const out5 = measureGrazingOutDeg(5);
+    const out8 = measureGrazingOutDeg(8);
+    const out12 = measureGrazingOutDeg(12);
+    expect(out5).toBeLessThan(5 * 0.65);
+    expect(out8).toBeLessThan(8 * 0.65);
+    expect(out12).toBeLessThan(12 * 0.86);
+
+    // Verify continuous spatial stiffness kappa across straight rail -> ease_corner_TR_long -> arc_corner_TR_long
+    const heyTable = buildTableBlueprint('heyball');
+    const R = heyTable.ballDiameter * 0.5;
+    const bank2 = heyTable.segments.find((s) => s.id === 'bank_2_tr')!;
+    const cStraight = findCushionContacts(bank2.bx - 0.005, -heyTable.playWidth * 0.5 + R * 0.92, R, heyTable)[0];
+    const cEaseStart = findCushionContacts(bank2.bx + 0.002, -heyTable.playWidth * 0.5 + R * 0.92, R, heyTable)[0];
+    expect(cStraight.kappa).toBeCloseTo(1.0, 2);
+    expect(cEaseStart.kappa).toBeGreaterThan(0.98);
+  });
+
+  it('25. Unified leather cue strike audio never switches to phenolic break pool on high-power shots', async () => {
+    const { BilliardAcousticSynth } = await import('../../audio/acousticSynth');
+    const synth = new BilliardAcousticSynth();
+    const triggeredKeys: string[] = [];
+    (synth as unknown as { triggerBuffer: (key: string) => void }).triggerBuffer = (key: string) => {
+      triggeredKeys.push(key);
+    };
+
+    const triggerTip = (
+      synth as unknown as {
+        triggerCueTipSample: (
+          spd: number,
+          hard: 'supersoft' | 'soft' | 'medium' | 'hard' | 'phenolic',
+          pan: number,
+          atten: number,
+          delay: number
+        ) => void;
+      }
+    ).triggerCueTipSample.bind(synth);
+
+    for (const hard of ['supersoft', 'soft', 'medium', 'hard'] as const) {
+      for (const spd of [0.45, 1.5, 3.2, 4.8, 6.5]) {
+        triggerTip(spd, hard, 0, 1.0, 0);
+      }
+    }
+    expect(triggeredKeys.every((k) => k.startsWith('cue_v'))).toBe(true);
+    expect(triggeredKeys.some((k) => k.startsWith('cue_break'))).toBe(false);
+
+    triggeredKeys.length = 0;
+    triggerTip(5.8, 'phenolic', 0, 1.0, 0);
+    expect(triggeredKeys[0].startsWith('cue_break')).toBe(true);
+  });
+
+  it('26. Damped camera state machine has zero post-stop transition drift (< 0.02°), smooth Z-zoom, and smooth obstacle elevation settle', async () => {
+    const THREE = await import('three');
+    const { ErgonomicCameraController } = await import('../../camera/ergonomicCamera');
+    const { DEFAULT_CAMERA_ERGONOMICS } = await import('../../core/equipment');
+
+    const table = buildTableBlueprint('heyball');
+    const R = table.ballDiameter * 0.5;
+    const cb = makeBall(0, 0, 0, table.ballDiameter, table.ballMass);
+    const rearOb = makeBall(1, -R * 2.2, 0, table.ballDiameter, table.ballMass);
+
+    const fakeDom = {
+      addEventListener: () => {},
+      requestPointerLock: () => {},
+    } as unknown as HTMLElement;
+    const cam = new THREE.PerspectiveCamera(41, 16 / 9, 0.012, 38);
+    const ctrl = new ErgonomicCameraController(cam, fakeDom, { ...DEFAULT_CAMERA_ERGONOMICS }, {
+      onExecuteShot: () => {},
+      onChalkCue: () => {},
+      onRetryLastShot: () => {},
+      onCycleCueBall: () => {},
+      onToggleReplay: () => {},
+      onSwitchCueSlot: () => {},
+      onTogglePauseMenu: () => {},
+      onToggleCueArmory: () => {},
+      onCycleAimAidPreset: () => {},
+      onAimOrSpinChanged: () => {},
+      isMenuOpen: () => false,
+    });
+
+    // (A) Post-shot transition mouse takeover: zero coasting drift after mouse stops!
+    cam.position.set(-0.9, 0.45, 0.2);
+    cam.lookAt(0, R, 0);
+    ctrl.beginPostShotCameraGlide([cb], 0, 1.15, true);
+    ctrl.update(0.016, [cb], 0, table, true, false);
+    ctrl.handleMouseDelta(42, 0);
+    ctrl.handleMouseDelta(38, 0);
+    const azRightAtMouseStop = ctrl.aimAzimuthRad;
+    for (let i = 0; i < 16; i++) {
+      ctrl.update(0.016, [cb], 0, table, true, false);
+    }
+    const postStopDriftDeg = (Math.abs(ctrl.aimAzimuthRad - azRightAtMouseStop) * 180) / Math.PI;
+    expect(postStopDriftDeg).toBeLessThan(0.02);
+
+    // (B) Smooth Z-zoom interpolation (no 1-frame 20° snap!)
+    ctrl.snapOrbitNow();
+    ctrl.update(0.016, [cb], 0, table, true, false);
+    const baseFov = cam.fov;
+    ctrl.zoomFovOffsetDeg = -20;
+    ctrl.update(0.016, [cb], 0, table, true, false);
+    const firstFrameDrop = baseFov - cam.fov;
+    expect(firstFrameDrop).toBeGreaterThan(2.0);
+    expect(firstFrameDrop).toBeLessThan(9.0);
+
+    // (C) Smooth elevation settle when sweeping off rear obstacle ball (no 1-frame >15° drop!)
+    ctrl.aimAzimuthRad = 0; // Rear ball directly behind cue ball -> elevated cue
+    ctrl.update(0.016, [cb, rearOb], 0, table, true, false);
+    ctrl.snapOrbitNow();
+    const highElev = ctrl.effectiveElevationDeg;
+    expect(highElev).toBeGreaterThan(15.0);
+    ctrl.aimAzimuthRad = Math.PI * 0.5; // Rotate 90° clear of rear ball
+    ctrl.update(0.016, [cb, rearOb], 0, table, true, false);
+    expect(ctrl.effectiveElevationDeg).toBeGreaterThan(highElev * 0.55);
+    expect(ctrl.effectiveElevationDeg).toBeLessThan(highElev - 1.5);
+  });
+
+  it('27. 8-Ball scoreboard renders neutral unassigned rack before group claim and official tournament target callouts after', async () => {
+    const { CueSportRuleEngine } = await import('../../rules/ruleEngine');
+    const { getDefaultRulesForDiscipline } = await import('../../core/equipment');
+    const { createRoomForDiscipline } = await import('../../core/room');
+    const { StudioHUDController } = await import('../../ui/hudController');
+
+    const table = buildTableBlueprint('heyball');
+    const room = createRoomForDiscipline({
+      roomId: 't_hey',
+      roomName: '中八测试',
+      discipline: 'heyball',
+      ruleMode: 'official_match',
+    });
+    const rules = new CueSportRuleEngine('heyball', 'solo_match', getDefaultRulesForDiscipline('heyball'), table);
+    const balls = rules.startNewFrame(0);
+
+    const buildHTML = (
+      StudioHUDController.prototype as unknown as {
+        buildTopCenterScoreboardHTML: (
+          rm: typeof room,
+          rl: typeof rules,
+          bs: typeof balls,
+          disc: 'heyball' | 'american8',
+          md: 'solo_match'
+        ) => string;
+      }
+    ).buildTopCenterScoreboardHTML;
+
+    // 1. Opening break & open-table unassigned state: neutral rack, NO left/right player-bound groups!
+    const breakHtml = buildHTML(room, rules, balls, 'heyball', 'solo_match');
+    expect(breakHtml).toContain('sp-balls-bar unassigned');
+    expect(breakHtml).toContain('sp-neutral-rack');
+    expect(breakHtml).toContain('开球 · 未分球');
+    expect(breakHtml).not.toContain('sp-ball-group left');
+
+    rules.isBreakShot = false;
+    const openHtml = buildHTML(room, rules, balls, 'heyball', 'solo_match');
+    expect(openHtml).toContain('未分球 · 可打全色小号 (1-7) 或 花色大号 (9-15)');
+    expect(openHtml).toContain('sp-neutral-rack');
+
+    // 2. Claimed groups: Alice claims Stripes (9-15), Bob gets Solids (1-7)
+    rules.poolOpenTable = false;
+    rules.playerGroups = ['stripes', 'solids'];
+    rules.currentPlayer = 0;
+    const assignedHeyHtml = buildHTML(room, rules, balls, 'heyball', 'solo_match');
+    expect(assignedHeyHtml).not.toContain('sp-neutral-rack');
+    expect(assignedHeyHtml).toContain('sp-ball-group left shooter-group');
+    expect(assignedHeyHtml).toContain('目标：花色·大号 (9-15)');
+
+    // 3. American 8-Ball official terminology for Bob on Solids ("纯色·小号 (1-7)")
+    rules.currentPlayer = 1;
+    const assignedAm8Html = buildHTML(room, rules, balls, 'american8', 'solo_match');
+    expect(assignedAm8Html).toContain('目标：纯色·小号 (1-7)');
+  });
 });
